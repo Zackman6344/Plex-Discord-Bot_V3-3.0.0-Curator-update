@@ -9,8 +9,9 @@
 //
 // A friend's Plex history is read only after they accept: the owner holds the token that reads
 // every account on the server, and the link alone is the owner's choice, not theirs, so taking it
-// back is theirs too. The Accept button goes by DM, with the account's name; when their DMs are
-// shut, this channel only asks them to open them, since the Plex account names are not for it.
+// back is theirs too. The Accept and Decline buttons go by DM, with the account's name; when
+// their DMs are shut, this channel only asks them to open them, since the Plex account names are
+// not for it.
 //
 // A name counts only in full (or the account's id): the link reads that account's whole history,
 // so part of a name is answered with a question. In full means every letter and digit in order:
@@ -145,7 +146,7 @@ function consentText(account, sharedWith = []) {
 	const name = account.name ? `the Plex account ${common.slot(account.name)}` : `Plex account ${account.accountId}`;
 	const lines = [
 		`\u{1F3AC} **Plex Media (Archipelago):** the bot owner linked you to ${name} on their Plex server.`,
-		'If you accept, the bot reads that account\'s Plex history (what was watched or listened to, and when) to count the titles on your Plex Media list, and posts the ones you finish in the game\'s channel. Nothing is read before you accept, and `/apmedia account plex:none` takes it back at any time.',
+		'If you accept, the bot reads that account\'s Plex history (what was watched or listened to, and when) to count the titles on your Plex Media list, and posts the ones you finish in the game\'s channel. Nothing is read before you accept, and Decline drops the link. `/apmedia account plex:none` takes an accept back at any time.',
 	];
 	if (sharedWith.length) {
 		lines.push(`That account is also linked to ${sharedWith.map((id) => `<@${id}>`).join(', ')}: what any of you watches on it counts for all of you.`);
@@ -153,7 +154,7 @@ function consentText(account, sharedWith = []) {
 	return lines.join('\n');
 }
 
-/** Sends the Accept button; returns the line that tells the owner where it went. */
+/** Sends the Accept and Decline buttons; returns the line that tells the owner where they went. */
 async function askConsent(ctx, user, account, sharedWith) {
 	const components = [ctx.buttons.consentRow(user.id, account.linkedAt)];
 	let target = user.user;
@@ -165,7 +166,7 @@ async function askConsent(ctx, user, account, sharedWith) {
 	if (target && typeof target.send === 'function') {
 		try {
 			await target.send({ content: consentText(account, sharedWith), components, allowedMentions: common.NO_PINGS });
-			return '\u{1F4E8} They have a DM with an Accept button.';
+			return '\u{1F4E8} They have a DM with Accept and Decline buttons.';
 		} catch (err) {
 			logger.info('/apmedia account could not DM the consent request:', (err && err.message) || err);
 		}

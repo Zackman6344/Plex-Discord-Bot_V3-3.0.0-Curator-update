@@ -23,10 +23,16 @@
 // random still fits its reply; the reply says how each music playlist opens, several split by ;
 // build from both forms and from their file attached again, the playlist autocomplete completes the
 // piece after the last ; inside Discord's limits, and a songs_per_unlock
-// typed for a list with none says so; a self-link needs the !ap claim; the owner may name anybody's slot
-// only where the spec lets them, and nobody may while ownerId is blank; the account list stays
-// private; the Accept button reaches
-// the friend by DM, or in the channel without a ping; a failure shows Plex's error code, never its
+// typed for a list with none says so; a self-link needs the !ap claim, takes a free one in a read
+// room that has the slot and gives it back when the game refuses the link, and never passes
+// somebody else's; a player whose slot no read room has is told so, or told who holds its claim in
+// the one room not read yet; an unlink of a slot holding progress asks keep or drop first, telling
+// the game who asks; the ready and locked views open
+// with the Hinted block; a player's own YAML reply carries Send to the owner, unless no owner is set
+// or apMediaSendToOwner is false, and the DM says the builder typed the options; the owner may name
+// anybody's slot only where the spec lets them, and nobody may while ownerId is blank; the account
+// list stays private; the Accept and Decline buttons reach the friend by DM, or the channel asks
+// them, without a ping, to open their DMs; a failure shows Plex's error code, never its
 // host or the bot's folders; the installed apworld is read from the install dir's custom_worlds;
 // autocomplete answers from memory and never waits on Plex; the help says that a song of a locked
 // playlist part is skipped in voice.
@@ -69,20 +75,31 @@ const EPHEMERAL = 64;
 const NO_PINGS = { parse: [] };
 const SUBS = apmedia._internal.SUBCOMMANDS.map((s) => s.name);
 
-const saved = { apMediaEnabled: config.apMediaEnabled, archipelagoEnabled: config.archipelagoEnabled, ownerId: config.ownerId };
+const saved = {
+	apMediaEnabled: config.apMediaEnabled, archipelagoEnabled: config.archipelagoEnabled, ownerId: config.ownerId,
+	apMediaSendToOwner: config.apMediaSendToOwner, archipelagoRolesEnabled: config.archipelagoRolesEnabled, archipelagoRoleName: config.archipelagoRoleName
+};
 let restore = null;
+
+function clearButtons() {
+	buttons._lists.clear();
+	buttons._questions.clear();
+	buttons._files.clear();
+	buttons._sends.clear();
+}
 
 test.beforeEach(() => {
 	config.apMediaEnabled = true;
 	config.archipelagoEnabled = true;
 	config.ownerId = OWNER;
-	buttons._lists.clear();
+	config.apMediaSendToOwner = true;
+	clearButtons();
 });
 test.afterEach(() => {
 	Object.assign(config, saved);
 	if (restore) restore();
 	restore = null;
-	buttons._lists.clear();
+	clearButtons();
 });
 
 // ---- fakes ------------------------------------------------------------------------------------
@@ -218,8 +235,20 @@ function stubGame(over = {}) {
 		async fastForward(key, ref) { calls.push(['fastForward', key, ref]); return { ok: true, message: `forwarded ${ref}` }; },
 		async snackBar(key, opts) { calls.push(['snackBar', key, opts]); return { ok: true, message: `snack bar ${opts.buy}` }; },
 		async setAnnounce(key, on) { calls.push(['setAnnounce', key, on]); return { ok: true, message: `announce ${on}` }; },
-		async link(args) { calls.push(['link', args]); return { ok: true, message: `Linked \`${args.slot}\` on watch #${args.watchId}.`, warnings: ['No Plex account is linked for them.'] }; },
-		async unlink(key, by) { calls.push(['unlink', key, by]); return { ok: true, message: `Unlinked ${key}.` }; },
+		async link(args) { calls.push(['link', args]); return { ok: true, message: `Linked \`${args.slot}\` on watch #${args.watchId}.`, warnings: ['No Plex account is linked for them.'], notes: game.notes }; },
+		notes: [],
+		previews: {},
+		// As the real one answers a slot holding nothing an unlink would drop: held null, so the unlink goes ahead.
+		async unlinkPreview(key, opts) {
+			calls.push(opts === undefined ? ['unlinkPreview', key] : ['unlinkPreview', key, opts]);
+			if (game.previews[key]) return game.previews[key];
+			const b = game.bindings.find((x) => x.key === key);
+			return { ok: true, slot: b ? b.slot : key, userId: b ? b.userId : null, boundAt: 1791400000000, held: null, message: '' };
+		},
+		async unlink(key, by, opts) {
+			calls.push(opts === undefined ? ['unlink', key, by] : ['unlink', key, by, opts]);
+			return { ok: true, message: opts && opts.keep ? `Unlinked ${key}, kept.` : `Unlinked ${key}.` };
+		},
 		async retry(key) { calls.push(['retry', key]); return { ok: true, message: `Reconnecting ${key}.` }; },
 		async plexAccounts() { calls.push(['plexAccounts']); return [{ id: 1, name: 'Owner' }, { id: 7, name: 'Friend' }, { id: 8, name: 'Friendly' }]; },
 		async linkAccount(userId, args) {
@@ -540,7 +569,7 @@ test('the autocomplete handler answers the more field', async () => {
 test('a command a reply suggests keeps a slot name or a typed name exact, backticks and all', async () => {
 	use({ monitor: claimsMonitor([]) });
 	const made = first(await runSlash(ana(), 'yaml', { name: 'Za`ck' }));
-	assert.match(made.content, /claim the slot with ``!ap claim Za`ck``, then link it with ``\/apmedia link Za`ck``\./);
+	assert.match(made.content, /Once the seed is up, ``\/apmedia link Za`ck`` links the slot and claims it for you\./);
 	const refused = first(await runSlash(ana(), 'link', { slot: 'Za`ck' }));
 	assert.match(refused.content, /Claim the slot first: ``!ap claim Za`ck`` shows it is yours/);
 	assert.strictEqual(first(await runPrefix(owner(), 'account Fr`iend')).content, 'Name who to link it to: ``!apmedia account @someone Fr`iend``.');
@@ -575,7 +604,7 @@ test('yaml attaches the file and answers with the summary, escaped, and the next
 	assert.match(r.content, /goal: finish 1 of 2 \(about 2 h\)\.\nItems: 1 Fast Forward, 2 traps \(1 Buffering, 1 Rewind\), 15 snacks\.\n/, 'what the list holds, after the start and the goal');
 	assert.match(r.content, /Night \\\*Shift\\\* starts/);
 	assert.match(r.content, /Not found: Alein\\_ \(did you mean \*\*Alien\*\*\?\)/);
-	assert.match(r.content, /send this file to the bot owner\. Once the seed is up, claim the slot with `!ap claim Zack`, then link it with `\/apmedia link Zack`\./);
+	assert.match(r.content, /\nNext: press Send to the owner, or send them this file yourself\. Once the seed is up, `\/apmedia link Zack` links the slot and claims it for you\.\n/);
 	assert.match(r.content, /visible to the whole room and on the public tracker/);
 	assert.deepStrictEqual(r.allowedMentions, NO_PINGS);
 	const mine = first(await runSlash(owner(), 'yaml', { name: 'Bennie', for: ben() }));
@@ -585,6 +614,70 @@ test('yaml attaches the file and answers with the summary, escaped, and the next
 	assert.strictEqual(first(await runSlash(ana(), 'yaml', { name: 'Zack' })).content, `\u274C ${yamlModule.ACCOUNT_FIX.replace('unwatched=false.', '`unwatched:false`.')}`,
 		'the option as the slash command spells it');
 	assert.match(first(await runSlash(owner(), 'yaml', { name: 'Bennie', for: ben() })).content, /<@100000000000000002> has no Plex account linked with their consent/);
+});
+
+const sendToken = (r) => /^apmedia:send:(.+)$/.exec(r.components[0].toJSON().components[0].custom_id)[1];
+
+test('a player\'s own YAML reply carries Send to the owner, holding the file, the summary and, for a file, its head and plando lines', async () => {
+	const { builder } = use();
+	const r = first(await runSlash(ana(), 'yaml', { name: 'Zack' }));
+	assert.deepStrictEqual(r.components.map((row) => row.toJSON().components.map((b) => b.label)), [['Send to the owner']]);
+	const held = buttons._files.get(sendToken(r));
+	assert.deepStrictEqual({ ...held, buffer: held.buffer.toString('utf8'), at: 0 }, {
+		userId: ANA, name: 'Zack.yaml', buffer: 'name: "Zack"\nPlex Media:\n  goal_percent: 80\n', slot: 'Zack',
+		lines: yamlModule.summaryHead(builder.summary), head: null, plando: null, at: 0, sent: false
+	});
+	const again = first(await runPrefix(ana(), 'yaml name=Zack2'));
+	assert.strictEqual(buttons._files.size, 1, 'the newest list of a builder replaces the one before');
+	assert.strictEqual(buttons._files.get(sendToken(again)).slot, 'Zack2');
+
+	const asked = creatorYaml({ plando_items: '[{items: {Wild Ticket: 1}, locations: [Check 1]}]' }, { top: ['requires:', '  version: 0.6.8', '  plando: Items, none,  bosses'] });
+	restore();
+	use({ fetch: fileFetch(asked) });
+	const fromFile = first(await runSlash(ana(), 'yaml', { file: attachment('Zack.yaml', asked) }));
+	const kept = buttons._files.get(sendToken(fromFile));
+	assert.deepStrictEqual([kept.head, kept.plando], ['\u{1F4C4} Settings from `Zack.yaml`.', 'items, bosses']);
+	const none = creatorYaml({}, { top: ['requires:', '  version: 0.6.8', '  plando: none'] });
+	restore();
+	use({ fetch: fileFetch(none) });
+	assert.strictEqual(buttons._files.get(sendToken(first(await runSlash(ana(), 'yaml', { file: attachment('Zack.yaml', none) })))).plando, null, 'plando: none asks for no module');
+});
+
+// The review's bug: the owner's DM repeated the builder's own line, "the options you typed".
+test('Send to the owner holds the file line as the owner reads it: the options they typed', async () => {
+	use({ fetch: fileFetch(CREATOR) });
+	const typedLine = '\u{1F4C4} Settings from `Zack.yaml`; the options they typed replace the file\'s.';
+	const r = first(await runSlash(ana(), 'yaml', { file: attachment('Zack.yaml', CREATOR), movies: 10 }));
+	assert.match(r.content, /\n\u{1F4C4} Settings from `Zack\.yaml`; the options you typed replace the file's\.\n/u, 'the reply speaks to its builder');
+	assert.strictEqual(buttons._files.get(sendToken(r)).head, typedLine);
+	const dms = [];
+	const client = { users: { async fetch(id) { return { id, async send(p) { dms.push([id, p.content]); return {}; } }; } } };
+	const press = { customId: `apmedia:send:${sendToken(r)}`, user: { id: ANA }, async deferUpdate() {}, async editReply() {}, async reply() {}, async update() {}, async followUp() {} };
+	assert.strictEqual(await buttons.handle(press, null, client, {}), true);
+	assert.deepStrictEqual(dms.map(([id, content]) => [id, content.split('\n')[1]]), [[OWNER, typedLine]]);
+	const typed = first(await runPrefix(ana(), 'yaml movies=10', { attachments: [attachment('Zack.yaml', CREATOR)] }));
+	assert.match(typed.content, /; the options you typed replace the file's\./);
+	assert.strictEqual(buttons._files.get(sendToken(typed)).head, typedLine, 'the prefix form too');
+});
+
+test('no Send to the owner on the owner\'s own list, a list for someone, with no owner set or with the button turned off; the next step says what to do', async () => {
+	use();
+	const next = (r) => r.content.split('\n').find((line) => line.startsWith('Next: '));
+	const own = first(await runSlash(owner(), 'yaml', { name: 'Boss' }));
+	assert.strictEqual(own.components, undefined);
+	assert.strictEqual(next(own), 'Next: put the file in Archipelago\'s Players folder before you generate. Once the seed is up, `/apmedia link Boss` links the slot and claims it for you.');
+	const theirs = first(await runSlash(owner(), 'yaml', { name: 'Bennie', for: ben() }));
+	assert.strictEqual(theirs.components, undefined);
+	assert.strictEqual(next(theirs), `Next: put the file in Archipelago's Players folder before you generate. Once the seed is up, <@${BEN}> links the slot with \`/apmedia link Bennie\`, which claims it for them (or you link it for them).`);
+	const plain = 'Next: send this file to the bot owner. Once the seed is up, `/apmedia link Zack` links the slot and claims it for you.';
+	config.apMediaSendToOwner = false;
+	const off = first(await runSlash(ana(), 'yaml', { name: 'Zack' }));
+	assert.deepStrictEqual([off.components, next(off)], [undefined, plain]);
+	config.apMediaSendToOwner = true;
+	config.ownerId = '';
+	const nobody = first(await runSlash(ana(), 'yaml', { name: 'Zack' }));
+	assert.deepStrictEqual([nobody.components, next(nobody)], [undefined, plain]);
+	assert.strictEqual(buttons._files.size, 0, 'nothing is held without a button');
 });
 
 // Discord refuses an upload over the server's limit (10 MiB without boosts), and say() only logs a
@@ -686,7 +779,7 @@ test('yaml with a file: its settings reach the builder, the bot fills in the acc
 	assert.match(r.content, /\n\u{1F4C4} Settings from `Zack\.yaml`\.\n/u);
 	assert.match(r.content, /\n\u26A0\uFE0F Left random in your file for Archipelago to roll: Goal Percent \(`goal_percent`\), default 80\. The numbers above use the default\.\n/);
 	assert.doesNotMatch(r.content, /replaced by a fresh pick|options you typed/);
-	assert.match(r.content, /claim the slot with `!ap claim Zack`, then link it with `\/apmedia link Zack`/);
+	assert.match(r.content, /Once the seed is up, `\/apmedia link Zack` links the slot and claims it for you\./);
 	assert.deepStrictEqual(r.allowedMentions, NO_PINGS);
 });
 
@@ -906,7 +999,7 @@ test('a reply with many warnings keeps its head, the next step and the tracker l
 	use({ builder: loud });
 	const r = first(await runSlash(ana(), 'yaml', { name: 'Ana' }));
 	assert.ok(r.content.length <= CONTENT_MAX && !r.content.endsWith('\u2026'), 'never clipped by say()');
-	assert.match(r.content, /more lines not shown\.\nNext: send this file to the bot owner\. .*\nEvery title on the list is visible to the whole room and on the public tracker\.$/);
+	assert.match(r.content, /more lines not shown\.\nNext: press Send to the owner, or send them this file yourself\. .*\nEvery title on the list is visible to the whole room and on the public tracker\.$/);
 });
 
 // An earlier check measured it: a Creator file with Random ticked on all 25 game options, from a
@@ -934,7 +1027,7 @@ test('a file with every game option random names six of them and counts the rest
 	builder.summary = { ...builder.summary, warnings: Array.from({ length: 14 }, (_, i) => `Warning ${i}: ${'x'.repeat(110)}`) };
 	const long = first(await runSlash(ana(), 'yaml', { file }));
 	assert.ok(long.content.length <= CONTENT_MAX && !long.content.endsWith(String.fromCharCode(0x2026)), `${long.content.length} characters, never clipped by say()`);
-	assert.match(long.content, /more lines? not shown\.\nNext: send this file to the bot owner\. .*\nEvery title on the list is visible to the whole room and on the public tracker\.$/);
+	assert.match(long.content, /more lines? not shown\.\nNext: press Send to the owner, or send them this file yourself\. .*\nEvery title on the list is visible to the whole room and on the public tracker\.$/);
 	assert.match(long.content, /waits for you to accept it in the bot's DM/, 'the head stays whole');
 });
 
@@ -1198,6 +1291,9 @@ test('the yaml slash spec: file is an attachment read straight off the interacti
 	const { validate, commandChars, COMMAND_CHAR_BUDGET } = require('../scripts/validate-slash.js');
 	assert.deepStrictEqual(validate({ apmedia: apmedia.command }).problems, []);
 	assert.ok(commandChars(built) < COMMAND_CHAR_BUDGET, `${commandChars(built)} of ${COMMAND_CHAR_BUDGET} characters`);
+	// The wave's own bounds (the spec's section 3.1), raised by the wave that adds to /apmedia.
+	assert.ok(built.options.length <= 16, `${built.options.length} subcommands`);
+	assert.ok(commandChars(built) <= 3638, `${commandChars(built)} characters`);
 	assert.strictEqual(slashCall(ana(), 'yaml', { file: attachment('Zack.yaml', CREATOR) }).query, 'yaml', 'the attachment id never reaches the logged query text');
 	const help = apmedia._internal.helpEmbed(BOT).data.description;
 	assert.match(help, /Options Creator and attach it to `!apmedia yaml` \(`\/apmedia yaml file:`\)/);
@@ -1359,13 +1455,14 @@ test('account links a friend by name or id; the Accept button goes by DM, and cl
 	const friend = ana();
 	const r = first(await runSlash(owner(), 'account', { user: friend, plex: 'friend' }));
 	assert.deepStrictEqual(game.calls.find((c) => c[0] === 'linkAccount'), ['linkAccount', ANA, { accountId: 7, name: 'Friend', by: OWNER, shared: false }]);
-	assert.match(r.content, /They have a DM with an Accept button/);
+	assert.match(r.content, /\n\u{1F4E8} They have a DM with Accept and Decline buttons\.$/u);
 	assert.strictEqual(friend.sent.length, 1);
 	const dm = friend.sent[0];
 	assert.match(dm.content, /linked you to the Plex account `Friend`/);
-	assert.match(dm.content, /Nothing is read before you accept, and `\/apmedia account plex:none` takes it back at any time\./);
-	const button = dm.components[0].toJSON().components[0];
+	assert.match(dm.content, /and posts the ones you finish in the game's channel\. Nothing is read before you accept, and Decline drops the link\. `\/apmedia account plex:none` takes an accept back at any time\.$/);
+	const [button, decline] = dm.components[0].toJSON().components;
 	assert.strictEqual(button.custom_id, `apmedia:consent:${buttons.consentToken(ANA, 1791500000000)}`);
+	assert.deepStrictEqual([button.label, decline.label], ['Accept', 'Decline'], 'the two buttons the owner line names');
 	assert.deepStrictEqual(dm.allowedMentions, NO_PINGS);
 
 	// The bug: with the friend's DMs closed, the channel got the request and the Plex account's name,
@@ -1386,7 +1483,7 @@ test('account: a prefix mention, a lookup, an ambiguous or unknown name, none, a
 	const { game } = use();
 	const friend = ana();
 	const r = first(await runPrefix(owner(), `account <@${ANA}> 7`, { mentions: [friend] }));
-	assert.match(r.content, /They have a DM with an Accept button/);
+	assert.match(r.content, /They have a DM with Accept and Decline buttons\./);
 	assert.strictEqual(friend.sent.length, 1);
 	assert.match(first(await runPrefix(owner(), `account <@${ANA}>`, { mentions: [friend] })).content, /is linked to Plex account `Friend` \(id 7\), waiting for their consent/);
 	assert.strictEqual(first(await runSlash(owner(), 'account', { user: ana(), plex: 'Fri' })).content, 'No Plex account is called `Fri`. Did you mean one of `Friend` (id 7), `Friendly` (id 8)? Give the full name or the id.');
@@ -1507,13 +1604,18 @@ test('account: a full name keeps its marks, and a name with no letter or digit m
 // ---- link -------------------------------------------------------------------------------------
 
 /**
- * @param {object[]} claims {watchId, slot, userId}, watch 0 when watchId is left out
+ * @param {object[]} claims {watchId, slot, userId}, watch 0 when watchId is left out; claimSlot adds
+ *   to it and releaseSlot takes from it, as the claims store does
  * @param {object} [opts] watches: the watched rooms; rooms: watch id -> its slot names, a watch left
  *   out (or rooms null) being a room not read yet
  */
 function claimsMonitor(claims, { watches = [{ id: 0, label: 'Configured room', slot: 'Watcher' }], rooms = null } = {}) {
 	const has = (id) => watches.some((w) => w.id === Number(id));
-	return {
+	const mon = {
+		claimed: [],
+		released: [],
+		claimFails: false,
+		releaseFails: false,
 		listWatches: () => watches.map((watch) => ({ watch })),
 		listClaims: (id) => (has(id) ? claims.filter((c) => (c.watchId ?? 0) === Number(id)) : null),
 		describeSlot(id, name) {
@@ -1523,15 +1625,32 @@ function claimsMonitor(claims, { watches = [{ id: 0, label: 'Configured room', s
 			const slots = rooms[id].map((s) => (typeof s === 'string' ? { name: s, game: 'Plex Media' } : s));
 			const hit = slots.find((s) => s.name.toLowerCase() === String(name).trim().toLowerCase()) || null;
 			return { known: true, canonical: hit ? hit.name : null, slotId: hit ? 1 : null, game: hit ? hit.game : null };
+		},
+		// The claims module's own error, never shown to anyone.
+		claimSlot(id, slot, userId) {
+			mon.claimed.push([id, slot, userId]);
+			if (mon.claimFails) throw new Error('I could not save that claim \u2014 the claims file is not writable. Nothing changed.');
+			if (!has(id)) return null;
+			const claim = { watchId: Number(id), slot, userId, pings: 'progression', hintPings: 'off' };
+			claims.push(claim);
+			return { claim, verified: true };
+		},
+		releaseSlot(id, slot) {
+			mon.released.push([id, slot]);
+			if (mon.releaseFails) throw new Error('I could not save that release \u2014 the claims file is not writable. Nothing changed.');
+			const i = claims.findIndex((c) => (c.watchId ?? 0) === Number(id) && c.slot.toLowerCase() === String(slot).toLowerCase());
+			return i >= 0 ? claims.splice(i, 1)[0] : null;
 		}
 	};
+	return mon;
 }
 
-test('a player links only a slot they hold the !ap claim on; the owner needs none', async () => {
-	const { game } = use({ monitor: claimsMonitor([{ watchId: 0, slot: 'ZackPlex', userId: ANA }, { watchId: 0, slot: 'BenPlex', userId: BEN }]) });
-	const refused = first(await runSlash(ana(), 'link', { slot: 'BenPlex' }));
-	assert.match(refused.content, /Claim the slot first: `!ap claim BenPlex` shows it is yours/);
+test('a player links a slot they hold the !ap claim on, never one somebody else holds; the owner needs none', async () => {
+	const { game, monitor } = use({ monitor: claimsMonitor([{ watchId: 0, slot: 'ZackPlex', userId: ANA }, { watchId: 0, slot: 'BenPlex', userId: BEN }]) });
+	const refused = first(await runSlash(ana(), 'link', { slot: 'benplex' }));
+	assert.strictEqual(refused.content, `\`BenPlex\` on watch #0 is claimed by <@${BEN}>: they or the bot owner can free it with \`!ap unclaim BenPlex\`.`);
 	assert.ok(!game.calls.some((c) => c[0] === 'link'));
+	assert.deepStrictEqual(monitor.claimed, []);
 	const ok = first(await runSlash(ana(), 'link', { slot: 'zackplex' }));
 	assert.deepStrictEqual(game.calls.find((c) => c[0] === 'link')[1], { watchId: 0, slot: 'zackplex', userId: ANA, by: ANA });
 	assert.match(ok.content, /Linked `zackplex` on watch #0\./);
@@ -1542,11 +1661,115 @@ test('a player links only a slot they hold the !ap claim on; the owner needs non
 	game.calls.length = 0;
 	await runSlash(owner(), 'link', { slot: 'Unclaimed' });
 	assert.deepStrictEqual(game.calls.find((c) => c[0] === 'link')[1].userId, OWNER);
+	assert.deepStrictEqual(monitor.claimed, [], 'a room not read yet: no claim, for the owner either');
+	assert.match(first(await runSlash(owner(), 'link', { slot: 'BenPlex' })).content, /^\u{1F517} Linked `BenPlex` on watch #0\./u, 'the owner links past somebody else\'s claim');
+	assert.deepStrictEqual(monitor.claimed, []);
 	assert.match(first(await runSlash(ana(), 'link', { slot: 'ZackPlex', watch: 3 })).content, /There is no watch #3/);
 	assert.match(first(await runPrefix(ana(), 'link ZackPlex watch=x')).content, /A watch id is a whole number/);
 	assert.match(first(await runPrefix(ana(), 'link')).content, /Which slot\?/);
 	config.archipelagoEnabled = false;
 	assert.match(first(await runSlash(ana(), 'link', { slot: 'ZackPlex' })).content, /The Archipelago monitor is off/);
+});
+
+const PINNED = (p, id, slot) => `\u{1F4CC} You hold its \`${p}ap claim\` now: the relay mentions you when a progression item reaches it, and hint pings stay off. `
+	+ `\`${p}ap pings ${id}${slot} <all|progression|off>\` and \`${p}ap hintpings ${id}${slot} <off|dm|channel>\` change that.`;
+
+test('a link for yourself takes a free claim in a read room that has the slot, and says so', async () => {
+	config.archipelagoRolesEnabled = false;
+	const { game, monitor } = use({ monitor: claimsMonitor([], { rooms: { 0: ['Watcher', 'FriendPlex'] } }) });
+	game.notes = ['Progress kept from its unlink <t:1791400000:R> comes back when it connects.'];
+	const r = first(await runSlash(ana(), 'link', { slot: 'friendplex' }));
+	assert.deepStrictEqual(monitor.claimed, [[0, 'FriendPlex', ANA]], 'claimed in the room\'s spelling');
+	assert.deepStrictEqual(linked(game), [{ watchId: 0, slot: 'friendplex', userId: ANA, by: ANA }]);
+	assert.strictEqual(r.content, [
+		'\u{1F517} Linked `friendplex` on watch #0.',
+		PINNED('!', '', 'FriendPlex'),
+		'\u26A0\uFE0F No Plex account is linked for them.',
+		'\u267B\uFE0F Progress kept from its unlink <t:1791400000:R> comes back when it connects.',
+		'`/apmedia status` shows how it connects, and `/apmedia list` its titles once it has.'
+	].join('\n'));
+	assert.deepStrictEqual(r.allowedMentions, NO_PINGS);
+	const again = first(await runSlash(ana(), 'link', { slot: 'FriendPlex' }));
+	assert.ok(!again.content.includes('\u{1F4CC}'), 'a claim the player holds already is no news');
+	assert.strictEqual(monitor.claimed.length, 1);
+
+	const forBen = first(await runSlash(owner(), 'link', { slot: 'Watcher', user: ben() }));
+	assert.match(forBen.content, /^\u{1F517} Linked `Watcher` on watch #0\. It is <@100000000000000002>'s now\.\n\u26A0/u);
+	assert.strictEqual(monitor.claimed.length, 1, 'the owner linking someone else claims nothing');
+
+	config.archipelagoRolesEnabled = true;
+	config.archipelagoRoleName = ' Players *x* ';
+	const own = first(await runPrefix(owner(), 'link watcher'));
+	assert.deepStrictEqual(monitor.claimed[1], [0, 'Watcher', OWNER], 'the owner\'s own link claims too');
+	assert.strictEqual(own.content.split('\n')[1], `${PINNED('!', '', 'Watcher')} It also gives you the Players \\*x\\* role.`);
+	assert.ok(!first(await runPrefix(owner(), 'link Watcher')).content.includes('\u{1F4CC}'));
+	assert.ok(first(await runSlash(ben(), 'link', { slot: 'Watcher' })).content.startsWith(`\`Watcher\` on watch #0 is claimed by <@${OWNER}>`));
+	assert.strictEqual(monitor.claimed.length, 2);
+});
+
+test('the claim line keeps the watch id when two rooms are watched, and for a slot whose first word is a number', async () => {
+	config.archipelagoRolesEnabled = false;
+	const two = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL], rooms: { 0: ['ZackLL1'], 1: ['Finder', 'FriendPlex'] } }) });
+	const r = first(await runSlash(ana(), 'link', { slot: 'FriendPlex' }));
+	assert.deepStrictEqual(two.monitor.claimed, [[1, 'FriendPlex', ANA]], 'the one read room that has it');
+	assert.deepStrictEqual(linked(two.game).map((a) => a.watchId), [1]);
+	assert.strictEqual(r.content.split('\n')[1], PINNED('!', '1 ', 'FriendPlex'));
+	restore();
+	use({ monitor: claimsMonitor([], { watches: [{ id: 3, label: 'localhost', slot: 'Finder' }], rooms: { 3: ['42 Fast'] } }) });
+	assert.strictEqual(first(await runPrefix(ana(), 'link 42 fast')).content.split('\n')[1], PINNED('!', '3 ', '42 Fast'));
+});
+
+test('a link for yourself claims nothing when somebody holds the claim, someone else linked the slot, or the room lacks it', async () => {
+	const { game, monitor } = use({ monitor: claimsMonitor([{ watchId: 0, slot: 'BenPlex', userId: BEN }], { rooms: { 0: ['BenPlex', 'FriendPlex', { name: 'Lingo', game: 'Lingo' }] } }) });
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'BenPlex' })).content,
+		`\`BenPlex\` on watch #0 is claimed by <@${BEN}>: they or the bot owner can free it with \`!ap unclaim BenPlex\`.`);
+	game.bindings.push({ key: '0::friendplex', slot: 'FriendPlex', userId: BEN, watchId: 0 });
+	const refusal = '`FriendPlex` on watch #0 is linked to someone else already; they or the owner can `/apmedia unlink` it first.';
+	game.link = async (args) => { game.calls.push(['link', args]); return { ok: false, message: refusal }; };
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, refusal);
+	assert.ok(game.calls.some((c) => c[0] === 'resolveBinding' && c[1] === '0::friendplex' && c[2].all === true), 'the binding is read across every user');
+	game.link = async (args) => { game.calls.push(['link', args]); return { ok: false, message: `The room has no slot called \`${args.slot}\`.` }; };
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'Nowhere' })).content, 'The room has no slot called `Nowhere`.');
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'Lingo' })).content, 'The room has no slot called `Lingo`.', 'another game: the game says so');
+	assert.deepStrictEqual(monitor.claimed, []);
+	assert.deepStrictEqual(monitor.released, []);
+	game.bindings.length = 0;
+	game.calls.length = 0;
+	monitor.claimSlot = () => null;
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, 'There is no watch #0: `!ap list` shows the watched rooms.', 'a watch gone between the read and the claim');
+	assert.ok(!game.calls.some((c) => c[0] === 'link'));
+});
+
+test('a link the game refuses gives the claim back, and a claim that cannot be saved links nothing', async () => {
+	const logger = require('../helpers/logger.js');
+	const warned = [];
+	const realWarn = logger.warn;
+	logger.warn = (...args) => warned.push(args.map(String).join(' '));
+	try {
+		const held = [];
+		const { game, monitor } = use({ monitor: claimsMonitor(held, { rooms: { 0: ['FriendPlex'] } }) });
+		game.link = async (args) => { game.calls.push(['link', args]); return { ok: false, message: 'Refused by the game.' }; };
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, 'Refused by the game.');
+		assert.deepStrictEqual([monitor.claimed, monitor.released], [[[0, 'FriendPlex', ANA]], [[0, 'FriendPlex']]]);
+		assert.deepStrictEqual(held, [], 'the claim is gone again');
+		monitor.releaseFails = true;
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, 'Refused by the game.', 'the link\'s answer all the same');
+		assert.ok(warned.some((w) => /could not give back the claim on FriendPlex/.test(w)), warned.join('\n'));
+		held.length = 0;
+		monitor.releaseFails = false;
+		game.link = async () => { throw new Error('queue broke'); };
+		assert.match(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, /That did not work/);
+		assert.deepStrictEqual([monitor.released.length, held], [3, []], 'a link that throws gives it back too');
+
+		monitor.claimFails = true;
+		game.calls.length = 0;
+		const unsaved = first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content;
+		assert.strictEqual(unsaved, 'The `!ap claim` could not be saved (the claims file is not writable), so nothing was linked.');
+		assert.ok(!game.calls.some((c) => c[0] === 'link'));
+		assert.ok(warned.some((w) => /could not claim FriendPlex on watch #0/.test(w)));
+	} finally {
+		logger.warn = realWarn;
+	}
 });
 
 const LIVE = { id: 0, label: 'Configured room', slot: 'ZackLL1' };
@@ -1574,24 +1797,73 @@ test('without watch: the only room watched is the room, whatever its id', async 
 	assert.match(refused.content, /Claim the slot first: `!ap claim BenPlex` shows it is yours/, 'one room: the claim needs no id');
 });
 
-test('without watch: several rooms and no claim is a question that names the watches, never a guess', async () => {
+test('without watch: several rooms and no claim is a question that names the watches, unless one read room alone has the slot', async () => {
 	const unread = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL] }) });
 	const player = first(await runSlash(ana(), 'link', { slot: 'FriendPlex' }));
-	assert.strictEqual(player.content, 'Claim the slot first, with the id of its room: `!ap claim <id> FriendPlex` shows it is yours. Then link it again, or ask the bot owner to link it for you. Watched: #0 Configured room (as `ZackLL1`), #1 archipelago.gg (as `Finder`).');
+	assert.strictEqual(player.content, 'More than one watched room may have `FriendPlex`, so say which: `/apmedia link slot:FriendPlex watch:<id>`. Watched: #0 Configured room (as `ZackLL1`), #1 archipelago.gg (as `Finder`).');
+	assert.strictEqual(first(await runPrefix(ana(), 'link FriendPlex')).content,
+		'More than one watched room may have `FriendPlex`, so say which: `!apmedia link FriendPlex watch=<id>`. Watched: #0 Configured room (as `ZackLL1`), #1 archipelago.gg (as `Finder`).');
 	const boss = first(await runSlash(owner(), 'link', { slot: 'ZackPlex' }));
 	assert.strictEqual(boss.content, 'More than one room is being watched, so say which: `/apmedia link slot:ZackPlex watch:<id>`. Watched: #0 Configured room (as `ZackLL1`), #1 archipelago.gg (as `Finder`).');
 	assert.deepStrictEqual(linked(unread.game), []);
 	restore();
 
 	const read = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL], rooms: { 0: ['ZackLL1', 'Hunter'], 1: ['Finder', 'FriendPlex', 'ZackPlex'] } }) });
-	assert.match(first(await runSlash(ana(), 'link', { slot: 'friendplex' })).content, /^Claim the slot first: `!ap claim 1 friendplex` shows it is yours\./, 'the one room that has it');
+	assert.match(first(await runSlash(ana(), 'link', { slot: 'friendplex' })).content, /^\u{1F517} Linked `friendplex` on watch #1\.\n\u{1F4CC} /u, 'the one room that has it: claimed and linked there');
+	assert.deepStrictEqual(read.monitor.claimed, [[1, 'FriendPlex', ANA]]);
 	assert.strictEqual(first(await runPrefix(owner(), 'link ZackPlex')).content, 'More than one room is being watched, and `ZackPlex` is in #1 archipelago.gg (as `Finder`): `!apmedia link ZackPlex watch=1`.');
 	assert.match(first(await runSlash(owner(), 'link', { slot: 'Nowhere' })).content, /so say which: `\/apmedia link slot:Nowhere watch:<id>`\. Watched: #0 .*, #1 .*\.$/, 'in no room: the list');
-	assert.deepStrictEqual(linked(read.game), []);
+	assert.deepStrictEqual(linked(read.game).map((a) => a.watchId), [1]);
 	restore();
 
-	use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL], rooms: { 1: ['FriendPlex'] } }) });
-	assert.match(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, /^Claim the slot first, with the id of its room: `!ap claim <id> FriendPlex`/, 'one room unread: it may have the slot too, so no room is named');
+	const half = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL], rooms: { 1: ['FriendPlex'] } }) });
+	assert.match(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, /^More than one watched room may have `FriendPlex`, so say which: `\/apmedia link slot:FriendPlex watch:<id>`\. Watched: /, 'one room unread: it may have the slot too, so no room is named');
+	assert.deepStrictEqual([linked(half.game), half.monitor.claimed], [[], []]);
+});
+
+const LINGO = { name: 'Lingo', game: 'Lingo' };
+const unreadLine = (w, slot) => `No room the bot has read has a Plex Media slot called \`${slot}\`, and #${w.id} ${w.label} (as \`${w.slot}\`) is not read yet: `
+	+ `claim it there with \`!ap claim ${w.id} ${slot}\`, then link it again.`;
+
+// The review's bug: with every room read and none holding the slot, a player was told more than one
+// room may have it, and each watch id then answered that its room has no such slot.
+test('without watch: a player whose slot no read room has is told so, or given the one room not read yet', async () => {
+	const watched = 'Watched: #0 Configured room (as `ZackLL1`), #1 archipelago.gg (as `Finder`).';
+	const read = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL], rooms: { 0: ['ZackLL1', 'Hunter'], 1: ['Finder', 'FriendPlex', LINGO] } }) });
+	const nowhere = `No watched room has a Plex Media slot called \`FreindPlex\`. ${watched}`;
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FreindPlex' })).content, nowhere);
+	assert.strictEqual(first(await runPrefix(ana(), 'link FreindPlex')).content, nowhere);
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'lingo' })).content, `No watched room has a Plex Media slot called \`lingo\`. ${watched}`, 'a slot of that name in another game');
+	assert.match(first(await runSlash(owner(), 'link', { slot: 'FreindPlex' })).content, /^More than one room is being watched, so say which: /, 'the owner\'s question as before');
+	assert.deepStrictEqual([linked(read.game), read.monitor.claimed], [[], []]);
+	restore();
+
+	// The read room's Lingo slot of that name is no Plex Media slot, so the line names what no read room has.
+	for (const [rooms, unread] of [[{ 0: ['ZackLL1', 'Hunter', LINGO] }, TRIAL], [{ 1: ['Finder', LINGO] }, LIVE]]) {
+		const half = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL], rooms }) });
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, unreadLine(unread, 'FriendPlex'), `watch #${unread.id} unread`);
+		assert.strictEqual(first(await runPrefix(ana(), 'link FriendPlex')).content, unreadLine(unread, 'FriendPlex'), `watch #${unread.id} unread, prefix`);
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'Lingo' })).content, unreadLine(unread, 'Lingo'), `watch #${unread.id} unread, a read room's Lingo slot`);
+		assert.deepStrictEqual([linked(half.game), half.monitor.claimed], [[], []]);
+		restore();
+	}
+});
+
+// The final review's bug: the line handed a player the claim of a room where somebody else holds the
+// slot, and that !ap claim is refused.
+test('without watch: a slot claimed by somebody else in the one room not read yet names who holds it', async () => {
+	for (const [rooms, unread, readId] of [[{ 0: ['ZackLL1', LINGO] }, TRIAL, 0], [{ 1: ['Finder', LINGO] }, LIVE, 1]]) {
+		const claims = [{ watchId: unread.id, slot: 'BenPlex', userId: BEN }, { watchId: readId, slot: 'Lingo', userId: BEN }];
+		const { game, monitor } = use({ monitor: claimsMonitor(claims, { watches: [LIVE, TRIAL], rooms }) });
+		const refusal = `\`BenPlex\` on watch #${unread.id} is claimed by <@${BEN}>: they or the bot owner can free it with \`!ap unclaim ${unread.id} BenPlex\`.`;
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'benplex' })).content, refusal, `watch #${unread.id} unread`);
+		assert.strictEqual(first(await runPrefix(ana(), 'link BenPlex')).content, refusal, `watch #${unread.id} unread, prefix`);
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, unreadLine(unread, 'FriendPlex'), 'a claim there on another slot');
+		assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'Lingo' })).content, unreadLine(unread, 'Lingo'), 'a claim on that name in the read room');
+		assert.match(first(await runSlash(owner(), 'link', { slot: 'BenPlex' })).content, /^More than one room is being watched, so say which: /, 'the owner\'s question as before');
+		assert.deepStrictEqual([linked(game), monitor.claimed], [[], []]);
+		restore();
+	}
 });
 
 test('without watch: a slot claimed in two rooms asks which, and a named watch with several rooms puts its id in the claim', async () => {
@@ -1609,7 +1881,9 @@ test('without watch: a slot claimed in two rooms asks which, and a named watch w
 
 test('without watch: only the linked person\'s own claim picks the room, never somebody else\'s', async () => {
 	const { game } = use({ monitor: claimsMonitor([{ watchId: 1, slot: 'BenPlex', userId: BEN }], { watches: [LIVE, TRIAL] }) });
-	assert.match(first(await runSlash(ana(), 'link', { slot: 'BenPlex' })).content, /^Claim the slot first, with the id of its room: `!ap claim <id> BenPlex`/);
+	assert.match(first(await runSlash(ana(), 'link', { slot: 'BenPlex' })).content, /^More than one watched room may have `BenPlex`, so say which: `\/apmedia link slot:BenPlex watch:<id>`/);
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'BenPlex', watch: 1 })).content,
+		`\`BenPlex\` on watch #1 is claimed by <@${BEN}>: they or the bot owner can free it with \`!ap unclaim 1 BenPlex\`.`, 'two rooms: the id stays in');
 	assert.match(first(await runSlash(owner(), 'link', { slot: 'BenPlex', user: ana() })).content, /^More than one room is being watched, so say which/, 'Ben\'s claim does not choose Ana\'s room');
 	assert.deepStrictEqual(linked(game), []);
 	await runSlash(owner(), 'link', { slot: 'BenPlex', user: ben() });
@@ -1636,15 +1910,23 @@ const REAL = { id: 2, label: 'archipelago.gg', slot: 'Watcher' };
 test('without watch: a lone claim is a question when another read room has the same slot', async () => {
 	const rooms = { 0: ['ZackLL1'], 1: ['Finder', 'FriendPlex'], 2: ['Watcher', 'FriendPlex'] };
 	const { game } = use({ monitor: claimsMonitor([{ watchId: 1, slot: 'FriendPlex', userId: ANA }], { watches: [LIVE, TRIAL, REAL], rooms }) });
-	// A third review's bug: the player was offered watch:2, where they hold no claim and the link is refused.
+	// A third review's bug: the player was offered watch:2, where they held no claim and the link was
+	// refused. Since a link takes a free claim, watch:2 links there when nobody holds it.
 	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content,
-		'`FriendPlex` is claimed on #1 archipelago.gg (as `Finder`): `/apmedia link slot:FriendPlex watch:1` links it there. #2 archipelago.gg (as `Watcher`) has a slot of that name too: for that one, `!ap claim 2 FriendPlex` first, then `/apmedia link slot:FriendPlex watch:2`.');
+		'`FriendPlex` is claimed on #1 archipelago.gg (as `Finder`): `/apmedia link slot:FriendPlex watch:1` links it there. #2 archipelago.gg (as `Watcher`) has a slot of that name too: `/apmedia link slot:FriendPlex watch:2` links that one.');
 	assert.strictEqual(first(await runSlash(owner(), 'link', { slot: 'FriendPlex', user: ana() })).content,
 		`\`FriendPlex\` is claimed on #1 archipelago.gg (as \`Finder\`), and #2 archipelago.gg (as \`Watcher\`) has a slot of that name too, so say which: \`/apmedia link slot:FriendPlex watch:<id>\` with user: <@${ANA}>.`,
 		'the owner needs no claim, so any of them can be linked');
 	assert.deepStrictEqual(linked(game), []);
 	await runSlash(ana(), 'link', { slot: 'FriendPlex', watch: 1 });
-	assert.deepStrictEqual(linked(game).map((a) => a.watchId), [1], 'the command the player was given links');
+	await runSlash(ana(), 'link', { slot: 'FriendPlex', watch: 2 });
+	assert.deepStrictEqual(linked(game).map((a) => a.watchId), [1, 2], 'both commands the player was given link');
+	restore();
+
+	const four = { id: 3, label: 'localhost', slot: 'Other' };
+	use({ monitor: claimsMonitor([{ watchId: 1, slot: 'FriendPlex', userId: ANA }], { watches: [LIVE, TRIAL, REAL, four], rooms: { ...rooms, 3: ['FriendPlex'] } }) });
+	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content,
+		'`FriendPlex` is claimed on #1 archipelago.gg (as `Finder`): `/apmedia link slot:FriendPlex watch:1` links it there. #2 archipelago.gg (as `Watcher`), #3 localhost (as `Other`) have a slot of that name too: `/apmedia link slot:FriendPlex watch:<id>` links one of those.');
 	restore();
 
 	const alone = use({ monitor: claimsMonitor([{ watchId: 1, slot: 'FriendPlex', userId: ANA }], { watches: [LIVE, TRIAL, REAL], rooms: { 0: ['ZackLL1'], 1: ['Finder', 'FriendPlex'], 2: ['Watcher'] } }) });
@@ -1655,7 +1937,7 @@ test('without watch: a lone claim is a question when another read room has the s
 	// The second review's bug: one room not read yet switched the question off.
 	for (const read of [{ 1: ['Finder', 'FriendPlex'], 2: ['Watcher', 'FriendPlex'] }, { 2: ['Watcher', 'FriendPlex'] }]) {
 		const half = use({ monitor: claimsMonitor([{ watchId: 1, slot: 'FriendPlex', userId: ANA }], { watches: [LIVE, TRIAL, REAL], rooms: read }) });
-		assert.match(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, /^`FriendPlex` is claimed on #1 .*links it there\. #2 archipelago\.gg \(as `Watcher`\) has a slot of that name too: for that one, `!ap claim 2 FriendPlex` first/,
+		assert.match(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content, /^`FriendPlex` is claimed on #1 .*links it there\. #2 archipelago\.gg \(as `Watcher`\) has a slot of that name too: `\/apmedia link slot:FriendPlex watch:2` links that one\.$/,
 			`rooms read: ${Object.keys(read).join(', ')}`);
 		assert.deepStrictEqual(linked(half.game), []);
 		restore();
@@ -1665,13 +1947,13 @@ test('without watch: a lone claim is a question when another read room has the s
 // A third review's bug: a slot of the same name that plays another game counted as a room for it.
 test('without watch: a slot of that name playing another game is no room for the link', async () => {
 	const rooms = { 0: ['ZackLL1'], 1: ['Finder', { name: 'Friend', game: 'Lingo' }], 2: ['Watcher', 'Friend'] };
-	const { game } = use({ monitor: claimsMonitor([{ watchId: 1, slot: 'Friend', userId: ANA }], { watches: [LIVE, TRIAL, REAL], rooms }) });
-	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'Friend' })).content,
-		'Claim the slot first: `!ap claim 2 Friend` shows it is yours. Then link it again, or ask the bot owner to link it for you.',
-		'the claim on the Lingo slot does not pick watch #1');
+	const { game, monitor } = use({ monitor: claimsMonitor([{ watchId: 1, slot: 'Friend', userId: ANA }], { watches: [LIVE, TRIAL, REAL], rooms }) });
 	assert.strictEqual(first(await runPrefix(owner(), 'link Friend')).content,
 		'More than one room is being watched, and `Friend` is in #2 archipelago.gg (as `Watcher`): `!apmedia link Friend watch=2`.');
 	assert.deepStrictEqual(linked(game), []);
+	assert.match(first(await runSlash(ana(), 'link', { slot: 'Friend' })).content, /^\u{1F517} Linked `Friend` on watch #2\./u,
+		'the claim on the Lingo slot does not pick watch #1: the one Plex Media room that has it does');
+	assert.deepStrictEqual([linked(game).map((a) => a.watchId), monitor.claimed], [[2], [[2, 'Friend', ANA]]]);
 });
 
 test('without watch: a slot whose first word is a number keeps the id in the claim, and a player with no room watched asks the owner', async () => {
@@ -1688,7 +1970,7 @@ test('without watch: one slot name in two read rooms and no claim lists every wa
 	const { game } = use({ monitor: claimsMonitor([], { watches: [LIVE, TRIAL, REAL], rooms }) });
 	const watched = 'Watched: #0 Configured room (as `ZackLL1`), #1 archipelago.gg (as `Finder`), #2 archipelago.gg (as `Watcher`).';
 	assert.strictEqual(first(await runSlash(ana(), 'link', { slot: 'FriendPlex' })).content,
-		`Claim the slot first, with the id of its room: \`!ap claim <id> FriendPlex\` shows it is yours. Then link it again, or ask the bot owner to link it for you. ${watched}`);
+		`More than one watched room may have \`FriendPlex\`, so say which: \`/apmedia link slot:FriendPlex watch:<id>\`. ${watched}`);
 	assert.strictEqual(first(await runSlash(owner(), 'link', { slot: 'FriendPlex' })).content,
 		`More than one room is being watched, so say which: \`/apmedia link slot:FriendPlex watch:<id>\`. ${watched}`);
 	assert.deepStrictEqual(linked(game), []);
@@ -1842,7 +2124,89 @@ test('redeem, announce, unlink and retry pass the slot the caller means and show
 	assert.match(first(await runPrefix(ana(), 'retry')).content, /Several slots match/);
 	assert.match(first(await runPrefix(ana(), 'unlink')).content, /Which slot\?/);
 	assert.match(first(await runPrefix(ana(), 'announce')).content, /On or off\?/);
-	assert.match(first(await runPrefix(ben(), 'retry')).content, /No Plex Media slot is linked to you\. Once your seed is up, claim your slot with `!ap claim <slot>`, then `\/apmedia link <slot>`\./);
+	assert.strictEqual(first(await runPrefix(ben(), 'retry')).content, 'No Plex Media slot is linked to you. Once a seed with your list is up, `/apmedia link <slot>` links your slot and claims it for you.');
+	assert.strictEqual(first(await runSlash(ben(), 'status', {})).content, 'No Plex Media slot is linked.\nOnce a seed with your list is up, `/apmedia link <slot>` links your slot and claims it for you.');
+});
+
+test('link\'s description and help say a link takes a free claim', () => {
+	const spec = apmedia._internal.SUBCOMMANDS.find((s) => s.name === 'link');
+	assert.strictEqual(spec.description, 'Tie a Plex Media slot of a watched room to you, claiming it if free');
+	assert.strictEqual(spec.description.length, 67);
+	const help = apmedia._internal.helpEmbed({ config: { commandPrefix: '?' } }).data.description;
+	assert.ok(help.includes('> `?apmedia link <slot> [watch=n]`: Once the seed is up, tie your slot to you, and take its `?ap claim` if nobody holds it.\n\n**'), help);
+	assert.ok(!help.includes('ap claim <slot>'), 'no separate claim step');
+});
+
+const HELD = (over = {}) => ({ ok: true, slot: 'Zack', userId: ANA, boundAt: 1791300000000, held: { pending: 0, banked: 1 }, message: '`Zack` holds progress an unlink would drop: 1 check banked. An unlink can keep that progress 30 days, for a new link of this slot on the same seed, or drop it.', ...over });
+const unlinks = (game) => game.calls.filter((c) => c[0] === 'unlink');
+
+test('unlink of a slot holding progress asks first: buttons on slash, the typed forms on prefix, and nothing is unlinked', async () => {
+	const { game } = use();
+	game.bindings.push({ key: '0::zack', slot: 'Zack', userId: ANA, watchId: 0 });
+	game.previews['0::zack'] = HELD();
+	const asked = first(await runSlash(ana(), 'unlink', { slot: 'Zack' }));
+	assert.strictEqual(asked.content, HELD().message);
+	const [keep, drop] = asked.components[0].toJSON().components;
+	const token = /^apmedia:unlink:([^:]+):keep$/.exec(keep.custom_id)[1];
+	assert.deepStrictEqual([keep.label, drop.custom_id, drop.label], ['Unlink, keep 30 days', `apmedia:unlink:${token}:drop`, 'Unlink and drop']);
+	assert.deepStrictEqual(buttons._questions.get(token), { userId: ANA, key: '0::zack', slotUser: ANA, boundAt: 1791300000000, at: buttons._questions.get(token).at });
+	assert.deepStrictEqual(asked.allowedMentions, NO_PINGS);
+	const typed = first(await runPrefix(ana(), 'unlink zack'));
+	assert.strictEqual(typed.content, `${HELD().message}\nType \`!apmedia unlink zack keep\` or \`!apmedia unlink zack drop\`.`);
+	assert.strictEqual(typed.components, undefined);
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'unlinkPreview'), [['unlinkPreview', '0::zack', { by: ANA }], ['unlinkPreview', '0::zack', { by: ANA }]],
+		'the asker goes with the question, which names the slot\'s player when they differ');
+	assert.deepStrictEqual(unlinks(game), []);
+	game.previews['0::zack'] = { ok: false, message: 'There is no such Plex Media slot.' };
+	assert.strictEqual(first(await runPrefix(ana(), 'unlink Zack')).content, 'There is no such Plex Media slot.');
+	game.bindings.push({ key: '0::benplex', slot: 'BenPlex', userId: BEN, watchId: 0 });
+	game.previews['0::benplex'] = HELD({ slot: 'BenPlex', userId: BEN, boundAt: 1791200000000 });
+	const boss = first(await runSlash(owner(), 'unlink', { slot: 'BenPlex' }));
+	const bossToken = /^apmedia:unlink:([^:]+):keep$/.exec(boss.components[0].toJSON().components[0].custom_id)[1];
+	const kept = buttons._questions.get(bossToken);
+	assert.deepStrictEqual([kept.userId, kept.key, kept.slotUser, kept.boundAt], [OWNER, '0::benplex', BEN, 1791200000000], 'the asker answers; the slot is Ben\'s');
+	await runPrefix(owner(), 'unlink BenPlex');
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'unlinkPreview' && c[1] === '0::benplex'), [['unlinkPreview', '0::benplex', { by: OWNER }], ['unlinkPreview', '0::benplex', { by: OWNER }]]);
+	assert.deepStrictEqual(unlinks(game), []);
+});
+
+test('unlink <slot> keep or drop answers the question as typed; the answer word alone asks which slot', async () => {
+	const { game } = use();
+	game.bindings.push({ key: '0::zack', slot: 'Zack', userId: ANA, watchId: 0 });
+	game.previews['0::zack'] = HELD();
+	assert.strictEqual(first(await runPrefix(ana(), 'unlink Zack keep')).content, 'Unlinked 0::zack, kept.');
+	assert.strictEqual(first(await runPrefix(ana(), 'unlink  zack   DROP')).content, 'Unlinked 0::zack.');
+	assert.deepStrictEqual(unlinks(game), [['unlink', '0::zack', ANA, { keep: true }], ['unlink', '0::zack', ANA, { keep: false }]]);
+	assert.ok(!game.calls.some((c) => c[0] === 'unlinkPreview'), 'an answer needs no question');
+	game.calls.length = 0;
+	for (const [who, word] of [[ana(), 'drop'], [ana(), 'keep'], [ben(), 'drop']]) {
+		assert.strictEqual(first(await runPrefix(who, `unlink ${word}`)).content, 'Which slot? `!apmedia unlink <slot>`; `/apmedia status` lists yours.', `${who.username}: ${word}`);
+	}
+	assert.match(first(await runPrefix(ana(), 'unlink Nobody keep')).content, /^No linked Plex Media slot is called `Nobody keep`\./, 'any other text is the slot, whole');
+	assert.deepStrictEqual(unlinks(game), []);
+});
+
+test('a slot named with a last word keep is that slot, and the owner\'s keep or drop reaches a friend\'s slot', async () => {
+	const { game } = use();
+	game.bindings.push({ key: '0::zack', slot: 'Zack', userId: ANA, watchId: 0 }, { key: '0::zack keep', slot: 'Zack keep', userId: ANA, watchId: 0 },
+		{ key: '0::benplex', slot: 'BenPlex', userId: BEN, watchId: 0 });
+	game.previews['0::zack keep'] = HELD({ slot: 'Zack keep' });
+	const asked = first(await runPrefix(ana(), 'unlink Zack keep'));
+	assert.ok(asked.content.endsWith('Type `!apmedia unlink Zack keep keep` or `!apmedia unlink Zack keep drop`.'), asked.content);
+	assert.deepStrictEqual(unlinks(game), []);
+	await runPrefix(ana(), 'unlink Zack keep keep');
+	assert.deepStrictEqual(unlinks(game), [['unlink', '0::zack keep', ANA, { keep: true }]]);
+	game.calls.length = 0;
+	assert.strictEqual(first(await runPrefix(owner(), 'unlink BenPlex keep')).content, 'Unlinked 0::benplex, kept.');
+	assert.deepStrictEqual(unlinks(game), [['unlink', '0::benplex', OWNER, { keep: true }]]);
+	assert.match(first(await runPrefix(ana(), 'unlink BenPlex drop')).content, /^No linked Plex Media slot is called `BenPlex drop`\./, 'a player reaches no one else\'s slot');
+	assert.strictEqual(unlinks(game).length, 1);
+});
+
+test('unlink\'s description and help say it asks first and can keep the progress 30 days', () => {
+	assert.strictEqual(apmedia._internal.SUBCOMMANDS.find((s) => s.name === 'unlink').description, 'Drop a slot link (asks first if it holds progress)');
+	const help = apmedia._internal.helpEmbed(BOT).data.description;
+	assert.ok(help.includes('> `!apmedia retry [slot]` / `!apmedia unlink <slot> [keep|drop]`: Reconnect a refused or stale slot, or drop it; with progress, unlink asks first and can keep it 30 days.\n'), help);
 });
 
 test('ff spends a Fast Forward on a title named in full, from slash or prefix text, and never on a guess', async () => {
@@ -2194,6 +2558,49 @@ test('an empty view keeps the Buffering line under the slot\'s line', async () =
 		'`Zack`: 0 done.\n\u23F3 Buffering: 3 checks held until <t:1800000000:t>.\nNothing is done yet.');
 	game.lists.locked = { ok: true, message: '`Zack`: 0 locked.', which: 'locked', groups: [] };
 	assert.strictEqual(first(await runSlash(ana(), 'list', { show: 'locked' })).content, '`Zack`: 0 locked.\nNothing is locked.');
+});
+
+const HINTED = [
+	{ entryKey: 'movie|rk:1', ref: '#1', title: 'The *Matrix* (1999)', kind: 'movie', status: 'ready', unit: null, step: 1, collected: false,
+		hints: [{ receiver: 'Bo`b', item: 'Key [x](https://e.x)', priority: true }], tag: 'gap 0:40\u20131:55, heard to 10:30' },
+	{ entryKey: 'episode|rk:2', ref: '#2', title: 'Show S01E04', kind: 'episode', status: 'locked', unit: 'Show: Next *3* Episodes', step: 2, collected: false,
+		hints: ['A', 'B', 'C', 'D'].map((receiver, i) => ({ receiver, item: `I${i + 1}`, priority: false })), tag: null },
+	{ entryKey: 'book|dune', ref: '#3', title: 'Dune', kind: 'book', status: 'done', unit: 'Dune (book)', step: 1, collected: false,
+		hints: [{ receiver: 'E', item: 'I5', priority: false }, { receiver: '', item: null, priority: false }], tag: null }
+];
+
+test('a Hinted row names the title\'s state, what opens a locked one, three hints and a strict gap, everything escaped', () => {
+	const list = require('../commands/apmedia.js/list.js');
+	const MARK = String.fromCodePoint(0x1F6A7);
+	assert.strictEqual(list.hintRow(HINTED[0]), `\u2022 The \\*Matrix\\* (1999) \u00B7 open \u00B7 **Key \\[x](https://e.x)** for \`Bo'b\` (priority) \u00B7 ${MARK} gap 0:40\u20131:55, heard to 10:30`);
+	assert.strictEqual(list.hintRow(HINTED[1]), '\u2022 Show S01E04 \u00B7 locked \u00B7 opened by Show: Next \\*3\\* Episodes (the 2nd) \u00B7 **I1** for `A`, **I2** for `B`, **I3** for `C` and 1 more');
+	assert.strictEqual(list.hintRow(HINTED[2]), '\u2022 Dune \u00B7 done \u00B7 **I5** for `E` and an item', 'a done title names no opener; a row without an item or a receiver still counts');
+	assert.strictEqual(list.hintRow({ ...HINTED[1], step: 1, hints: HINTED[1].hints.slice(0, 3) }), '\u2022 Show S01E04 \u00B7 locked \u00B7 opened by Show: Next \\*3\\* Episodes \u00B7 **I1** for `A`, **I2** for `B` and **I3** for `C`');
+	assert.ok(list.hintRow({ ...HINTED[0], tag: 'gap *1* <@&2>' }).endsWith(`${MARK} gap \\*1\\* \\<@&2>`), 'the tag is plain text');
+});
+
+test('the Hinted block heads the ready and locked views, before the groups, and never the done view', async () => {
+	const list = require('../commands/apmedia.js/list.js');
+	const HEAD = `**${String.fromCodePoint(0x1F4A1)} Hinted** (3)`;
+	const movies = [{ name: 'Movies', kind: 'movie', done: 0, total: 1, rows: [{ title: 'Heat (1995)', kind: 'movie', runtime: '2h' }] }];
+	const res = (which, groups, extra = {}) => ({ ok: true, message: '`Zack`: 1 ready.', which, groups, hinted: HINTED, ...extra });
+	assert.deepStrictEqual(list.listPages(res('ready', movies)),
+		[['`Zack`: 1 ready.', '**Ready to watch or hear now:**', HEAD, ...HINTED.map(list.hintRow), '**Movies** (0 of 1 done)', '\u2022 Heat (1995) \u00B7 2h'].join('\n')]);
+	assert.deepStrictEqual(list.listPages(res('locked', [], { message: '`Zack`: 0 locked.', buffering: { held: 2, until: 1800000000000 } })),
+		[['`Zack`: 0 locked.', '\u23F3 Buffering: 2 checks held until <t:1800000000:t>.', HEAD, ...HINTED.map(list.hintRow), 'Nothing is locked.'].join('\n')],
+		'a view with nothing of its own keeps the block, then says it is empty');
+	for (const quiet of [res('done', movies), res('ready', movies, { hinted: undefined }), res('ready', movies, { hinted: [] }), res('locked', [], { hinted: null })]) {
+		assert.ok(!list.listPages(quiet).join('\n').includes('Hinted'), `${quiet.which} with ${JSON.stringify(quiet.hinted)}`);
+	}
+	const many = list.listPages(res('ready', movies, { hinted: Array.from({ length: 60 }, (_, i) => ({ ...HINTED[0], title: `Film ${i}`, tag: null })) }));
+	assert.ok(many.length > 1 && many.every((p) => p.length <= 2000));
+	assert.match(many[1], /\*\*\u{1F4A1} Hinted\*\* \(60\) \(continued\)/u);
+
+	const { game } = use();
+	game.bindings.push({ key: '0::zack', slot: 'Zack', userId: ANA, watchId: 0 });
+	game.lists.ready = res('ready', movies);
+	const shown = first(await runSlash(ana(), 'list', {})).content;
+	assert.ok(shown.startsWith(['`Zack`: 1 ready.', '**Ready to watch or hear now:**', HEAD].join('\n')), shown);
 });
 
 // The bug: a long heading repeated as "(continued)" over a long row, plus the page footer, made a

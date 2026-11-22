@@ -1262,7 +1262,12 @@ verdict.
 - **Before a second run, undo what is left of the first.** Its watch #1 was unwatched on
   2026-11-14, which dropped the friend's claim, and #1 now names the room watched on 2026-11-17:
   leave that watch alone. `/apmedia unlink slot:ZackPlex` (the rehearsal's link, on seed
-  68102935821108366332), and the friend unlinks FriendPlex if `/apmedia status` still lists it.
+  68102935821108366332) asks first, naming the check it holds banked: "`ZackPlex` holds progress
+  an unlink would drop: 1 check banked. An unlink can keep that progress 30 days, for a new link
+  of this slot on the same seed, or drop it." No `/apmedia retry` sentence comes for a stale slot.
+  **Unlink and drop** answers "Unlinked `ZackPlex`. Its 1 unsent check went with it." and keeps
+  no record (`data\apmedia_archive.json` in the bot's folder holds none for it). The friend
+  unlinks FriendPlex if `/apmedia status` still lists it, with **Unlink and drop** if it asks.
   Then delete `PlexRehearsal\output` and every file in `PlexRehearsal\Players` but `Finder.yaml`.
 
 Built on 2026-11-11 and 2026-11-12 and tested offline only. `npm run test:apworld` generated real
@@ -1304,7 +1309,10 @@ names keeps relaying your real game.
       line, and `!diag` shows `− ApMedia: apMediaEnabled is off (/config → AP Media)`.
 - [ ] `/config` → AP Media lists nine settings. Turn on "Plex Media world (/apmedia)": no restart,
       the bot log has `Plex Media started.`, `!diag` shows `✓ ApMedia: 0 slots, 0 connected, no
-      linked accounts`, `!help`'s 🧩 ARCHIPELAGO section ends with the `!apmedia ?` line ("Plex
+      linked accounts` (with a note after it, such as
+      `; no plex_media.apworld is installed in Archipelago: /apmedia apworld`, while this PC's
+      `plex_media.apworld` is missing or is not the bot's build; the steps below install it),
+      `!help`'s 🧩 ARCHIPELAGO section ends with the `!apmedia ?` line ("Plex
       Media: your to-watch list as an Archipelago game."), and `!apmedia ?` shows the sub-help.
 - [ ] Optional, because turning `archipelagoEnabled` off stops every watch, the live room's relay
       included, and the chat, joins and parts of that pause are never caught up: turn it off, and
@@ -1318,15 +1326,18 @@ names keeps relaying your real game.
       instead, as in "⚠️ This PC has world 0.3.0 installed, and this file is 0.4.0: install it to
       bring the PC up to date."
 - [ ] Install it (Archipelago Launcher → **Install APWorld**, then restart the Launcher).
-      `/apmedia apworld` again: "This PC already has world 0.4.0 installed."
+      `/apmedia apworld` again: "This PC already has world 0.4.0 installed.", and `!diag`'s
+      `ApMedia:` line has no note after `no linked accounts`.
 - [ ] An older version: close every Archipelago program, then from the bot's folder run
       `node -e "require('./helpers/apworldBuild.js').writeApworld('C:/ProgramData/Archipelago/custom_worlds/plex_media.apworld', { worldVersion: '0.3.0' })"`.
       `/apmedia apworld`: "⚠️ This PC has world 0.3.0 installed, and this file is 0.4.0: install
-      it to bring the PC up to date." `/apmedia yaml name:VersionCheck`, and generate a folder
+      it to bring the PC up to date." `!diag` stays ✓ for ApMedia, its line ending
+      `; the installed plex_media.apworld is world 0.3.0, the bot's is 0.4.0: /apmedia apworld`,
+      and no health DM comes of it. `/apmedia yaml name:VersionCheck`, and generate a folder
       holding only `VersionCheck.yaml`. Generation stops, and its error holds
       `Settings reports required version of world "Plex Media" is at least 0.4.0`. Install the
-      attached apworld over it: the next `/apmedia apworld` says 0.4.0 again, and the same folder
-      generates.
+      attached apworld over it: the next `/apmedia apworld` says 0.4.0 again, `!diag`'s note is
+      gone, and the same folder generates.
 
 **Accounts and consent**
 
@@ -1343,8 +1354,10 @@ names keeps relaying your real game.
       step does. (Found 2026-11-13: a name typed without its spaces used to be refused.)
 - [ ] `/apmedia account user:@Friend plex:<their Plex name>`: "<@Friend>: Linked to Plex account
       `<name>` (account N), waiting for their consent: nothing is read until they accept." and
-      "📨 They have a DM with an Accept button." Friend's DM says what would be read, that
-      `/apmedia account plex:none` takes it back, and has an Accept button. Leave it unpressed.
+      "📨 They have a DM with Accept and Decline buttons." Friend's DM says what would be read, that
+      nothing is read before they accept and Decline drops the link, and that
+      `/apmedia account plex:none` takes an accept back, and has Accept and Decline buttons. Leave
+      them unpressed.
 - [ ] Friend turns off direct messages from server members (the server's Privacy Settings). Link
       them again the same way: "Their DMs are closed to the bot, so this channel asks them to open
       them (naming them without a ping): link them again once they have." The channel message
@@ -1352,9 +1365,9 @@ names keeps relaying your real game.
       closed to the bot.", has no button and no account name, and Friend gets no mention
       notification. Friend turns their DMs back on, and you link them a third time: a new DM.
 - [ ] Friend presses the first Accept, in their DMs: the message becomes "The owner has linked
-      your Plex account again since this request: answer the newer one." and loses its button.
+      your Plex account again since this request: answer the newer one." and loses its buttons.
 - [ ] Friend presses the newest Accept: the message gains "✅ Accepted: the Plex history of
-      `<name>` (account N) counts for your Plex Media slots." and loses its button.
+      `<name>` (account N) counts for your Plex Media slots." and loses its buttons.
       `/apmedia account user:@Friend` now ends "accepted".
 - [ ] `/apmedia account user:@Other plex:<Friend's Plex name>`: "Plex account `<name>` (id N) is
       already linked to <@Friend>. Unlink it there first, or link it as shared if they use that
@@ -1499,8 +1512,10 @@ names keeps relaying your real game.
       the first answer comes: "⏳ Your last list is still being built: wait for it, then ask
       again."
 - [ ] Friend: `/apmedia yaml name:FriendPlex preset:movies`. Check two of its titles against
-      Friend's Plex history: neither has been watched on Friend's account. The reply says to send
-      the file to the bot owner.
+      Friend's Plex history: neither has been watched on Friend's account. The reply's next step
+      reads "Next: press Send to the owner, or send them this file yourself. Once the seed is up,
+      `/apmedia link FriendPlex` links the slot and claims it for you.", with a Send to the owner
+      button under it.
 - [ ] Other: `/apmedia yaml name:OtherPlex`: "Leaving out what you have already watched needs your
       Plex account: ask the owner: `/apmedia account @you <plex name>`. Or build the list with
       `unwatched:false`." Then `/apmedia yaml name:Zoë unwatched:False`: attached as `Zoë.yaml`.
@@ -1524,32 +1539,46 @@ names keeps relaying your real game.
 
 - [ ] In a test channel, `!ap watch localhost:38281 Finder`. The reply names the watch's id (N),
       and the watch connects, with joins and parts shown (on by default for a new watch).
-- [ ] Friend: `/apmedia link slot:FriendPlex watch:N` before claiming it: "Claim the slot first:
-      `!ap claim N FriendPlex` shows it is yours. Then link it again, or ask the bot owner to link
-      it for you." Friend runs `!ap claim N FriendPlex` and links again: "🔗 Linked `FriendPlex` on
-      watch #N.", with no warning.
+- [ ] Friend, with no `!ap claim` run first: `/apmedia link slot:FriendPlex watch:N` takes the
+      free claim and links: "🔗 Linked `FriendPlex` on watch #N.", with no warning, then "📌 You
+      hold its `!ap claim` now: the relay mentions you when a progression item reaches it, and
+      hint pings stay off. `!ap pings N FriendPlex <all|progression|off>` and
+      `!ap hintpings N FriendPlex <off|dm|channel>` change that.", ending "It also gives you the
+      Archipelago role." while `archipelagoRolesEnabled` is on. `!ap claims N` names Friend on
+      FriendPlex.
 - [ ] You: `/apmedia link slot:zackplex watch:N`, in lower case: "🔗 Linked `ZackPlex` on watch
-      #N.", in the room's spelling.
-- [ ] Within seconds the test channel has one welcome per slot: "🎬 `ZackPlex` is in the game with
-      N of M titles open: <up to 8 titles, each with its runtime>. Goal: finish K.", then "Plex
-      account: the server owner (account 1).", then the `!ap claim N ZackPlex` and `!ap hintpings
-      N ZackPlex dm` commands, then "In its pool: 2 Wild Tickets, 2 Fast Forwards, 1 Remote
-      Control, N snacks and no traps. The Snack Bar trades 10 snacks for a Fast Forward or a Remote
-      Control, 3 times (`/apmedia snackbar`)." FriendPlex's says "Plex account: linked." and names
-      no account, and its pool line has 1 Fast Forward and no Remote Control: 15 movies leave room
-      for 3 useful items. No join or leave line naming `PlexMediaBot` posts.
+      #N.", in the room's spelling, and the same 📌 line for `ZackPlex`: your own link takes a
+      free claim too.
+- [ ] Within seconds the test channel has one welcome per slot: "🎬 `ZackPlex` is in the game with N
+      of M titles open: <up to 8 titles, each with its runtime>. Goal: finish K.", then "Plex
+      account: the server owner (account 1).", then "`/apmedia list` shows the list. To hear when
+      someone needs a title of yours: `!ap hintpings N ZackPlex dm`.", with no `!ap claim` command,
+      since each slot's player holds its claim, then "In its pool: 2 Wild Tickets, 2 Fast Forwards,
+      1 Remote Control, N snacks and no traps. The Snack Bar trades 10 snacks for a Fast Forward or
+      a Remote Control, 3 times (`/apmedia snackbar`)." FriendPlex's says "Plex account: linked."
+      and names no account, and its pool line has 1 Fast Forward and no Remote Control: 15 movies
+      leave room for 3 useful items. No join or leave line naming `PlexMediaBot` posts.
 - [ ] `!diag`: `✓ ApMedia: 2 slots, 2 connected, Plex history read Nm ago` once the first read is
       in. Your `/apmedia status` shows both slots, FriendPlex's block naming Friend; Friend's shows
-      only FriendPlex. Other's: "No Plex Media slot is linked." and how to claim and link one.
+      only FriendPlex. Other's: "No Plex Media slot is linked." and "Once a seed with your list
+      is up, `/apmedia link <slot>` links your slot and claims it for you."
 - [ ] With the configured room and watch N both watched, Friend runs `!ap claims` with no id: "More
       than one room is being watched, so I need the ID: #0 … (as `<its slot>`), #N … (as
       `Finder`). It goes right after `claims`: `!ap claims <id> …`." (Found 2026-11-13: the reply
       named no ids, and a friend guessed one that did not exist.)
-- [ ] After `/apmedia unlink slot:FriendPlex`, Friend links again with no watch:
-      `/apmedia link slot:FriendPlex`. It links on watch #N, the room of their claim, and a second
-      FriendPlex welcome posts, as for any new link. You run `/apmedia link slot:Nobody`: "More than
-      one room is being watched, so say which: `/apmedia link slot:Nobody watch:<id>`. Watched:
-      #0 …, #N …". (Found 2026-11-13: a link without watch: always meant watch 0.)
+- [ ] After `/apmedia unlink slot:FriendPlex`, which answers "Unlinked `FriendPlex`." at once while
+      nothing has counted for it yet, Friend links again with no watch:
+      `/apmedia link slot:FriendPlex`. It links on watch #N, the room of their claim, which the
+      unlink left in place, so no 📌 line comes this time, and a second FriendPlex welcome posts, as
+      for any new link. You run `/apmedia link slot:Nobody`: "More than one room is being watched,
+      so say which: `/apmedia link slot:Nobody watch:<id>`. Watched: #0 …, #N …". (Found 2026-11-13:
+      a link without watch: always meant watch 0.)
+- [ ] With both rooms connected, Friend runs `/apmedia link slot:Nobody`: "No watched room has a
+      Plex Media slot called `Nobody`. Watched: #0 …, #N …". `!ap watch localhost:38299 Finder`, a
+      port nothing listens on, saves a watch with no connection yet (its id is U). Friend's
+      `/apmedia link slot:Nobody` again: "No room the bot has read has a Plex Media slot called
+      `Nobody`, and #U … (as `Finder`) is not read yet: claim it there with `!ap claim U Nobody`,
+      then link it again." Neither reply claims or links anything. `!ap unwatch U`.
 - [ ] `!restart`: no join or leave line naming `PlexMediaBot`, before or after, and no refusal in
       the bot log. Connect Archipelago's Text Client to `FriendPlex` and close it again: both its
       join and its leave lines post.
@@ -1718,8 +1747,9 @@ listen, and each part has to reach 85% alone for the track itself.
       to see it as it is now." `/apmedia list show:locked` gives the same pages privately, and its
       buttons turn for you.
 - [ ] In seed A's window `/option hint_cost 0`, then from the Text Client connected as `ZackPlex`,
-      `!hint_location Watch <an open movie's title and year>`: `/apmedia list` marks that movie
-      "💡 hinted for <the slot it is for>".
+      `!hint_location Watch <an open movie's title and year>`: `/apmedia list` opens with a
+      "💡 Hinted (1)" block, "• <Title (Year)> · open · **<item>** for `<the slot it is for>`",
+      and the movie's own row still marks it "💡 hinted for <the slot it is for>".
 
 **Across a restart**
 
@@ -1791,8 +1821,11 @@ listen, and each part has to reach 85% alone for the track itself.
       neither slot reconnects or posts anything. `!ap unwatch` that watch, then stop and start the
       bot (a `!restart` keeps the count in memory and reads no file), and `!ap watch` the room once
       more: its id is above the one just removed.
-- [ ] Friend's `/apmedia unlink slot:FriendPlex`: "Unlinked `FriendPlex`.", plus "Its N unsent
-      checks went with it." when any were waiting. Unlink ZackPlex too.
+- [ ] Friend's `/apmedia unlink slot:FriendPlex`: "Unlinked `FriendPlex`." at once while it holds
+      nothing on seed B. A slot that holds progress there (checks waiting, items spent) asks
+      first, with no `/apmedia retry` sentence, the slot being orphaned: **Unlink and drop**
+      answers "Unlinked `FriendPlex`.", plus "Its N unsent checks went with it." when any were
+      waiting. Unlink ZackPlex too, the same way.
 - [ ] Friend's `!apmedia account none`: "Your Plex account link is gone: its history is no longer
       read for you.", and `/apmedia account user:@Friend` (yours) says they have none. Again: "No
       Plex account is linked for you."
@@ -2254,10 +2287,13 @@ three or more tracks after the current one. You are listening, so each `/send` h
 
 **Cleanup**
 
-- [ ] `/apmedia unlink slot:TrapPlex`: "Unlinked `TrapPlex`.", plus "Its N unsent checks went with
-      it." when any were held or waiting. Friend unlinks FriendTraps. `!ap unwatch T`. In
-      `/config` → AP Media, "Trap clips playlist" blank and "Traps" and "Voice and book traps" on.
-      Close the server window and delete the seed's folder.
+- [ ] `/apmedia unlink slot:TrapPlex` asks first, naming what the slot holds, such as the Fast
+      Forwards and Remote Controls used, the snacks spent and the Snack Bar's trades, with the
+      buttons **Unlink, keep 30 days** and **Unlink and drop**. **Unlink and drop**: "Unlinked
+      `TrapPlex`.", plus "Its N unsent checks went with it." when any were held or waiting. Friend
+      unlinks FriendTraps the same way. `!ap unwatch T`. In `/config` → AP Media, "Trap clips
+      playlist" blank and "Traps" and "Voice and book traps" on. Close the server window and delete
+      the seed's folder.
 
 ---
 
@@ -2452,9 +2488,10 @@ in the playlist's order. Steps marked **Friend** need the second account. Set "A
 
 **Cleanup**
 
-- [ ] `/apmedia unlink slot:SongsPlex`; Friend unlinks FriendSongs.
-      `/playlist play name:human_music earning:True` now answers "No Plex Media slot is linked to
-      you, so nothing in `human_music` earns for you: play it without `-e` (`earning`)." and
+- [ ] `/apmedia unlink slot:SongsPlex`, which asks first, since the slot holds a used Wild Ticket
+      among others: **Unlink and drop**. Friend unlinks FriendSongs, with **Unlink and drop** if it
+      asks. `/playlist play name:human_music earning:True` now answers "No Plex Media slot is linked
+      to you, so nothing in `human_music` earns for you: play it without `-e` (`earning`)." and
       queues nothing; `!playlist remove human_music`. `!ap unwatch W`. Close the server window,
       delete the seed's folder, and set "Announcements" back to "Completions and unlocks".
 

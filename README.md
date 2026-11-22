@@ -139,7 +139,8 @@ module.exports = {
   'archipelagoShowMisc'   : true,
   'archipelagoShowDeaths' : false,         // DeathLink; reconnects the room to add the tag
 
-  // Plex Media world (see below). All but apMediaAutoskip editable from /config → AP Media, and those apply live.
+  // Plex Media world (see below). All but apMediaAutoskip and apMediaSendToOwner editable from
+  // /config → AP Media, and those apply live.
   'apMediaEnabled'        : false,         // /apmedia and the world; needs archipelagoEnabled too
   'apMediaChannelId'      : '',            // where its lines post; blank = each watch's own channel
   'apMediaHistorySeconds' : 120,           // how often the linked accounts' Plex history is read (30-86400)
@@ -150,6 +151,7 @@ module.exports = {
   'apMediaVoiceTraps'     : true,          // the five that pause, rewind or shuffle what the bot plays
   'apMediaTrapClips'      : '',            // Plex playlist (name or ratingKey) of Commercial Break clips; blank = a 30 s pause
   'apMediaAutoskip'       : true,          // skip a locked playlist part's songs in voice; no /config row (see below)
+  'apMediaSendToOwner'    : true,          // Send to the owner under a player's /apmedia yaml reply; no /config row
 
   // Audiobooks and podcasts (see below). All editable from /config → Audiobooks, all live.
   'audiobooksEnabled'            : false,  // turn /book on; off = no library reads, no proxy port
@@ -207,8 +209,8 @@ its own. Changes save instantly and **persist across restarts**.
   as they are saved.
 - Integrations holds the four Calibre settings for the read-along and the Calibre index, which
   Audiobooks turns on with `audiobookCalibreSort`. `calibrePassword` is masked in
-  the panel like the Tautulli API key and never written to the logs, and a `calibreUrl` with a
-  login typed into it is refused.
+  the panel like the Tautulli API key, and one of 8 characters or more is never written to the
+  logs. A `calibreUrl` with a login typed into it is refused.
 - Discord/Gemini/Plex tokens (in `config/keys.js` and `config/plex.js`) are **not** editable
   from Discord by design; edit those files directly.
 - If `ownerId` is still blank, `/config` runs in a one-time bootstrap mode so you can set the
@@ -1030,9 +1032,10 @@ net**, either or both:
 - **Add a login.** On the Main tab, tick "Require username and password to access the Content
   server". On the User accounts tab, add a user for the bot and leave its write access off. Put
   that username and password in `/config` → Integrations (`calibreUsername`, `calibrePassword`).
-  The password is masked there and never logged, and over plain http the bot only sends it as a
-  Digest login (Calibre's default), never in clear text. Never put it in the URL as
-  `http://user:pass@...`: the bot refuses that, because error messages can repeat a URL.
+  The password is masked there and never logged when it has 8 characters or more, and over plain
+  http the bot only sends it as a Digest login (Calibre's default), never in clear text. Never put
+  it in the URL as `http://user:pass@...`: the bot refuses that, because error messages can repeat
+  a URL.
 
 Restart the content server after either change. If Windows Firewall has an allow rule for
 `calibre.exe` on the Public profile, it is open on every network the PC joins; check that too.
@@ -1077,10 +1080,12 @@ Output is tied back to the command that caused it, so a session reads as a trans
    << [embed] 🏷️ Neon Rain — by Test Artist — moods: Ominous, Nocturnal
 ```
 
-Your tokens are redacted before anything is written. Command arguments and the bot's replies are
-stored as written, so treat `data/logs/` as being as private as the channels the bot posts in.
-Set `PLEXBOT_COMMAND_LOG=0` to disable the command log, or `PLEXBOT_LOG_TO_FILE=0` for the
-console mirror.
+Your tokens are redacted before anything is written, in both logs and on the console: the bot token,
+the Gemini key, the Plex `token` and `homeOwnerToken`, the Tautulli key and the Calibre password,
+each of 8 characters or more, read `[redacted]`, one just changed in `/config` included. Command
+arguments and the bot's replies are stored as written, so treat `data/logs/` as being as private as
+the channels the bot posts in. Set `PLEXBOT_COMMAND_LOG=0` to disable the command log, or
+`PLEXBOT_LOG_TO_FILE=0` for the console mirror.
 
 Pages of a book are the exception: a read-along DM or private page is logged as
 `[book text not logged]`, and the read-along's bot-log lines carry only ids, error codes, counts
@@ -1152,7 +1157,7 @@ A few take a required option, because they can't do anything without one:
 | `/book forget` | `title:`, then a confirm button |
 | `/book edit` | `title:`, the book; with no `field:` it shows where each detail came from |
 | `/apmedia yaml` | none, but it needs `name:`, the slot name the list is for, or `file:`, a YAML that names one |
-| `/apmedia link` / `unlink` | `slot:`, the slot name in the room |
+| `/apmedia link` / `unlink` | `slot:`, the slot name in the room; an unlink of a slot holding progress then asks with two buttons |
 | `/apmedia check` / `redeem` / `ff` | `title:`, a title on your list, from the autocomplete |
 | `/apmedia progress` | none: without `title:` it lists every title a gap holds back, then what to watch next |
 | `/apmedia announce` | `mode:`, `on` or `off` |
@@ -1272,7 +1277,7 @@ A leading number is **always** read as the ID, including one no watch holds: `!a
 - `!ap next [id] [slot]`: The unchecked locations your slots can reach **in logic right now**, by the seed's own rules and the items every slot in the room has received. With no slot named it answers for **every slot you have claimed**, earliest sphere first; name one to narrow it. Only ever your own slots, and it never says what is in them. Across several slots each block reads like `sphere 1: 56 in logic · +1,177 later · 1,696 locked` over three names from its soonest sphere, and slots with nothing in logic yet are named together at the end rather than given a block. **Name one slot, or hold only one, and it lists everything that slot has in logic, 15 to a page**, with ◀ ▶ buttons under the reply: the soonest sphere first, then each later sphere under an italic `Sphere 2` line of its own. Every page repeats the slot's line and the counts it closes with, such as `Also in logic: sphere 2 (21) · 665 still locked`, and says `Page 1 of 17`. Only the person who asked can turn the pages. A list is kept for 30 minutes after its last use, and not across a stop and start of the bot; a click after that says to ask again. **⭐ marks a location somebody has hinted** and is still waiting on. Hinted locations in logic are listed first, from any sphere (`⭐ <name> · sphere 3` when that is not the soonest), and, in an answer from the seed's own logic, hinted locations not in logic yet are counted, as `⭐ 1 hinted locked` on a slot's line and `⭐ 1 hinted still locked` in the closing counts. A hint the waiting player has marked avoid gets no star. (`!ap hints` stars only priority hints.) **🚧 after a location marks a checkpoint that waits until a gap is heard**: a game can note its own locations from its player's progress, and Plex Media does it for a slot with Timesanity Strict on; the footer explains the mark only on a page that shows one. Slots that have already goaled or been released are skipped and counted off at the end, so a mostly-finished async still answers about the slots you are actually playing, and asking about finished slots alone answers at once without loading anything. Exact logic needs the seed to have been generated with the Archipelago install at `archipelagoInstallDir`, and such a seed needs nothing run by hand (see **What `!ap next` needs** below). Any other seed gets **sphere 1 only**, which needs nothing and so is always in logic, and the reply says so with a short reason such as "this seed was not generated here". The install's paths and the helper's own errors stay out of the channel; when loading failed, the reply points at the bot log, which has them.
 - `!ap nexthide [on|off]`: Your own `!ap next` leaves out every check whose item goes to a slot that has goaled or released, and its footer counts them, as `12 left out because their items go to slots that have goaled or released.` **Off until you turn it on, and nobody else's answers change.** With nothing after it, it says which you have; a watch ID in front of the switch is allowed and changes nothing, since the setting covers every room. Turning it on does tell you one thing about each check it leaves out: its item is for somebody who has finished. **In practice it is releases that it catches.** A seed generated with Archipelago's default `collect_mode: auto`, which this install's `host.yaml` sets, checks every location holding a slot's items the moment that slot goals, so those checks are gone from `!ap next` already; a slot the host releases without a goal, such as a dropout, leaves its items sitting in everybody else's worlds. An item for an item-link group counts once every member of the group is done. A slot with every location checked that has neither goaled nor been released still gets its items listed, since it may be waiting on one of them. The bot keeps the releases it hears for each seed across its own restarts (`data/archipelago_releases.json`), and a release announced while it was down is unknown. Where items go is read from the seed's multidata by the helper that loads it from the Archipelago install, so its sphere 1 answers, for a seed it could not rebuild or a slot that did not match, leave checks out too. An answer from sphere data files leaves nothing out, and the footer says so; such an answer comes when the helper cannot start, or when it stops answering partway through a question. Kept per Discord user in `data/archipelago_next.json`.
 - `!ap hints [id] [slot]`: Outstanding hints nobody has collected yet, priority ones first. With a slot, both what that world owes and what it is waiting on.
-- `!ap hintpings [id] [slot] [off|dm|channel]`: Be told when somebody hints an item out of **your** world. **Off by default** and separate from `!ap pings`, which is about items arriving for you. The first read of a room is absorbed silently, so opting in never replays a backlog at you.
+- `!ap hintpings [id] [slot] [off|dm|channel]`: Be told when somebody hints an item out of **your** world. **Off by default** and separate from `!ap pings`, which is about items arriving for you. The first read of a room is absorbed silently, so opting in never replays a backlog at you. A game can add a line of its own under the ping, in a DM and in the channel alike: for a Plex Media slot it says where that check stands on the slot's list (**Hints**, under the Plex Media world below).
 - `!ap markers [id] [on|off]`: Prefix 🟪 progression, 🟦 useful, 🟥 trap to item names. Plain text, so unlike the colours it shows on every client including mobile. On by default, and it works alongside colour rather than replacing it. Filler is left unmarked because most sends are filler.
 - `!ap password [id] [password]`: Set a room password. The prefix form deletes your message afterwards. Clearing has to be asked for in words, `!ap password [id] clear`, because a leading number is read as the watch ID: `!ap password 0` meaning "set it to 0" would otherwise have left nothing after the ID and silently cleared it, after deleting the only other copy.
 - `!ap unwatch [id]` / `!ap retry [id]`: Stop a watch, or reconnect one the server refused. Unwatching also drops every slot claim on that watch. **A watch's number is never given out again**, so the next room watched takes a new one, even after the last watch has gone and the bot has restarted. The one exception is a watch file found unreadable at start-up: it is moved aside, and the count starts at 1 again.
@@ -1537,16 +1542,20 @@ another book puts the first one's speed back at once, with no line. Turning Plex
 (`apMediaEnabled`) puts every Slow Motion speed back at once, with no line.
 
 **Friends.** A slot linked to their Discord account is all a friend needs for the music they hear
-through the bot, and the audiobooks they play on it, to count. For their Plex watching to count,
-the owner links them to their Plex account on this server with `/apmedia account`, and they accept:
-the bot sends them an Accept button by DM, with the account's name. When their DMs are closed, it
-asks them in the channel, naming them without a ping, to open them, and the owner links them
-again. Only they can press the button, it expires after 7 days, and linking them again makes an
-older button stale. **The bot reads nobody's Plex history before they accept**, and anyone can
-take their own link back with `/apmedia account plex:none` (`!apmedia account none`). The owner
-counts as Plex account 1, the server owner, with consent, unless they link themselves to another
-account. History is read with the server owner's token: `homeOwnerToken` in `config/plex.js`, or
-`token` while `homeOwnerToken` is blank. A managed user's token cannot read other accounts.
+through the bot, and the audiobooks they play on it, to count. For their Plex watching to count, the
+owner links them to their Plex account on this server with `/apmedia account`, and they accept: the
+bot sends them Accept and Decline buttons by DM, with the account's name. When their DMs are closed,
+it asks them in the channel, naming them without a ping, to open them, and the owner links them
+again. Only they can press the buttons, and linking them again makes older buttons stale. Accept
+expires after 7 days. Decline has no expiry, and takes the link away before anything is read ("❎ You
+declined: the link is gone, and nothing of your Plex history was read."), with no DM to the owner.
+A Decline pressed once an Accept has gone through, even an instant before, leaves the link
+accepted: "✅ You accepted this already: `/apmedia account plex:none` takes it back."
+**The bot reads nobody's Plex history before they accept**, and anyone can take their own link back
+with `/apmedia account plex:none` (`!apmedia account none`). The owner counts as Plex account 1, the
+server owner, with consent, unless they link themselves to another account. History is read with the
+server owner's token: `homeOwnerToken` in `config/plex.js`, or `token` while `homeOwnerToken` is
+blank. A managed user's token cannot read other accounts.
 
 The account has to be named in full, or by its id: part of a name gets "Did you mean `alice`
 (id 5)?" and links nobody. Case, spaces and punctuation do not count, so `movienightcrew` names
@@ -1576,18 +1585,43 @@ account goes, the history rows already read for it go too.
 3. Link your friends' Plex accounts with `/apmedia account user:@them plex:<their Plex name>`, and
    let them accept. Their lists can then leave out what they have already watched.
 4. Each player builds a list with `/apmedia yaml`, from its options or from a YAML they made in the
-   Archipelago Options Creator (below), and sends you the file the bot returns; `for:@user` builds
-   one for someone else. Put every file, yours included, in Archipelago's `Players` folder.
+   Archipelago Options Creator (below), and sends you the file the bot returns, with the **Send to
+   the owner** button under the reply (below) or by hand; `for:@user` builds one for someone else.
+   Put every file, yours included, in Archipelago's `Players` folder.
 5. Generate the seed and host it as usual, on archipelago.gg or on this PC.
 6. Watch its room, from `/config` → Archipelago or with `!ap watch <room url> <slot>`.
-7. Each player claims their slot with `!ap claim <slot>`, then links it with
-   `/apmedia link <slot>`. You can link one for someone with `/apmedia link slot:<slot> user:@them`.
-   With more than one room watched, `!ap claim` needs the room's id (`!ap claim <id> <slot>`), and
-   its reply lists the ids. `/apmedia link` then takes the room from the claim, and asks instead
-   when another watched room has a slot of the same name. A link with no claim behind it (the
-   owner's) asks for `watch:<id>` while more than one room is watched.
+7. Each player links their slot with `/apmedia link <slot>`, which takes the slot's `!ap claim` for
+   them when nobody holds it, so no `!ap claim` comes first. The reply's 📌 line says so, with the
+   pings a new claim starts with (progression items on, hint pings off) and the `!ap pings` and
+   `!ap hintpings` commands that change them. A slot someone else has claimed is refused, naming
+   them and the `!ap unclaim` that frees it, and a room the bot has not read yet still wants the
+   `!ap claim` first. You can link one for someone with `/apmedia link slot:<slot> user:@them`,
+   which claims nothing; your own link takes a free claim too. With more than one room watched and
+   no `watch:`, a link takes the room where its player holds the claim, unless another room read so
+   far has a slot of that name too. A player with no claim gets the one room that has the slot once
+   every watched room has been read, or "No watched room has a Plex Media slot called `Nobody`."
+   with the ids when none has it. While no room read so far has the slot and one room is not read
+   yet, the player gets that room's `!ap claim` command, to run before linking again, or is told who
+   holds that claim already. Anything else, your link without a claim behind it included, asks for
+   `watch:<id>` and lists the ids.
 8. The slot's game client connects, and a welcome line names the titles open so far. Its lines
    then post in the watch's channel, or in `apMediaChannelId`.
+
+**Send to the owner.** While `ownerId` is set, a player's own `/apmedia yaml` reply has a **Send to
+the owner** button; your own lists and the ones built `for:` someone have none. Pressed by the
+player who built the list, it DMs you the file with the reply's summary ("📨 <@Ana> built a Plex
+Media list for the next seed: `Ana`, attached as `Ana.yaml`."), adds the reply's 📄 line as it
+reads for you ("📄 Settings from `Ana.yaml`; the options they typed replace the file's.") and the
+plando modules the file asks for when the list was built from a file, and turns into a disabled
+**Sent to the owner**. The bot keeps each player's newest list in memory for 30 minutes (10 lists
+and 32 MiB at most in all, the oldest dropped first), so the button of an older list, or a press
+after that, says the list is no longer held. A player sends at most one list in 10 minutes and 3 in
+24 hours, each counted from the press that starts it. A press past either limit sends nothing and
+says until when, one that finds your DMs closed to the bot sends nothing and says so, and the player
+can always send the file by hand. The counts live in memory beside the lists, so a stop and start of
+the bot starts them over, while a `!restart` keeps them. `"apMediaSendToOwner": false` in
+`data/config.overrides.json`, read when the bot process starts, takes the button off every reply,
+and a list already held then sends nothing. Like `apMediaAutoskip`, it has no `/config` row.
 
 **A list from the Options Creator.** Archipelago 0.6.8 ships a visual Options Creator, and a
 player can make their YAML there and have the bot fill in the titles:
@@ -1606,9 +1640,10 @@ player can make their YAML there and have the bot fill in the titles:
 5. Choose **Export Options** and save the file.
 6. Attach it to `/apmedia yaml` (`file:`), or to a `!apmedia yaml` message. The bot picks the
    titles from the library and replies with the finished YAML.
-7. Send that file to the owner. The Creator's own file holds no titles: generated as it is, it
-   stops with "Plex Media list of <name>: this YAML has no titles yet. Attach it to /apmedia yaml
-   in Discord, and the bot picks them from the Plex library."
+7. Send that file to the owner, with **Send to the owner** under the reply or by hand. The Creator's
+   own file holds no titles: generated as it is, it stops with "Plex Media list of <name>: this YAML
+   has no titles yet. Attach it to /apmedia yaml in Discord, and the bot picks them from the Plex
+   library."
 
 **Filling in a YAML**, under the commands below, covers what the bot keeps, replaces and refuses.
 
@@ -1644,18 +1679,21 @@ DM.
 - A link outlives its watch: after `!ap unwatch`, each slot linked there that still counts says its
   watch is gone and stops counting (a stale one stays stale). Watch numbers are not given out again
   (short of a watch file moved aside as unreadable), so for a room watched again it takes
-  `/apmedia unlink` and `/apmedia link` on the new watch. Only the `/config` room keeps its number
-  (`#0`), and `/apmedia retry` reconnects its slots once its Archipelago settings in `/config` are
-  complete again.
+  `/apmedia unlink` and `/apmedia link` on the new watch, and the unlink can keep the slot's
+  progress for that new link (**Unlinking a slot with progress**, below). Only the `/config` room
+  keeps its number (`#0`), and `/apmedia retry` reconnects its slots once its Archipelago settings
+  in `/config` are complete again.
 - Universal Tracker cannot follow this game. `/apmedia status` and `/apmedia list` stand in for it.
 - A `!seek` splits a listen in two, and each part has to reach 85% on its own for the track to
   count; the checkpoints each part played past count either way.
 - One slot of a seed counts through one link: linked again through a second watch of the same
   room, it is refused (`duplicate`) and earns nothing.
-- An unlink and a new link of the same slot on the same seed start its counts over: the Wild
-  Tickets, Fast Forwards and Remote Controls it used count as unused again, the snacks it spent
-  come back and the Snack Bar's trades start over, while what it bought there is forgotten. The
-  traps it received do not act again.
+- An unlink can keep a slot's progress for 30 days, for a new link of the same slot on the same seed
+  for the same person (**Unlinking a slot with progress**, below). Otherwise a new link of that slot
+  on that seed starts its counts over, after an unlink that dropped them, after the 30 days, or for
+  someone else: the Wild Tickets, Fast Forwards and Remote Controls it used count as unused again,
+  the snacks it spent come back and the Snack Bar's trades start over, while what it bought there is
+  forgotten. The traps it received do not act again.
 - The bot keeps in memory which banked credit waited only for the room to report the slot's items
   (see **What it posts**). Across a restart such credit looks like checks that waited for an
   unlock, so a Buffering running when the items come lets it out with the 🔓 "unlocked" line.
@@ -1690,6 +1728,13 @@ DM.
 - Songs per unlock and the skipping of locked playlist songs are live: on 2026-11-15 and 16 the
   command log holds 51 voice credits and 103 `track-locked` stretches, 2,010 songs. Phase 19 of
   [BUGTESTING.md](BUGTESTING.md) is their checklist, and most of it is still to be run.
+- Tested offline only, as of 2026-11-21: the link that takes a free claim, an unlink that keeps
+  progress and the new link that picks it up, the Hinted block and the hint ping line, Send to the
+  owner, Decline, and the install note in the health line. Phase 17 of
+  [BUGTESTING.md](BUGTESTING.md) checks the claim, a player's link to a slot no read room has, the
+  welcome, the Hinted block, the unlink question with its drop, the Send to the owner button and the
+  install note. Keeping and restoring progress, a list sent to the owner, a decline and the ping
+  line have no live step yet.
 - `!viewqueue` still lists locked songs: each is skipped when it reaches the head of the queue. A
   song is matched as voice credit matches it, by rating key, then part id, then artist and title,
   so another recording with a locked song's artist and title is skipped as that song.
@@ -1716,6 +1761,21 @@ same gap sentence while a gap still holds checkpoints back, and a check of a who
 that leaves checkpoints waiting says how many and gives the `at` command that counts all of it as
 heard. These lines post whatever the announce settings say.
 
+**Hints.** The ready and locked views of `/apmedia list` open with a **💡 Hinted** block: every title
+of the list somebody hinted, whatever its state, those with a priority hint first. Each row gives
+the title's state, the item that opens it while it is locked, the hinted items and whom they are for
+(three at most, then a count), and under Timesanity Strict the gap that holds it back: "• The Matrix
+(1999) · open · **Key** for `Watcher` (priority) · 🚧 gap 10:00–14:50, heard to 20:00". Hints the
+waiting player marked avoid, and hints for a slot that has goaled or released, are left out of the
+block, the 💡 marks and `/apmedia progress`'s picks. A hint ping (`!ap hintpings`) about one of the
+slot's locations gets one more line, on where that check stands: "⏳ Earned already: it goes out once
+`ZackPlex` is connected again.", "🔒 Locked: **The Matrix (1999)** opens it.", with "A Wild Ticket
+opens it now: `!apmedia redeem <code>`." while the slot holds one, "▶️ Open, but held by a gap:
+heard through 10:00, then from 14:50; this check at 15m waits for that stretch." or "▶️ Open
+(2h16m): this check comes when it is watched.", among others. The line reads the slot's own
+progress, never what the location holds, and none comes until the room has reported the slot's
+items.
+
 **What it posts.** `apMediaAnnounce` decides: `completions` (the default) posts a title finished,
 banked or unlocked, `all` adds a line for every credit that finishes nothing (a checkpoint, an
 album track), and `off` posts none of those and no welcome. A refusal, a lost watch and a new seed
@@ -1723,7 +1783,8 @@ are posted whatever it says, and so is the 🟢 line of a slot back in its room 
 an `/apmedia retry`: "🟢 `ZackPlex` is connected again.", with "; 2 checks earned meanwhile were
 sent" when the reconnect sent checks that waited, and after a stale slot's retry either "back on
 its own seed with nothing lost" or "on the room's new seed: the old seed's progress does not carry
-over". Lines go out at most once per `archipelagoBatchSeconds` in each
+over", which ends ", and what was kept from an unlink on this seed came back" when the slot picked
+up a kept record there. Lines go out at most once per `archipelagoBatchSeconds` in each
 channel, every line of the batch however many, and never ping anyone. While no Discord client can
 post them (a `!restart`), up to 200 lines per channel wait for 5 minutes, and the log says how many
 older ones it dropped. A player can silence their own slot with `/apmedia announce off`. The
@@ -1739,19 +1800,59 @@ that waited for an unlock or a Wild Ticket go out past a Buffering, with the �
 Expired holds every check of its title, and its ⏳ line comes even when the bot restarted before
 the items did.
 
+**Unlinking a slot with progress.** `/apmedia unlink` asks first when the slot holds progress:
+checks not sent yet, banked or held by a trap, what was heard of a title, Wild Tickets, Fast
+Forwards or Remote Controls used, snacks spent, Snack Bar trades, traps waiting to hit, or a trap
+hold not over yet. A slot holding only its switches or its announce setting unlinks at once, and so
+does one that never connected. The question names what the slot holds, as in "`ZackPlex` holds
+progress an unlink would drop: 1 check banked. An unlink can keep that progress 30 days, for a new
+link of this slot on the same seed, or drop it." When the owner asks about a friend's slot, that
+sentence and the kept reply name the friend: "for <@Ben>'s next link of this slot on the same seed".
+After the counts, "`/apmedia retry` reconnects it with nothing lost." comes for a refused slot whose
+posted refusal gives `/apmedia retry` as its fix, as for a changed password, but not when that
+refusal met a retry taking the slot onto the room's new seed, and never for a stale, orphaned or
+duplicate slot or one that plays another game. Its two buttons, **Unlink, keep 30 days** and
+**Unlink and drop**, answer for the person who asked, for 10 minutes, and a stop and start of the
+bot ends them; a click after the slot was unlinked and linked again unlinks nothing. On `!` the
+question ends with the two commands to type, `!apmedia unlink <slot> keep` and
+`!apmedia unlink <slot> drop`, and either one typed at once answers without asking. Dropped, the
+reply counts the checks that went: "Unlinked `ZackPlex`. Its 1 unsent check went with it." Kept, the
+reply says until when, and the progress waits for a new link of the same slot, on the same seed, for
+the same Discord user (the slot's player, whoever makes the link, also when the owner unlinked it),
+through any watch of the room. That link's reply adds "♻️ Progress kept from its unlink 2 days ago
+comes back when it connects." (", if the room is still on that seed" while the watch has not read
+its seed yet), and at its first connect the slot picks up its checks, heard stretches, items spent,
+holds, traps waiting, switches and announce setting, with no second welcome: "♻️ `ZackPlex` picked
+up its progress from before its unlink: 3 checks waiting, what was heard of 2 titles, 1 Wild Ticket
+used.", posted under the announce settings. A switch set on the new link before that connect keeps
+its new setting, even when the bot answers that it is already on or off, and so does an
+`/apmedia announce on` or `off`. Checks the room counted meanwhile drop out, items that came
+meanwhile act once, and the Plex history watched meanwhile counts, read from where the slot's credit
+had stopped. A Plexamp play made offline before the unlink and synced after it is left out when
+another slot follows the same Plex account; `/apmedia check` counts it by hand. A stale slot whose
+`/apmedia retry` takes on a seed holding a kept record picks it up the same way, and says so in its
+🟢 line. A record that cannot be saved unlinks nothing: "The
+progress of `ZackPlex` could not be saved, so nothing was unlinked: the bot log has the reason." The
+bot keeps 20 records at most, the oldest dropped first.
+
 **Health, logs and files.** `!diag` and the 15-minute health check carry an `ApMedia:` line. It
 warns while `archipelagoEnabled` is off, shows an error for a refused slot, a slot whose watch is
 gone (naming 5 slots at most), or 3 failed Plex history reads in a row, and otherwise reads like
-`2 slots, 2 connected, Plex history read 1m ago`. The command log (`npm run logs -- --raw`) gains
+`2 slots, 2 connected, Plex history read 1m ago`. While `archipelagoInstallDir` names an install
+whose `plex_media.apworld` is missing or is not the bot's own build, the line ends with a note and
+the fix, such as
+`; the installed plex_media.apworld is world 0.3.0, the bot's is 0.4.0: /apmedia apworld`, and its
+status stays as it was, so the note sends no DM. The command log (`npm run logs -- --raw`) gains
 `apmedia-credit`, `apmedia-refused`, `apmedia-reconnected`, `apmedia-stale`, `apmedia-orphaned`,
 `apmedia-goal`, `apmedia-gap`, `apmedia-locked-play`, `apmedia-intro`, `apmedia-switch`,
-`apmedia-fastforward` and `apmedia-snackbar` lines, an `apmedia-trap` line for each trap with
-its `outcome`: `hit`, `armed` (waiting to hit), `blocked` (by a Remote Control), `dodged` or
-`fizzled`, and a `track-locked` line for each stretch of locked songs skipped in voice. Slot links
-are kept in `data/apmedia_slots.json`, with their unsent and held checks, the item cursor, the
-holds and traps at work, and the items spent and bought. Plex account links and consent are in
-`data/apmedia_accounts.json`, the Plex history rows already read in `data/apmedia_marks.json`, and
-each slot's slot_data under `data/archipelago/apmedia/`. All of them are gitignored.
+`apmedia-restored`, `apmedia-fastforward` and `apmedia-snackbar` lines, an `apmedia-trap` line for
+each trap with its `outcome`: `hit`, `armed` (waiting to hit), `blocked` (by a Remote Control),
+`dodged` or `fizzled`, and a `track-locked` line for each stretch of locked songs skipped in voice.
+Slot links are kept in `data/apmedia_slots.json`, with their unsent and held checks, the item
+cursor, the holds and traps at work, and the items spent and bought. Plex account links and consent
+are in `data/apmedia_accounts.json`, the progress an unlink kept in `data/apmedia_archive.json`
+(with no room address), the Plex history rows already read in `data/apmedia_marks.json`, and each
+slot's slot_data under `data/archipelago/apmedia/`. All of them are gitignored.
 
 **Building and testing the world.** `npm run build:apworld` writes `dist/plex_media.apworld`
 (gitignored), the same file `/apmedia apworld` attaches. `npm run test:apworld` runs
@@ -1782,15 +1883,15 @@ unlike `/config`'s first-run bootstrap.
 
 | Command | Who | What it does |
 | ------- | --- | ------------ |
-| `/apmedia yaml [name] [file] [options]` | Anyone; with `for:`, the owner | Builds a list from the library and attaches it as a YAML for the next seed, with its counts, how each music playlist opens, how many titles start open, what the goal needs, and the Fast Forwards, Remote Controls, traps and snacks its pool holds. With `file:`, it fills in a YAML made in the Archipelago Options Creator, or one it wrote before, and keeps the file's settings. It needs a name or a file. See **Building a list** and **Filling in a YAML** below. |
+| `/apmedia yaml [name] [file] [options]` | Anyone; with `for:`, the owner | Builds a list from the library and attaches it as a YAML for the next seed, with its counts, how each music playlist opens, how many titles start open, what the goal needs, and the Fast Forwards, Remote Controls, traps and snacks its pool holds. With `file:`, it fills in a YAML made in the Archipelago Options Creator, or one it wrote before, and keeps the file's settings. It needs a name or a file. A player's own reply has a **Send to the owner** button while `ownerId` is set (**Send to the owner**, above). See **Building a list** and **Filling in a YAML** below. |
 | `/apmedia apworld` | Owner | Attaches `plex_media.apworld`, built in memory, with the install steps, and compares the whole file with `<archipelagoInstallDir>\custom_worlds\plex_media.apworld`, which it only reads. The reply says when the installed copy is another version, holds files that differ from this build (naming up to three), or is not a valid zip, which stops every Archipelago program on the PC from starting. The reply is public. |
 | `/apmedia progress [title] [slot]` | The bound player, or the owner | Where a title stands and what holds it back. With no title, every title a gap holds back, then up to five titles to watch next. |
-| `/apmedia account [user] [plex] [shared]` | Owner; anyone, for `plex:none` on themselves | No user: the server's Plex accounts. A user alone: who they are linked to. A user and a Plex name (in full) or id: links them, and they get an Accept button. An account already linked to someone else needs `shared:True`. `plex:none` unlinks them, and on its own takes back your own link. |
-| `/apmedia link <slot> [user] [watch]` | The player holding the `!ap claim` on that slot; the owner, for anyone | Ties a Plex Media slot of a watched room to a Discord user. Without `watch:` the room is the one where they claimed the slot, unless another watched room has a slot of that name too, or the only room watched; anything else is asked back with the watches' ids. |
-| `/apmedia unlink <slot>` | The bound player, or the owner | Drops the link. Its unsent checks go with it, and the reply says how many. |
+| `/apmedia account [user] [plex] [shared]` | Owner; anyone, for `plex:none` on themselves | No user: the server's Plex accounts. A user alone: who they are linked to. A user and a Plex name (in full) or id: links them, and they get Accept and Decline buttons. An account already linked to someone else needs `shared:True`. `plex:none` unlinks them, and on its own takes back your own link. |
+| `/apmedia link <slot> [user] [watch]` | Anyone, for a slot they hold the `!ap claim` on or nobody holds; the owner, for anyone | Ties a Plex Media slot of a watched room to a Discord user. A link for yourself takes the slot's `!ap claim` when nobody holds it and the room, read already, has the slot, and the reply's 📌 line names the pings the claim starts with and the commands that change them; a link the game then refuses gives the claim back. A player is refused a slot someone else has claimed, naming them and the `!ap unclaim` that frees it, and asked to claim the slot first while its room has not been read. The owner's link for someone else claims nothing. Without `watch:` the room is the one where they claimed the slot, unless another watched room has a slot of that name too, the only room watched, or for a player with no claim the one room that has the slot once every room has been read. A player with no claim is told when no watched room has a Plex Media slot of that name, and gets the `!ap claim` of the one room not read yet when no room read so far has it, or who holds that claim there; anything else is asked back with the watches' ids. The reply says when progress an unlink kept comes back (**Unlinking a slot with progress**, above). |
+| `/apmedia unlink <slot>` | The bound player, or the owner | Drops the link. A slot holding progress is asked about first, with **Unlink, keep 30 days** and **Unlink and drop** for the asker (on `!`, `!apmedia unlink <slot> keep` or `drop`); dropped, its unsent checks go with it, and the reply says how many. See **Unlinking a slot with progress**, above. |
 | `/apmedia retry [slot]` | The bound player, or the owner | Reconnects a refused, stale or orphaned slot. A stale one takes on the seed the room is on when it connects: another seed starts it over, and its own seed picks up where it left off. An orphaned one reconnects only on watch `#0`, once its Archipelago settings in `/config` are complete again, since no other watch number comes back. |
 | `/apmedia status [slot] [user]` | Anyone, for their own slots; the owner, for anyone's, and for every slot when nothing is named | Per slot: titles done, the goal, ready and locked counts, checks waiting or banked, Wild Tickets, Fast Forwards and Remote Controls on hand, the snacks and the Snack Bar's trades left, a Buffering or Rights Expired hold with the checks it holds, a trap at work, traps waiting to hit, the connection, the Plex account, how far the last Plex session got, and the last credit. A 🚧 line counts the titles whose checkpoints a gap holds back (`/apmedia progress` lists them), and a `Switches on:` line names the slot's switches that are on, `(from the YAML)` for one the seed turned on. |
-| `/apmedia list [show] [slot]` | The bound player, or the owner | `ready` (the default), `locked` or `done` titles, grouped by show, album, playlist and kind, each with its runtime. A playlist part's row names its first three songs and counts the rest: "• Road Trip Part 2 (Song D, Song E and Song F) · 9m". A locked title names the item that opens it, and which copy when it is not the first ("opened by Road Trip: Next 3 Songs (the 2nd)"), 💡 marks one somebody hinted, and ⛔ one whose rights Rights Expired took, until when. While Buffering runs, every page has a ⏳ line under the counts with the checks it holds. A long list gets ◀ ▶ buttons that only the asker can use, for 30 minutes after their last use. |
+| `/apmedia list [show] [slot]` | The bound player, or the owner | `ready` (the default), `locked` or `done` titles, grouped by show, album, playlist and kind, each with its runtime. A playlist part's row names its first three songs and counts the rest: "• Road Trip Part 2 (Song D, Song E and Song F) · 9m". A locked title names the item that opens it, and which copy when it is not the first ("opened by Road Trip: Next 3 Songs (the 2nd)"), 💡 marks one somebody hinted, and ⛔ one whose rights Rights Expired took, until when. While Buffering runs, every page has a ⏳ line under the counts with the checks it holds. The ready and locked views open with a **💡 Hinted** block of every title somebody hinted (**Hints**, above). A long list gets ◀ ▶ buttons that only the asker can use, for 30 minutes after their last use. |
 | `/apmedia check <title> [at] [slot]` | The bound player, or the owner | Counts a title by hand: finished, or with `at:` (`45m`, `1h30m`, `1:30:00`) its checkpoints up to that time. |
 | `/apmedia redeem <title> [slot]` | The bound player | Spends a Wild Ticket on a locked title. On a show it opens the episodes of that title's step, and on a playlist that one part, while its unlock's copies go on counting from part 1. |
 | `/apmedia ff <title> [slot]` | The bound player | Spends a Fast Forward on a title: its first checkpoint not earned yet, at any distance, or under `timesanity_strict` the next 10 minutes counted as heard. Never a watch, a track or a finish. |
@@ -1820,6 +1921,7 @@ not (a trap's own pause counts as not listening).
 !apmedia yaml name=Zack movies=10 titles="Alien; Aliens" unwatched=false
 !apmedia yaml [key=value ...]          (with a YAML attached to the message)
 !apmedia link <slot> [@user] [watch=n]
+!apmedia unlink <slot> [keep|drop]
 !apmedia list [ready|locked|done] [slot]
 !apmedia check <title> [at 1h30m | @1h30m | at=45:00] [slot=x]
 !apmedia redeem <title> [slot=x]

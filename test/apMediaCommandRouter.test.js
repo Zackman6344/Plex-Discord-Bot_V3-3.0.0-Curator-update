@@ -1,9 +1,10 @@
 // app/music.js: /apmedia through the real dispatcher, and its buttons through the real router.
 //
 // What has to hold: the dispatcher defers /apmedia privately for every subcommand but apworld, so
-// the first reply already lands where nobody else sees it; an apmedia:page: or apmedia:consent:
-// click is answered by helpers/apMediaButtons.js after the !ap next pages and before tagInference,
-// and a click that is not one of its own goes on to the next handler as before.
+// the first reply already lands where nobody else sees it; an apmedia:page:, apmedia:consent:,
+// apmedia:decline:, apmedia:unlink: or apmedia:send: click is answered by
+// helpers/apMediaButtons.js after the !ap next pages and before tagInference, and a click that is
+// not one of its own goes on to the next handler as before.
 //
 // Harness: the real module wired to a fake client (an EventEmitter) and a fake bot, as
 // test/slashEphemeral.test.js wires them; the interactionCreate listener is called directly and
@@ -127,6 +128,22 @@ test('apmedia page and consent clicks are answered by their own handler, never l
 	const someoneElse = button(`apmedia:consent:100000000000000002.${(1791500000000).toString(36)}`);
 	await dispatch(someoneElse);
 	assert.deepStrictEqual(someoneElse.calls.map((c) => [c[0], c[1].flags]), [['reply', EPHEMERAL]]);
+});
+
+test('apmedia decline, unlink and send clicks are answered by the same handler, privately', async () => {
+	const privately = (content) => [['reply', { content, flags: EPHEMERAL, allowedMentions: { parse: [] } }]];
+	const unlink = button('apmedia:unlink:gone:keep');
+	await dispatch(unlink);
+	assert.deepStrictEqual(unlink.calls, privately('This question has expired. Ask for the unlink again.'));
+	const send = button('apmedia:send:gone');
+	await dispatch(send);
+	assert.deepStrictEqual(send.calls, privately('This list is no longer held (the bot keeps your newest list for 30 minutes): send the file to the owner yourself, or build it again.'));
+	const decline = button('apmedia:decline:not-a-token');
+	await dispatch(decline);
+	assert.deepStrictEqual(decline.calls, privately('This button is not one the bot can read. Ask the owner to link your Plex account again.'));
+	const someoneElse = button(`apmedia:decline:100000000000000002.${(1791500000000).toString(36)}`);
+	await dispatch(someoneElse);
+	assert.deepStrictEqual(someoneElse.calls, privately('Only <@100000000000000002> can answer this.'));
 });
 
 test('the !ap next pages still answer first, and their ids are not taken for apmedia ones', async () => {

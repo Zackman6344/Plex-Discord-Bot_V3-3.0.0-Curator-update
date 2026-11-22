@@ -1,12 +1,14 @@
 // helpers/apMediaStore.js
-// The Plex Media world's saved state: slot bindings, Plex account links, history marks and each
-// slot's cached slot_data.
+// The Plex Media world's saved state: slot bindings, Plex account links, history marks, the progress
+// an unlink kept, and each slot's cached slot_data.
 //
 // Bindings are durable (fsync + hourly .bak): a binding's pending and banked checks exist nowhere
 // else once the history row behind them is marked seen, so a torn write after a BSOD would lose that
 // credit for good. Account links are durable too: they are written only on a link or a consent, and
-// losing one silently stops a friend's history being read. History marks are not: a lost mark only
-// re-reads history from the seed's start, and the game's dedupe makes the repeats free.
+// losing one silently stops a friend's history being read. So is kept progress, which exists nowhere
+// else between an unlink and the slot's next link: a record is keyed by seed, slot and Discord user,
+// lasts ARCHIVE_TTL_MS, and holds the binding without its room target. History marks are not: a lost
+// mark only re-reads history from the seed's start, and the game's dedupe makes the repeats free.
 //
 // Every read hands back a copy. jsonStore's load() returns the very object persist() writes, so a
 // caller editing a returned record would change what the next unrelated write puts on disk. A write
@@ -63,6 +65,8 @@ const HEARD_KEY_MAX = 1100;
 const HEARD_PAD_MAX = 90000;
 const ACCOUNT_FIELDS = new Set(['userId', 'accountId', 'name', 'linkedAt', 'linkedBy', 'consent', 'consentAt']);
 const MARK_FIELDS = new Set(['accountId', 'newestViewedAt', 'seen']);
+const ARCHIVE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ARCHIVE_MAX = 20;
 
 function clone(value) {
 	return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -432,6 +436,48 @@ function accountKey(accountId) {
 	return Number.isSafeInteger(n) && n > 0 ? String(n) : null;
 }
 
+/**
+ * A kept record's key: `<seedName>::<slot, trimmed and lower-cased>::<Discord user id>`. The watch
+ * is not part of it, so a relink through another watch of the same room finds the record.
+ * @returns {string|null} null when a part is unusable
+ */
+function archiveKey(seedName, slot, userId) {
+	const seed = typeof seedName === 'string' ? seedName : '';
+	const name = typeof slot === 'string' ? slot.trim().toLowerCase() : '';
+	const user = discordId(userId);
+	return seed && name && user ? `${seed}::${name}::${user}` : null;
+}
+
+/**
+ * The progress an unlink kept, for the slot's next link on the same seed. lastTarget goes: it
+ * names the room, and the record outlives the link that knew it. creditedToS is the last second of
+ * Plex history the binding had been credited through, or null when none had reached it.
+ */
+function shapeArchive(input, now) {
+	if (!input || typeof input !== 'object' || Array.isArray(input)) {
+		throw new TypeError('A kept progress record must be an object.');
+	}
+	const key = archiveKey(input.seedName, input.slot, input.userId);
+	if (!key) throw new TypeError('A kept progress record needs a seed name, a slot name and the Discord user id it belongs to.');
+	const watchId = Number(input.watchId);
+	if (input.watchId === null || input.watchId === undefined || input.watchId === '' || !Number.isSafeInteger(watchId) || watchId < 0) {
+		throw new TypeError('A kept progress record needs the watch id (0 or more) it was linked on.');
+	}
+	if (!input.binding || typeof input.binding !== 'object' || Array.isArray(input.binding)) {
+		throw new TypeError('A kept progress record needs the binding it kept.');
+	}
+	return {
+		key,
+		seedName: input.seedName,
+		slot: input.slot.trim(),
+		userId: discordId(input.userId),
+		watchId,
+		archivedAt: timeOf(input.archivedAt) ?? now(),
+		creditedToS: timeOf(input.creditedToS),
+		binding: shapeBinding({ ...input.binding, lastTarget: null }, now),
+	};
+}
+
 /** Repairs records on read and drops the ones nothing could use, so a hand edit cannot wedge a lookup. */
 function migrator(shape, keyOf, label) {
 	return (raw) => {
@@ -663,6 +709,19 @@ function createApMediaStore({ now = Date.now } = {}) {
 			return shapeMark(rec);
 		}, (shaped, k) => accountKey(k), 'history mark'),
 	});
+	const archiveStore = createStore({
+		envVar: contracts.STORES.archive.env,
+		defaultPath: path.join(ROOT, contracts.STORES.archive.file),
+		key: 'archive',
+		shape: 'object',
+		label: 'kept progress record',
+		feature: FEATURE,
+		nullPrototype: true,
+		pretty: false,
+		durable: true,
+		now,
+		migrate: migrator((rec) => shapeArchive(rec, now), (shaped) => shaped.key, 'kept progress'),
+	});
 
 	const cacheEnv = process.env[contracts.STORES.cache.env];
 	const cache = createCache({
@@ -673,6 +732,7 @@ function createApMediaStore({ now = Date.now } = {}) {
 	const slotRecords = createRecords(slotsStore);
 	const accountRecords = createRecords(accountsStore);
 	const markRecords = createRecords(marksStore);
+	const archiveRecords = createRecords(archiveStore);
 
 	function releaseSeed(seedName) {
 		if (!seedName) return;
@@ -757,12 +817,46 @@ function createApMediaStore({ now = Date.now } = {}) {
 		healthy: marksStore.healthy,
 	};
 
+	const expired = (record) => now() - record.archivedAt > ARCHIVE_TTL_MS;
+	const archive = {
+		get(seedName, slot, userId) {
+			const record = archiveRecords.read(archiveKey(seedName, slot, userId));
+			return record && !expired(record) ? record : null;
+		},
+		/**
+		 * Keeps one record, replacing the same seed, slot and user's older one, after dropping the
+		 * expired records and the oldest past ARCHIVE_MAX. A put that answers false leaves memory as it
+		 * found it.
+		 * @returns {boolean} whether it is now safe on disk (always true in the test runner's memory mode)
+		 */
+		put(record) {
+			const shaped = shapeArchive(record, now);
+			const all = archiveRecords.data();
+			const before = Object.entries(all);
+			for (const k of Object.keys(all)) if (k === shaped.key || expired(all[k])) delete all[k];
+			const oldest = Object.keys(all).sort((a, b) => all[a].archivedAt - all[b].archivedAt);
+			for (const k of oldest.slice(0, Math.max(0, oldest.length - ARCHIVE_MAX + 1))) delete all[k];
+			all[shaped.key] = shaped;
+			if (archiveStore.persist()) return true;
+			// The next write that works saves the whole cache, and would save this put's pruning.
+			for (const k of Object.keys(all)) delete all[k];
+			for (const [k, rec] of before) all[k] = rec;
+			return false;
+		},
+		remove: (seedName, slot, userId) => archiveRecords.drop(archiveKey(seedName, slot, userId)),
+		list: () => archiveRecords.values().filter((record) => !expired(record)),
+		ttlMs: ARCHIVE_TTL_MS,
+		file: archiveStore.file,
+		healthy: archiveStore.healthy,
+	};
+
 	function health() {
 		return {
 			bindings: slotsStore.healthy(),
 			accounts: accountsStore.healthy(),
 			marks: marksStore.healthy(),
 			cache: cache.healthy(),
+			archive: archiveStore.healthy(),
 		};
 	}
 
@@ -771,6 +865,7 @@ function createApMediaStore({ now = Date.now } = {}) {
 		slotsStore.reset();
 		accountsStore.reset();
 		marksStore.reset();
+		archiveStore.reset();
 		cache.reset();
 	}
 
@@ -778,6 +873,7 @@ function createApMediaStore({ now = Date.now } = {}) {
 		bindings,
 		accounts,
 		marks,
+		archive,
 		cache,
 		health,
 		healthy: () => Object.values(health()).every(Boolean),
@@ -792,4 +888,6 @@ module.exports = {
 	createApMediaStore,
 	bindingKey,
 	safeSegment,
+	ARCHIVE_TTL_MS,
+	ARCHIVE_MAX,
 };

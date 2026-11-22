@@ -888,6 +888,36 @@ test('the welcome says a friend\'s Plex account is linked without naming it', as
 	assert.strictEqual(ownerWelcome.split('\n')[1], 'Plex account: the server owner (account 1).');
 });
 
+// /apmedia link takes a free slot's claim for its player (05-wave2 5.5), so their welcome needs no
+// claim step; anyone else's claim, or none, keeps it.
+const claimOf = (userId, slot = 'zackplex') => ({ watchId: 0, slot, userId, pings: 'progression', hintPings: 'off', claimedAt: AFTER });
+const CLAIM_STEP = '`/apmedia list` shows the list. To hear when someone needs a title of yours: `!ap claim ZackPlex`, then `!ap hintpings ZackPlex dm`.';
+
+test('the welcome of a slot its player holds the claim on names only the hint pings', async (t) => {
+	const h = await setup(t);
+	h.monitor.listClaims = (id) => (Number(id) === 0 ? [claimOf(OWNER)] : null);
+	await linkSlot(h);
+	const [welcome] = await settledPosts(h);
+	assert.strictEqual(welcome.split('\n')[2], '`/apmedia list` shows the list. To hear when someone needs a title of yours: `!ap hintpings ZackPlex dm`.');
+});
+
+test('the welcome keeps the claim step for a slot someone else holds, and for a monitor it cannot ask', async (t) => {
+	const theirs = await setup(t);
+	theirs.monitor.listClaims = (id) => (Number(id) === 0 ? [claimOf(FRIEND), claimOf(OWNER, 'Watcher')] : null);
+	await linkSlot(theirs);
+	assert.strictEqual((await settledPosts(theirs))[0].split('\n')[2], CLAIM_STEP);
+
+	const broken = await setup(t);
+	broken.monitor.listClaims = () => { throw new Error('the claims file is gone'); };
+	await linkSlot(broken);
+	assert.strictEqual((await settledPosts(broken))[0].split('\n')[2], CLAIM_STEP);
+
+	const older = await setup(t);
+	delete older.monitor.listClaims;
+	await linkSlot(older);
+	assert.strictEqual((await settledPosts(older))[0].split('\n')[2], CLAIM_STEP);
+});
+
 // --- connection outcomes ---------------------------------------------------------------
 
 test('a room on a new seed marks the slot stale, and retry takes the new seed from scratch', async (t) => {
@@ -1797,6 +1827,56 @@ test('the owner taking their link back names whoever else holds account 1', asyn
 	const plain = await alone.game.unlinkAccount(OWNER);
 	assert.ok(plain.message.endsWith('The owner is read as the server owner (account 1) again.'));
 	assert.deepStrictEqual(plain.sharedWith, []);
+});
+
+// The consent DM's Decline answers the link it was sent for; the owner may re-link in between
+// the button's check and this queued call, and that newer link stays.
+test('unlinkAccount with the linkedAt of an older link removes nothing and answers the re-linked line; without one it unlinks as today', async (t) => {
+	const h = await setup(t, { startGame: false });
+	await h.game.linkAccount(FRIEND, { accountId: 7, name: 'Friend', by: OWNER });
+	const shown = h.game.accountOf(FRIEND).linkedAt;
+	const older = await h.game.unlinkAccount(FRIEND, { linkedAt: shown - 1 });
+	assert.deepStrictEqual(older, { ok: false, message: 'The owner has linked your Plex account again since this request: answer the newer one.' });
+	assert.strictEqual(h.game.accountOf(FRIEND).accountId, 7, 'the newer link stays');
+	const declined = await h.game.unlinkAccount(FRIEND, { linkedAt: shown });
+	assert.deepStrictEqual([declined.ok, declined.message], [true, 'Unlinked their Plex account: its history is no longer read.']);
+	assert.strictEqual(h.game.accountOf(FRIEND), null);
+	const again = await h.game.unlinkAccount(FRIEND, { linkedAt: shown });
+	assert.deepStrictEqual([again.ok, again.message], [false, 'No Plex account is linked for them.'], 'a second click after the link went');
+
+	await h.game.linkAccount(FRIEND, { accountId: 7, name: 'Friend', by: OWNER });
+	const plain = await h.game.unlinkAccount(FRIEND);
+	assert.deepStrictEqual([plain.ok, plain.message], [true, 'Unlinked their Plex account: its history is no longer read.']);
+	assert.strictEqual(h.game.accountOf(FRIEND), null);
+});
+
+// The bug: an Accept pressed just before the Decline could be granted between the button's check and
+// the queued unlink, which then removed a link whose history had been read already.
+test('unlinkAccount for a Decline keeps a link accepted meanwhile, and still removes a pending one', async (t) => {
+	const h = await setup(t, { startGame: false });
+	await h.game.linkAccount(FRIEND, { accountId: 7, name: 'Friend', by: OWNER });
+	const shown = h.game.accountOf(FRIEND).linkedAt;
+	const [granted, declined] = await Promise.all([
+		h.game.grantConsent(FRIEND, { linkedAt: shown }),
+		h.game.unlinkAccount(FRIEND, { linkedAt: shown, onlyPending: true }),
+	]);
+	assert.ok(granted.ok, granted.message);
+	assert.deepStrictEqual(declined, {
+		ok: false,
+		message: 'You accepted this already: `/apmedia account plex:none` takes it back.',
+		account: h.game.accountOf(FRIEND),
+	});
+	assert.strictEqual(h.game.accountOf(FRIEND).consent, 'granted', 'the accepted link stays');
+	assert.strictEqual((await h.game.unlinkAccount(FRIEND, { onlyPending: true })).ok, false, 'without a linkedAt too');
+	assert.deepStrictEqual((await h.game.unlinkAccount(FRIEND, { linkedAt: shown - 1, onlyPending: true })).message,
+		'The owner has linked your Plex account again since this request: answer the newer one.', 'the re-link check comes first');
+	assert.ok((await h.game.unlinkAccount(FRIEND)).ok, 'plex:none still takes an accepted link back');
+
+	await h.game.linkAccount(FRIEND, { accountId: 7, name: 'Friend', by: OWNER });
+	const pending = h.game.accountOf(FRIEND).linkedAt;
+	assert.strictEqual((await h.game.unlinkAccount(FRIEND, { linkedAt: pending, onlyPending: true })).ok, true);
+	assert.strictEqual(h.game.accountOf(FRIEND), null);
+	assert.deepStrictEqual(await h.game.unlinkAccount(FRIEND, { onlyPending: true }), { ok: false, message: 'No Plex account is linked for them.', account: null });
 });
 
 test('list groups the titles, marks outstanding hints, and status reports the last session\'s reach', async (t) => {

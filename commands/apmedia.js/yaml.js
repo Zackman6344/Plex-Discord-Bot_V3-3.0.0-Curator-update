@@ -12,7 +12,11 @@
 // is for, and only with their consent (the owner counts as the server owner, account 1, unless they
 // linked another). Nobody gets anybody else's history, so the account and the Discord id are filled
 // in here, never typed, and never read from a file.
+//
+// A player's own list comes with a Send to the owner button (helpers/apMediaButtons.js holds the
+// file for it), unless no owner is set or the owner turned it off with apMediaSendToOwner.
 
+const config = require('../../config/config.js');
 const logger = require('../../helpers/logger.js');
 const contracts = require('../../helpers/apMediaContracts.js');
 const common = require('./common.js');
@@ -329,11 +333,14 @@ function settingName(key) {
  * The reply's lines about the attached file: where the settings came from and what changed (head),
  * and the settings left random (middle). A file can leave all 25 game options random, so that line
  * names a few and counts the rest, and fitLines may still leave it out to keep the next steps.
- * @returns {{head: string[], middle: string[]}}
+ * @returns {{head: string[], middle: string[], dmHead: string}} dmHead: head's first line as the
+ *   owner reads it in the Send to the owner DM, where the builder is someone else
  */
 function fileLines(fromFile, file, typed) {
 	const overrode = Object.values(typed).some((v) => v !== undefined && v !== null && String(v).trim() !== '');
-	const head = [`\u{1F4C4} Settings from ${fileNameShown(file)}${overrode ? '; the options you typed replace the file\'s' : ''}.`];
+	const from = `\u{1F4C4} Settings from ${fileNameShown(file)}`;
+	const head = [`${from}${overrode ? '; the options you typed replace the file\'s' : ''}.`];
+	const dmHead = `${from}${overrode ? '; the options they typed replace the file\'s' : ''}.`;
 	const n = fromFile.entriesCount;
 	if (n) head.push(`\u267B\uFE0F ${n === 1 ? 'The file\'s 1 title was' : `The file's ${n} titles were`} replaced by a fresh pick from Plex.`);
 	const random = fromFile.random.map((key) => `${settingName(key)}, default ${contracts.OPTIONS[key].default}`);
@@ -344,7 +351,7 @@ function fileLines(fromFile, file, typed) {
 		middle.push(`\u26A0\uFE0F Left random in your file for Archipelago to roll: ${shown.join('; ')}${more ? `; and ${more} more` : ''}. `
 			+ `The numbers above use ${random.length === 1 ? 'the default' : 'the defaults'}.`);
 	}
-	return { head, middle };
+	return { head, middle, dmHead };
 }
 
 /**
@@ -368,15 +375,26 @@ function fitLines(head, middle, tail) {
 	return [...head, ...kept, more(middle.length - kept.length), ...tail];
 }
 
-function nextSteps(ctx, name, forId) {
-	const claim = common.commandCode(`${ctx.p}ap claim ${name}`);
+function nextSteps(ctx, name, forId, { button = false } = {}) {
 	const linkCmd = common.commandCode(`/apmedia link ${name}`);
-	const who = forId ? `<@${forId}> claims the slot with ${claim} and links it with ${linkCmd} (or you link it for them)` : `claim the slot with ${claim}, then link it with ${linkCmd}`;
-	const send = common.isOwner(ctx.userId) ? 'Next: put the file in Archipelago\'s Players folder before you generate.' : 'Next: send this file to the bot owner.';
-	return [
-		`${send} Once the seed is up, ${who}.`,
-		'Every title on the list is visible to the whole room and on the public tracker.',
-	];
+	const players = 'Next: put the file in Archipelago\'s Players folder before you generate.';
+	const yours = `Once the seed is up, ${linkCmd} links the slot and claims it for you.`;
+	let next;
+	if (forId) next = `${players} Once the seed is up, <@${forId}> links the slot with ${linkCmd}, which claims it for them (or you link it for them).`;
+	else if (common.isOwner(ctx.userId)) next = `${players} ${yours}`;
+	else if (button) next = `Next: press Send to the owner, or send them this file yourself. ${yours}`;
+	else next = `Next: send this file to the bot owner. ${yours}`;
+	return [next, 'Every title on the list is visible to the whole room and on the public tracker.'];
+}
+
+// requires: plando as the bot validated it: known module names, each with the spaces around it.
+const PLANDO_MODULES = new Set(['items', 'connections', 'texts', 'bosses']);
+
+/** The plando modules a file asks for, as the owner reads them, or null for none. */
+function plandoModules(text) {
+	if (typeof text !== 'string') return null;
+	const names = text.split(',').map((part) => part.toLowerCase().replace(/[^a-z]/g, '')).filter((part) => PLANDO_MODULES.has(part));
+	return names.length ? names.join(', ') : null;
 }
 
 // A player YAML pasted into the message: Discord keeps a paste under 2,000 characters as text.
@@ -472,7 +490,7 @@ async function run(ctx) {
 		`\u{1F4DD} ${common.slot(name)}: ${forOther ? `a list for <@${target}>` : 'your list'}, attached as \`${out.fileName}\`.`,
 		...yamlModule.summaryHead(summary),
 	];
-	const fromLines = fromFile ? fileLines(fromFile, file, params) : { head: [], middle: [] };
+	const fromLines = fromFile ? fileLines(fromFile, file, params) : { head: [], middle: [], dmHead: null };
 	head.push(...fromLines.head);
 	if (account && account.consent === 'pending') {
 		head.push(forOther
@@ -491,10 +509,26 @@ async function run(ctx) {
 		const near = miss.didYouMean && miss.didYouMean.length ? ` (did you mean ${miss.didYouMean.map(common.bold).join(', ')}?)` : '';
 		middle.push(`\u2753 Not found: ${common.esc(miss.query)}${near}`);
 	}
-	return ctx.say({
-		content: fitLines(head, middle, nextSteps(ctx, name, forOther ? target : null)).join('\n'),
-		files: [{ attachment: Buffer.from(out.yaml, 'utf8'), name: out.fileName }],
-	});
+	const attachment = Buffer.from(out.yaml, 'utf8');
+	// Only the owner builds a list for someone else, so a list of anyone else is their own.
+	const button = !!common.ownerId() && !common.isOwner(ctx.userId) && config.apMediaSendToOwner !== false;
+	const reply = {
+		content: fitLines(head, middle, nextSteps(ctx, name, forOther ? target : null, { button })).join('\n'),
+		files: [{ attachment, name: out.fileName }],
+	};
+	if (button) {
+		const token = ctx.buttons.registerFile({
+			userId: ctx.userId,
+			name: out.fileName,
+			buffer: attachment,
+			slot: name,
+			lines: yamlModule.summaryHead(summary),
+			head: fromLines.dmHead,
+			plando: fromFile ? plandoModules(fromFile.params.plando) : null,
+		});
+		reply.components = [ctx.buttons.sendRow(token)];
+	}
+	return ctx.say(reply);
 }
 
 module.exports = { names: ['yaml'], run, parsePairs, moreChoices, MORE_KEYS, readAttachment, fitLines, fileLines, KEYS, FILE_HOSTS, FILE_TIMEOUT_MS, REPLY_FILE_MAX, CONTENT_MAX, RANDOM_SHOWN };

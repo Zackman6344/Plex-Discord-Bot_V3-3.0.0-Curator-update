@@ -71,6 +71,10 @@ function fakeMonitor(watches, room) {
 	let hints = [];
 	const mon = {
 		room,
+		// [{watchId, slot, userId}], as archipelagoMonitor's listClaims hands them out.
+		claims: [],
+		// watch id -> the seed its room is on, for listWatches().
+		seeds: {},
 		getWatch: (id) => map.get(Number(id)) || null,
 		describeSlot(watchId, name) {
 			if (!map.has(Number(watchId))) return null;
@@ -84,7 +88,8 @@ function fakeMonitor(watches, room) {
 			return () => listeners.delete(fn);
 		},
 		listHints: (id) => (map.has(Number(id)) ? hints : null),
-		listClaims: () => [],
+		listClaims: (id) => (map.has(Number(id)) ? mon.claims.filter((c) => Number(c.watchId) === Number(id)).map((c) => ({ ...c })) : null),
+		listWatches: () => [...map.values()].map((watch) => ({ watch, seedName: mon.seeds[watch.id] ?? null })),
 		setHints(list) { hints = list; },
 		describers: [],
 		setGameDescriber(game, describer) {

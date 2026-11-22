@@ -244,7 +244,7 @@ function slotFor(ctx, text, { others = false } = {}) {
 	if (r.ok || typed || (r.candidates && r.candidates.length)) return r;
 	return {
 		ok: false,
-		message: `${r.message} Once your seed is up, claim your slot with \`${ctx.p}ap claim <slot>\`, then \`/apmedia link <slot>\`.`,
+		message: `${r.message} Once a seed with your list is up, \`/apmedia link <slot>\` links your slot and claims it for you.`,
 	};
 }
 
