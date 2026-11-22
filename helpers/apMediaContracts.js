@@ -226,6 +226,7 @@ const STORES = Object.freeze({
 	accounts: Object.freeze({ file: 'data/apmedia_accounts.json', env: 'PLEXBOT_APMEDIA_ACCOUNTS_FILE' }),
 	marks: Object.freeze({ file: 'data/apmedia_marks.json', env: 'PLEXBOT_APMEDIA_MARKS_FILE' }),
 	cache: Object.freeze({ dir: 'data/archipelago/apmedia', env: 'PLEXBOT_APMEDIA_CACHE_DIR' }),
+	archive: Object.freeze({ file: 'data/apmedia_archive.json', env: 'PLEXBOT_APMEDIA_ARCHIVE_FILE' }),
 });
 const BINDING_STATES = Object.freeze(['active', 'stale', 'refused', 'orphaned']);
 const CONSENT_STATES = Object.freeze(['pending', 'granted']);

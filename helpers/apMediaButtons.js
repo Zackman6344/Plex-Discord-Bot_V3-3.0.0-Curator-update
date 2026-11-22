@@ -1,35 +1,63 @@
 // helpers/apMediaButtons.js
-// The buttons /apmedia puts on its replies: the page buttons of a long list or status, and the
-// Accept button a friend presses before the bot reads their Plex history.
+// The buttons /apmedia puts on its replies: the page buttons of a long list or status, the Accept
+// and Decline buttons a friend answers before the bot reads their Plex history, the keep-or-drop
+// question of an unlink that holds progress, and Send to the owner under a player's own YAML reply.
 //
 // Pages are rendered when the command runs and kept here under a token the buttons carry, as
 // archipelagoNextButtons keeps !ap next's: a list is kept for half an hour after its last use, and
 // only the person who asked turns its pages (the reply is about their slot, and somebody else's
 // click would move it under them).
 //
-// An Accept button keeps nothing here. It carries the Discord user it asks and the moment the
-// owner made the link, and the game's account store is read when it is pressed: the button still
-// works after the bot restarted, and a newer link (the owner picked another account) turns an older
-// button stale, so nobody accepts an account they were not shown.
+// An Accept or Decline button keeps nothing here. Both carry the Discord user they ask and the
+// moment the owner made the link, and the game's account store is read when one is pressed: the
+// buttons still work after the bot restarted, and a newer link (the owner picked another account)
+// turns an older button stale, so nobody accepts an account they were not shown.
+//
+// An unlink question is kept in memory for ten minutes and answered once, by its asker only. The
+// slot is read again on the click: an unlink and a new link inside those minutes keep the binding
+// key, and the game's unlink trusts its caller.
+//
+// A list for the owner is kept in memory too: the builder's newest one, for half an hour. A send
+// counts from the press that starts it, so two quick presses send one DM, and the counts live
+// beside the files, so a restart of the process starts them over.
 
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const config = require('../config/config.js');
 const logger = require('./logger.js');
 
 const PAGE = 'apmedia:page:';
 const CONSENT = 'apmedia:consent:';
+const DECLINE = 'apmedia:decline:';
+const UNLINK = 'apmedia:unlink:';
+const SEND = 'apmedia:send:';
 const TTL_MS = 30 * 60 * 1000;
 // Long enough for a friend who reads their DMs a few days late, short enough that an old request
 // cannot be accepted after it was forgotten.
 const CONSENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const UNLINK_TTL_MS = 10 * 60 * 1000;
+const FILE_TTL_MS = 30 * 60 * 1000;
+const FILES_KEPT = 10;
+const FILES_MAX_BYTES = 32 * 1024 * 1024;
+const SEND_GAP_MS = 10 * 60 * 1000;
+const SEND_DAY_MAX = 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const KEPT = 50;
 const EPHEMERAL = 64;
 const NO_PINGS = { parse: [] };
 const CONTENT_MAX = 2000;
 const CONSENT_TOKEN = /^(\d{1,25})\.([0-9a-z]{1,12})$/;
+// Discord's code for a user whose DMs are closed to the bot.
+const DMS_CLOSED = 50007;
+
+const EXPIRED_QUESTION = 'This question has expired. Ask for the unlink again.';
+const NOT_HELD = 'This list is no longer held (the bot keeps your newest list for 30 minutes): send the file to the owner yourself, or build it again.';
 
 const lists = new Map();
+const questions = new Map();
+const files = new Map();
+const sends = new Map();
 let issued = 0;
-const deps = { game: null, now: null };
+const deps = { game: null, now: null, ownerId: null };
 
 function now() {
 	return typeof deps.now === 'function' ? deps.now() : Date.now();
@@ -37,6 +65,19 @@ function now() {
 
 function game() {
 	return deps.game || require('./apMediaGame.js');
+}
+
+function ownerId() {
+	return String(deps.ownerId !== null && deps.ownerId !== undefined ? deps.ownerId : (config.ownerId || '')).trim();
+}
+
+function token() {
+	issued += 1;
+	return `${now().toString(36)}${issued.toString(36)}`;
+}
+
+function stamp(ms, style) {
+	return `<t:${Math.floor(Number(ms) / 1000)}:${style}>`;
 }
 
 // Discord refuses the whole message over the limit, and a click then reads "This interaction
@@ -51,8 +92,8 @@ function clip(text) {
 }
 
 function prune(at = now()) {
-	for (const [token, entry] of lists) {
-		if (at - entry.at > TTL_MS) lists.delete(token);
+	for (const [key, entry] of lists) {
+		if (at - entry.at > TTL_MS) lists.delete(key);
 	}
 	// Oldest first, which is Map order, since a page turn re-inserts the list it turned.
 	while (lists.size > KEPT) lists.delete(lists.keys().next().value);
@@ -64,23 +105,22 @@ function prune(at = now()) {
  * @returns {string} the token the buttons carry
  */
 function register({ userId, pages }) {
-	issued += 1;
-	const token = `${now().toString(36)}${issued.toString(36)}`;
-	lists.set(token, { userId: String(userId || ''), pages: [...pages], at: now() });
+	const key = token();
+	lists.set(key, { userId: String(userId || ''), pages: [...pages], at: now() });
 	prune();
-	return token;
+	return key;
 }
 
 /** The previous and next buttons for a page, each carrying the page it turns to. */
-function row(token, page, total) {
+function row(key, page, total) {
 	return new ActionRowBuilder().addComponents(
 		new ButtonBuilder()
-			.setCustomId(`${PAGE}${token}:${page - 1}`)
+			.setCustomId(`${PAGE}${key}:${page - 1}`)
 			.setLabel('\u25C0')
 			.setStyle(ButtonStyle.Secondary)
 			.setDisabled(page <= 0),
 		new ButtonBuilder()
-			.setCustomId(`${PAGE}${token}:${page + 1}`)
+			.setCustomId(`${PAGE}${key}:${page + 1}`)
 			.setLabel('\u25B6')
 			.setStyle(ButtonStyle.Secondary)
 			.setDisabled(page >= total - 1)
@@ -94,26 +134,107 @@ function row(token, page, total) {
  */
 function firstPage({ userId, pages }) {
 	if (pages.length <= 1) return { content: pages[0] || '', components: [] };
-	const token = register({ userId, pages });
-	return { content: pages[0], components: [row(token, 0, pages.length)] };
+	const key = register({ userId, pages });
+	return { content: pages[0], components: [row(key, 0, pages.length)] };
 }
 
 function consentToken(userId, linkedAt) {
 	return `${String(userId)}.${Math.max(0, Math.trunc(Number(linkedAt) || 0)).toString(36)}`;
 }
 
-/** The Accept button of the account link made at linkedAt for this Discord user. */
+/** The Accept and Decline buttons of the account link made at linkedAt for this Discord user. */
 function consentRow(userId, linkedAt) {
+	const key = consentToken(userId, linkedAt);
 	return new ActionRowBuilder().addComponents(
 		new ButtonBuilder()
-			.setCustomId(`${CONSENT}${consentToken(userId, linkedAt)}`)
+			.setCustomId(`${CONSENT}${key}`)
 			.setLabel('Accept')
-			.setStyle(ButtonStyle.Success)
+			.setStyle(ButtonStyle.Success),
+		new ButtonBuilder()
+			.setCustomId(`${DECLINE}${key}`)
+			.setLabel('Decline')
+			.setStyle(ButtonStyle.Secondary)
+	);
+}
+
+function pruneQuestions(at = now()) {
+	for (const [key, entry] of questions) {
+		if (at - entry.at > UNLINK_TTL_MS) questions.delete(key);
+	}
+	while (questions.size > KEPT) questions.delete(questions.keys().next().value);
+}
+
+/**
+ * The keep-or-drop question of an unlink, kept for its asker.
+ * @param {{userId: string, key: string, slotUser: string, boundAt: number}} ask slotUser and
+ *   boundAt are the binding's as the preview read them, so a click after an unlink and a new link
+ *   of the slot unlinks nothing
+ */
+function unlinkRow({ userId, key, slotUser, boundAt }) {
+	const id = token();
+	questions.set(id, { userId: String(userId || ''), key: String(key), slotUser, boundAt, at: now() });
+	pruneQuestions();
+	return new ActionRowBuilder().addComponents(
+		new ButtonBuilder()
+			.setCustomId(`${UNLINK}${id}:keep`)
+			.setLabel('Unlink, keep 30 days')
+			.setStyle(ButtonStyle.Primary),
+		new ButtonBuilder()
+			.setCustomId(`${UNLINK}${id}:drop`)
+			.setLabel('Unlink and drop')
+			.setStyle(ButtonStyle.Danger)
+	);
+}
+
+function pruneFiles(at = now()) {
+	for (const [key, entry] of files) {
+		if (at - entry.at > FILE_TTL_MS) files.delete(key);
+	}
+	let bytes = 0;
+	for (const entry of files.values()) bytes += entry.buffer.length;
+	while (files.size > FILES_KEPT || bytes > FILES_MAX_BYTES) {
+		const [key, entry] = files.entries().next().value;
+		files.delete(key);
+		bytes -= entry.buffer.length;
+	}
+	for (const [userId, times] of sends) {
+		const kept = times.filter((t) => at - t < DAY_MS);
+		if (kept.length) sends.set(userId, kept);
+		else sends.delete(userId);
+	}
+}
+
+/**
+ * Keep a built list for its Send to the owner button, replacing the builder's older one.
+ * @param {{userId: string, name: string, buffer: Buffer, slot: string, lines: string[], head?: string|null, plando?: string|null}} list
+ *   name the file's, lines the reply's summary, head its line about the attached file as the owner
+ *   reads it (null for a typed list), plando the modules the file asks for
+ * @returns {string} the token the button carries
+ */
+function registerFile({ userId, name, buffer, slot, lines = [], head = null, plando = null }) {
+	const user = String(userId || '');
+	for (const [key, entry] of files) {
+		if (entry.userId === user) files.delete(key);
+	}
+	const id = token();
+	files.set(id, { userId: user, name: String(name), buffer, slot: String(slot ?? ''), lines: [...lines], head, plando, at: now(), sent: false });
+	pruneFiles();
+	return id;
+}
+
+/** The Send to the owner button, or once the list went, the same button disabled. */
+function sendRow(key, { sent = false } = {}) {
+	return new ActionRowBuilder().addComponents(
+		new ButtonBuilder()
+			.setCustomId(`${SEND}${key}`)
+			.setLabel(sent ? 'Sent to the owner' : 'Send to the owner')
+			.setStyle(sent ? ButtonStyle.Secondary : ButtonStyle.Primary)
+			.setDisabled(sent)
 	);
 }
 
 function owns(customId) {
-	return typeof customId === 'string' && (customId.startsWith(PAGE) || customId.startsWith(CONSENT));
+	return typeof customId === 'string' && [PAGE, CONSENT, DECLINE, UNLINK, SEND].some((prefix) => customId.startsWith(prefix));
 }
 
 function report(opts, payload) {
@@ -132,11 +253,11 @@ async function refuse(interaction, opts, content) {
 }
 
 async function turnPage(interaction, rest, opts) {
-	const [token, rawPage] = rest.split(':');
+	const [key, rawPage] = rest.split(':');
 	// Checked here as well as on register: on a quiet server nobody registers another list, and an
 	// hours-old page would otherwise keep turning as if it were the list now.
 	prune();
-	const entry = lists.get(token);
+	const entry = lists.get(key);
 	if (!entry) {
 		await refuse(interaction, opts, 'This list has expired. Ask for it again to see it as it is now.');
 		return;
@@ -148,9 +269,9 @@ async function turnPage(interaction, rest, opts) {
 	}
 	const page = Math.max(0, Math.min(entry.pages.length - 1, Math.trunc(Number(rawPage)) || 0));
 	entry.at = now();
-	lists.delete(token);
-	lists.set(token, entry);
-	const payload = { content: clip(entry.pages[page]), components: [row(token, page, entry.pages.length)], allowedMentions: NO_PINGS };
+	lists.delete(key);
+	lists.set(key, entry);
+	const payload = { content: clip(entry.pages[page]), components: [row(key, page, entry.pages.length)], allowedMentions: NO_PINGS };
 	report(opts, payload);
 	try {
 		await interaction.update(payload);
@@ -170,33 +291,70 @@ async function close(interaction, opts, content) {
 	}
 }
 
-async function consent(interaction, rest, opts) {
+// The same, once the click was acknowledged with deferUpdate.
+async function closeDeferred(interaction, opts, content, what) {
+	const payload = { content: clip(content), components: [], allowedMentions: NO_PINGS };
+	report(opts, payload);
+	try {
+		await interaction.editReply(payload);
+	} catch (err) {
+		logger.warn(`/apmedia ${what} could not update its message:`, (err && (err.code || err.message)) || err);
+	}
+}
+
+async function privately(interaction, opts, content) {
+	const payload = { content, flags: EPHEMERAL, allowedMentions: NO_PINGS };
+	report(opts, payload);
+	try { await interaction.followUp(payload); } catch (_) {}
+}
+
+async function acknowledged(interaction, what) {
+	try {
+		await interaction.deferUpdate();
+		return true;
+	} catch (err) {
+		logger.warn(`/apmedia ${what} could not acknowledge the click:`, (err && (err.code || err.message)) || err);
+		return false;
+	}
+}
+
+/** The account link a consent or decline button asks about, or null after answering the click. */
+async function consentRequest(interaction, rest, opts, verb) {
 	const m = CONSENT_TOKEN.exec(rest);
 	if (!m) {
 		await refuse(interaction, opts, 'This button is not one the bot can read. Ask the owner to link your Plex account again.');
-		return;
+		return null;
 	}
 	const userId = m[1];
 	const linkedAt = parseInt(m[2], 36);
 	const clicker = interaction.user && String(interaction.user.id);
 	if (clicker !== userId) {
-		await refuse(interaction, opts, `Only <@${userId}> can accept this.`);
-		return;
+		await refuse(interaction, opts, `Only <@${userId}> can ${verb} this.`);
+		return null;
 	}
-	let account = null;
 	try {
-		account = game().accountOf(userId);
+		return { userId, linkedAt, account: game().accountOf(userId) };
 	} catch (err) {
 		logger.warn('/apmedia consent could not read the account link:', (err && err.message) || err);
 		await refuse(interaction, opts, 'The bot could not read your account link just now. Try again in a moment.');
-		return;
+		return null;
 	}
-	if (!account || account.implicit) {
-		await close(interaction, opts, 'This request was withdrawn: no Plex account is linked for you now.');
-		return;
-	}
-	if (Number(account.linkedAt) !== linkedAt) {
-		await close(interaction, opts, 'The owner has linked your Plex account again since this request: answer the newer one.');
+}
+
+/** Why a request no longer stands, from the account link as read now, or null while it does. */
+function staleLine(account, linkedAt) {
+	if (!account || account.implicit) return 'This request was withdrawn: no Plex account is linked for you now.';
+	if (Number(account.linkedAt) !== linkedAt) return 'The owner has linked your Plex account again since this request: answer the newer one.';
+	return null;
+}
+
+async function consent(interaction, rest, opts) {
+	const request = await consentRequest(interaction, rest, opts, 'accept');
+	if (!request) return;
+	const { userId, linkedAt, account } = request;
+	const stale = staleLine(account, linkedAt);
+	if (stale) {
+		await close(interaction, opts, stale);
 		return;
 	}
 	if (account.consent === 'granted') {
@@ -209,42 +367,187 @@ async function consent(interaction, rest, opts) {
 	}
 	// The game answers from its own queue, which can sit behind a credit for a moment, and Discord
 	// gives a click only three seconds before it fails.
-	try {
-		await interaction.deferUpdate();
-	} catch (err) {
-		logger.warn('/apmedia consent could not acknowledge the click:', (err && (err.code || err.message)) || err);
-		return;
-	}
+	if (!(await acknowledged(interaction, 'consent'))) return;
 	const result = await game().grantConsent(userId, { linkedAt });
 	if (!result || !result.ok) {
-		const payload = { content: (result && result.message) || 'That did not work; the bot log says why.', flags: EPHEMERAL, allowedMentions: NO_PINGS };
-		report(opts, payload);
-		try { await interaction.followUp(payload); } catch (_) {}
+		await privately(interaction, opts, (result && result.message) || 'That did not work; the bot log says why.');
 		return;
 	}
 	const before = interaction.message && typeof interaction.message.content === 'string' ? `${interaction.message.content}\n\n` : '';
-	const payload = { content: clip(`${before}\u2705 ${result.message}`), components: [], allowedMentions: NO_PINGS };
+	await closeDeferred(interaction, opts, `${before}\u2705 ${result.message}`, 'consent');
+}
+
+// The seven days do not apply: a decline only takes away a link nobody has read through yet.
+async function decline(interaction, rest, opts) {
+	const request = await consentRequest(interaction, rest, opts, 'answer');
+	if (!request) return;
+	const { userId, linkedAt, account } = request;
+	const accepted = '\u2705 You accepted this already: `/apmedia account plex:none` takes it back.';
+	const stale = staleLine(account, linkedAt);
+	if (stale || account.consent === 'granted') {
+		await close(interaction, opts, stale || accepted);
+		return;
+	}
+	if (!(await acknowledged(interaction, 'decline'))) return;
+	// An Accept pressed just before can be granted after the check above, so the game checks again
+	// in its queue and keeps a link granted by then.
+	const result = await game().unlinkAccount(userId, { linkedAt, onlyPending: true });
+	if (!result || !result.ok) {
+		let current = null;
+		try {
+			current = game().accountOf(userId);
+		} catch (err) {
+			logger.warn('/apmedia decline could not read the account link:', (err && err.message) || err);
+		}
+		const line = staleLine(current, linkedAt) || (current && current.consent === 'granted' ? accepted : null);
+		if (line) await closeDeferred(interaction, opts, line, 'decline');
+		else await privately(interaction, opts, (result && result.message) || 'That did not work; the bot log says why.');
+		return;
+	}
+	const before = interaction.message && typeof interaction.message.content === 'string' ? `${interaction.message.content}\n\n` : '';
+	await closeDeferred(interaction, opts, `${before}\u274E You declined: the link is gone, and nothing of your Plex history was read.`, 'decline');
+}
+
+async function answerUnlink(interaction, rest, opts) {
+	const [key, answer] = rest.split(':');
+	pruneQuestions();
+	const ask = questions.get(key);
+	if (!ask || (answer !== 'keep' && answer !== 'drop')) {
+		await refuse(interaction, opts, EXPIRED_QUESTION);
+		return;
+	}
+	const clicker = interaction.user && String(interaction.user.id);
+	if (clicker !== ask.userId) {
+		await refuse(interaction, opts, 'Only the person who asked can answer this.');
+		return;
+	}
+	questions.delete(key);
+	if (!(await acknowledged(interaction, 'unlink'))) return;
+	let fresh = null;
+	try {
+		fresh = await game().unlinkPreview(ask.key, { by: clicker });
+	} catch (err) {
+		logger.warn('/apmedia unlink could not read the slot again:', (err && err.message) || err);
+	}
+	if (!fresh || !fresh.ok || fresh.userId !== ask.slotUser || fresh.boundAt !== ask.boundAt) {
+		await closeDeferred(interaction, opts, EXPIRED_QUESTION, 'unlink');
+		return;
+	}
+	let out = null;
+	try {
+		out = await game().unlink(ask.key, clicker, { keep: answer === 'keep' });
+	} catch (err) {
+		logger.warn('/apmedia unlink failed:', (err && err.message) || err);
+	}
+	await closeDeferred(interaction, opts, (out && out.message) || '\u274C That did not work; the bot log has the error.', 'unlink');
+}
+
+/** The builder's place in the limits now, as the line that refuses a send, or null to send. */
+function limitLine(userId, at) {
+	const times = sends.get(userId) || [];
+	if (!times.length) return null;
+	const last = times[times.length - 1];
+	const gapUntil = last + SEND_GAP_MS;
+	const capUntil = times.length >= SEND_DAY_MAX ? times[times.length - SEND_DAY_MAX] + DAY_MS : 0;
+	if (at >= gapUntil && at >= capUntil) return null;
+	if (capUntil > gapUntil) return `You sent the owner ${SEND_DAY_MAX} lists in the last 24 hours: send this one yourself, or wait until ${stamp(capUntil, 't')}.`;
+	return `You sent the owner a list ${stamp(last, 'R')}: send this one yourself, or wait until ${stamp(gapUntil, 't')}.`;
+}
+
+function dmText(entry) {
+	const lines = [`\u{1F4E8} <@${entry.userId}> built a Plex Media list for the next seed: \`${entry.slot.replace(/`/g, "'")}\`, attached as \`${entry.name}\`.`];
+	if (entry.head) lines.push(entry.head);
+	if (entry.plando) lines.push(`The file asks for plando: ${entry.plando}.`);
+	lines.push(...entry.lines);
+	return clip(lines.join('\n'));
+}
+
+function dropSend(userId, at) {
+	const times = sends.get(userId) || [];
+	const i = times.lastIndexOf(at);
+	if (i >= 0) times.splice(i, 1);
+	if (!times.length) sends.delete(userId);
+}
+
+async function sendFile(interaction, key, client, opts) {
+	pruneFiles();
+	const entry = files.get(key);
+	if (!entry) {
+		await refuse(interaction, opts, NOT_HELD);
+		return;
+	}
+	const clicker = interaction.user && String(interaction.user.id);
+	if (clicker !== entry.userId) {
+		await refuse(interaction, opts, 'Only the person who built this list can send it.');
+		return;
+	}
+	if (entry.sent) {
+		const payload = { components: [sendRow(key, { sent: true })] };
+		report(opts, payload);
+		try { await interaction.update(payload); } catch (_) {}
+		return;
+	}
+	if (config.apMediaSendToOwner === false) {
+		await refuse(interaction, opts, 'Send to the owner is turned off, so nothing was sent: send the file to the owner yourself.');
+		return;
+	}
+	const owner = ownerId();
+	if (!owner) {
+		await refuse(interaction, opts, 'No bot owner is set, so there is nobody to send it to.');
+		return;
+	}
+	const at = now();
+	const limit = limitLine(entry.userId, at);
+	if (limit) {
+		await refuse(interaction, opts, limit);
+		return;
+	}
+	// Counted before the first await, so a press while this send is in flight meets the gap.
+	sends.set(entry.userId, [...(sends.get(entry.userId) || []), at]);
+	if (!(await acknowledged(interaction, 'send'))) {
+		dropSend(entry.userId, at);
+		return;
+	}
+	try {
+		const discord = client || interaction.client;
+		const user = await discord.users.fetch(owner);
+		await user.send({ content: dmText(entry), files: [{ attachment: entry.buffer, name: entry.name }], allowedMentions: NO_PINGS });
+	} catch (err) {
+		dropSend(entry.userId, at);
+		const closed = err && (err.code === DMS_CLOSED || /Cannot send messages to this user/i.test(String(err.message || '')));
+		if (!closed) logger.warn('/apmedia could not send a list to the owner:', (err && (err.code || err.message)) || err);
+		await privately(interaction, opts, closed
+			? 'The owner\'s DMs are closed to the bot, so nothing was sent: send them the file yourself.'
+			: 'The DM to the owner failed, so nothing was sent: send them the file yourself, or try again in a minute.');
+		return;
+	}
+	entry.sent = true;
+	const payload = { components: [sendRow(key, { sent: true })] };
 	report(opts, payload);
 	try {
 		await interaction.editReply(payload);
 	} catch (err) {
-		logger.warn('/apmedia consent could not update its message:', (err && (err.code || err.message)) || err);
+		logger.warn('/apmedia send could not update its button:', (err && (err.code || err.message)) || err);
 	}
 }
 
 /**
  * Answer a click on one of these buttons.
+ * @param {object} [client] the Discord client, for the owner a list is sent to; the click's own otherwise
  * @returns {Promise<boolean>} false when the button is not one of these
  */
 async function handle(interaction, bot, client, opts = {}) {
 	const id = interaction && interaction.customId;
 	if (!owns(id)) return false;
 	if (id.startsWith(PAGE)) await turnPage(interaction, id.slice(PAGE.length), opts);
-	else await consent(interaction, id.slice(CONSENT.length), opts);
+	else if (id.startsWith(CONSENT)) await consent(interaction, id.slice(CONSENT.length), opts);
+	else if (id.startsWith(DECLINE)) await decline(interaction, id.slice(DECLINE.length), opts);
+	else if (id.startsWith(UNLINK)) await answerUnlink(interaction, id.slice(UNLINK.length), opts);
+	else await sendFile(interaction, id.slice(SEND.length), client, opts);
 	return true;
 }
 
-/** Tests: swap the game or the clock; returns a function that puts them back. */
+/** Tests: swap the game, the clock or the owner id; returns a function that puts them back. */
 function _use(overrides = {}) {
 	const before = { ...deps };
 	Object.assign(deps, overrides);
@@ -257,11 +560,21 @@ module.exports = {
 	firstPage,
 	consentRow,
 	consentToken,
+	unlinkRow,
+	registerFile,
+	sendRow,
 	owns,
 	handle,
 	TTL_MS,
 	CONSENT_TTL_MS,
+	UNLINK_TTL_MS,
+	FILE_TTL_MS,
+	SEND_GAP_MS,
+	SEND_DAY_MAX,
 	// For the tests.
 	_lists: lists,
+	_questions: questions,
+	_files: files,
+	_sends: sends,
 	_use,
 };

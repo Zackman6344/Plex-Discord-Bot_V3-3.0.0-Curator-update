@@ -628,6 +628,14 @@ function describe(client, slotId, kind, query) {
     }
 }
 
+const HINT_NOTE_MAX = 300;
+
+/** A describer's line for under a hint ping, trimmed and cut by code point, or '' for none. */
+function hintNote(text) {
+    if (typeof text !== 'string') return '';
+    return Array.from(text.trim()).slice(0, HINT_NOTE_MAX).join('');
+}
+
 /**
  * Tell a claimant when somebody hints an item out of their world.
  *
@@ -677,9 +685,14 @@ async function announceHints(state) {
         const where = tables.locationName(tables.gameForSlot(hint.finding_player), hint.location) || `Location#${hint.location}`;
         const asker = tables.playerName(hint.receiving_player) || `Player#${hint.receiving_player}`;
         const body = hintPingBody({ asker, item, where, slot, priority: hint.status === HINT_PRIORITY });
+        const note = hintNote(describe(client, hint.finding_player, 'hint', {
+            watchId: state.watch.id, seedName: client.seedName, team: hint.team, slot,
+            slotId: hint.finding_player, location: hint.location, status: hint.status
+        }));
+        const text = note ? `${body}\n${note}` : body;
 
-        if (mode === 'dm') await dmClaimant(state, claim.userId, body);
-        else await sendIfCurrent(state, `<@${claim.userId}> ${body}`, [claim.userId]);
+        if (mode === 'dm') await dmClaimant(state, claim.userId, text);
+        else await sendIfCurrent(state, `<@${claim.userId}> ${text}`, [claim.userId]);
     }
 }
 
@@ -2643,6 +2656,7 @@ function listHints(id) {
 
     const client = state.client;
     const tables = client.lookupTables();
+    const finished = goaledOrReleased(client);
     return client.outstandingHints().map(hint => ({
         finder: client.slotNameFor(hint.finding_player, hint.team) || `Player#${hint.finding_player}`,
         receiver: tables.playerName(hint.receiving_player) || `Player#${hint.receiving_player}`,
@@ -2655,7 +2669,12 @@ function listHints(id) {
         entrance: hint.entrance || '',
         // /apmedia list marks a hinted title by its id: its name may be clipped or collision-tagged.
         location: hint.location,
-        findingPlayer: hint.finding_player
+        findingPlayer: hint.finding_player,
+        // A server from before hint statuses sends none, which is HintStatus 0, unspecified.
+        status: typeof hint.status === 'number' ? hint.status : 0,
+        avoid: hint.status === HINT_AVOID,
+        // Nobody waits on an item for a slot that goaled or released, as hintedIn reads it.
+        done: goesNowhere(client, hint.receiving_player, finished)
     }));
 }
 

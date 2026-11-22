@@ -220,6 +220,11 @@ const defaults = {
   // room for one under Discord's 6,000-character embed limit (test/apMediaConfig.test.js measures
   // it). Set it in data/config.overrides.json, which is read when the bot process starts.
   'apMediaAutoskip' : true,
+  // The Send to the owner button under a player's own /apmedia yaml reply, which DMs their list to
+  // the bot owner, at most once in 10 minutes and 3 times in 24 hours per player. Off: no reply
+  // carries it, and a list already held sends nothing. No /config row, for the same reason as
+  // apMediaAutoskip: set it in data/config.overrides.json.
+  'apMediaSendToOwner' : true,
 
   // --- Audiobooks and podcasts (/book, or the Audiobooks page of /config) ---
   // Plays long-form audio from the music library with a saved place per listener. Off by default

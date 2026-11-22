@@ -231,6 +231,25 @@ test('the Calibre password is redacted like the other secrets', () => {
     }
 });
 
+test('the owner\'s Plex Home token is redacted too, apart from the server token', () => {
+    const plex = require('../config/plex.js');
+    const saved = plex.homeOwnerToken;
+    const home = 'plex-home-owner-test-token-2718';
+    plex.homeOwnerToken = home;
+    try {
+        assert.notStrictEqual(plex.token, home);
+        commandLog._reset();
+        const id = commandLog.startInvocation({ command: 'playlist', args: `plex-copy ${home}` });
+        commandLog.recordOutput({ id, payload: `copied with ${home}` });
+        const written = fs.readFileSync(pathMod.join(DIR, fs.readdirSync(DIR)[0]), 'utf8');
+        assert.ok(!written.includes(home));
+        assert.strictEqual(written.split('[redacted]').length - 1, 2, 'the args and the output');
+    } finally {
+        plex.homeOwnerToken = saved;
+        commandLog._reset();
+    }
+});
+
 // The bug: a slash command filled from autocomplete logged only the chosen id, so a wrong pick
 // could not be told from a typo afterwards.
 test('text typed into autocomplete rides on the next slash invocation of that command, briefly', (t) => {

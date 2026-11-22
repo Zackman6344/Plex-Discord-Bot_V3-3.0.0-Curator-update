@@ -23,11 +23,12 @@ const os = require('node:os');
 const path = require('node:path');
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), `plexbot-test-apmedia-store-${process.pid}-`));
-const ENV = ['PLEXBOT_APMEDIA_SLOTS_FILE', 'PLEXBOT_APMEDIA_ACCOUNTS_FILE', 'PLEXBOT_APMEDIA_MARKS_FILE', 'PLEXBOT_APMEDIA_CACHE_DIR'];
+const ENV = ['PLEXBOT_APMEDIA_SLOTS_FILE', 'PLEXBOT_APMEDIA_ACCOUNTS_FILE', 'PLEXBOT_APMEDIA_MARKS_FILE', 'PLEXBOT_APMEDIA_CACHE_DIR', 'PLEXBOT_APMEDIA_ARCHIVE_FILE'];
 process.env.PLEXBOT_APMEDIA_SLOTS_FILE = path.join(TMP, 'shared', 'apmedia_slots.json');
 process.env.PLEXBOT_APMEDIA_ACCOUNTS_FILE = path.join(TMP, 'shared', 'apmedia_accounts.json');
 process.env.PLEXBOT_APMEDIA_MARKS_FILE = path.join(TMP, 'shared', 'apmedia_marks.json');
 process.env.PLEXBOT_APMEDIA_CACHE_DIR = path.join(TMP, 'shared', 'cache');
+process.env.PLEXBOT_APMEDIA_ARCHIVE_FILE = path.join(TMP, 'shared', 'apmedia_archive.json');
 
 const logger = require('../helpers/logger.js');
 const apStore = require('../helpers/apMediaStore.js');
@@ -51,6 +52,7 @@ function make({ now, env = {} } = {}) {
 		PLEXBOT_APMEDIA_ACCOUNTS_FILE: path.join(dir, 'apmedia_accounts.json'),
 		PLEXBOT_APMEDIA_MARKS_FILE: path.join(dir, 'apmedia_marks.json'),
 		PLEXBOT_APMEDIA_CACHE_DIR: path.join(dir, 'cache'),
+		PLEXBOT_APMEDIA_ARCHIVE_FILE: path.join(dir, 'apmedia_archive.json'),
 		...env,
 	};
 	const saved = Object.fromEntries(ENV.concat('NODE_TEST_CONTEXT').map((k) => [k, process.env[k]]));
@@ -98,6 +100,7 @@ test('the shared stores use the env paths set before the first require', () => {
 	assert.strictEqual(apStore.marks.file, process.env.PLEXBOT_APMEDIA_MARKS_FILE);
 	assert.strictEqual(apStore.cache.dir, process.env.PLEXBOT_APMEDIA_CACHE_DIR);
 	assert.strictEqual(apStore.cache.memoryOnly, false);
+	assert.strictEqual(apStore.archive.file, process.env.PLEXBOT_APMEDIA_ARCHIVE_FILE);
 });
 
 test('a new binding gets every default and is keyed by watch and lower-cased slot', () => {
@@ -524,6 +527,148 @@ test('the marks object drops into apMediaWatch as its marks store', async () => 
 	assert.strictEqual(events.length, 1);
 });
 
+// --- kept progress (an unlink's keep) -------------------------------------------------------------
+
+const DAY = 24 * HOUR;
+
+function keptRecord(c, over = {}, bindingOver = {}) {
+	return {
+		seedName: 'S1',
+		slot: 'Zack',
+		userId: ZACK,
+		watchId: 0,
+		archivedAt: c.t,
+		binding: binding({ seedName: 'S1', banked: [1347000005], wildUsed: 1, heard: { 'movie|rk:1': [[0, 600000]] }, ...bindingOver }),
+		...over,
+	};
+}
+
+test('kept progress is put, read by seed, slot and user, listed and removed, and it is durable', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	assert.strictEqual(store.archive.put(keptRecord(c)), true);
+	const got = store.archive.get('S1', ' ZACK ', ZACK);
+	assert.deepStrictEqual(Object.keys(got), ['key', 'seedName', 'slot', 'userId', 'watchId', 'archivedAt', 'creditedToS', 'binding']);
+	assert.deepStrictEqual([got.key, got.seedName, got.slot, got.userId, got.watchId, got.archivedAt], [`S1::zack::${ZACK}`, 'S1', 'Zack', ZACK, 0, c.t]);
+	assert.deepStrictEqual([got.binding.banked, got.binding.wildUsed, got.binding.heard, got.binding.seedName], [[1347000005], 1, { 'movie|rk:1': [[0, 600000]] }, 'S1']);
+	assert.deepStrictEqual(store.archive.list(), [got]);
+	assert.strictEqual(store.archive.get('S2', 'Zack', ZACK), null, 'another seed');
+	assert.strictEqual(store.archive.get('S1', 'Zack', OWNER), null, 'another user');
+	got.binding.banked.push(1);
+	assert.deepStrictEqual(store.archive.get('S1', 'Zack', ZACK).binding.banked, [1347000005], 'a record handed out is a copy');
+	c.t += 2 * HOUR;
+	assert.strictEqual(store.archive.put(keptRecord(c)), true);
+	assert.ok(fs.existsSync(`${paths.PLEXBOT_APMEDIA_ARCHIVE_FILE}.bak`), 'durable, with an hourly backup');
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_ARCHIVE_FILE: paths.PLEXBOT_APMEDIA_ARCHIVE_FILE } }).store;
+	assert.deepStrictEqual(reopened.archive.get('S1', 'Zack', ZACK), store.archive.get('S1', 'Zack', ZACK));
+	assert.strictEqual(store.archive.remove('S1', 'zack', ZACK).key, `S1::zack::${ZACK}`);
+	assert.strictEqual(store.archive.get('S1', 'Zack', ZACK), null);
+	assert.strictEqual(store.archive.remove('S1', 'Zack', ZACK), null);
+	store.reset();
+	assert.deepStrictEqual(store.archive.list(), [], 'the removal reached the file');
+	assert.strictEqual(store.archive.ttlMs, 30 * DAY);
+});
+
+test('a kept record over 30 days old is not returned, and the next put prunes it', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	store.archive.put(keptRecord(c));
+	c.t += 30 * DAY;
+	assert.ok(store.archive.get('S1', 'Zack', ZACK), 'exactly 30 days old is kept');
+	c.t += 1;
+	assert.strictEqual(store.archive.get('S1', 'Zack', ZACK), null);
+	assert.deepStrictEqual(store.archive.list(), []);
+	assert.ok(fs.readFileSync(paths.PLEXBOT_APMEDIA_ARCHIVE_FILE, 'utf8').includes('S1::zack'), 'on disk until the next put');
+	store.archive.put(keptRecord(c, { seedName: 'S2' }, { seedName: 'S2' }));
+	const text = fs.readFileSync(paths.PLEXBOT_APMEDIA_ARCHIVE_FILE, 'utf8');
+	assert.ok(!text.includes('S1::zack') && text.includes('S2::zack'), text);
+});
+
+test('the archive keeps 20 records at most, the oldest dropped, and a newer one of the same seed, slot and user replaces the older', () => {
+	const c = clock();
+	const { store } = make({ now: c.now });
+	for (let i = 1; i <= 21; i += 1) {
+		c.t += 1000;
+		store.archive.put(keptRecord(c, { slot: `Slot${i}` }, { slot: `Slot${i}` }));
+	}
+	const slots = store.archive.list().map((r) => r.slot);
+	assert.strictEqual(slots.length, 20);
+	assert.deepStrictEqual([slots.includes('Slot1'), slots.includes('Slot2'), slots.includes('Slot21')], [false, true, true]);
+
+	const two = make({ now: c.now }).store;
+	two.archive.put(keptRecord(c, {}, { banked: [1347000001] }));
+	two.archive.put(keptRecord(c, { userId: OWNER }, { userId: OWNER, banked: [1347000002] }));
+	c.t += 1000;
+	two.archive.put(keptRecord(c, { slot: 'zack' }, { slot: 'zack', banked: [1347000003] }));
+	assert.deepStrictEqual(two.archive.list().map((r) => [r.userId, r.binding.banked]), [[OWNER, [1347000002]], [ZACK, [1347000003]]], 'another user\'s record of that slot stays');
+});
+
+test('a kept binding is written with no room target and no password', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	store.archive.put(keptRecord(c, {}, {
+		password: 'hunter2',
+		lastTarget: { target: { kind: 'room', roomUrl: 'https://archipelago.gg/room/abc', password: 'hunter3' }, hasPassword: true },
+		stateDetail: { reason: 'InvalidPassword', errors: [], password: 'hunter4' },
+	}));
+	const text = fs.readFileSync(paths.PLEXBOT_APMEDIA_ARCHIVE_FILE, 'utf8');
+	assert.ok(!text.includes('"target"') && !text.includes('hunter') && !text.includes('archipelago.gg/room'), text);
+	assert.strictEqual(store.archive.get('S1', 'Zack', ZACK).binding.lastTarget, null);
+});
+
+test('put refuses a kept record nothing could use, and a hand-edited archive drops one on read', (t) => {
+	const lines = quiet(t);
+	const c = clock();
+	const { store } = make({ now: c.now });
+	const bad = [null, [], keptRecord(c, { seedName: '' }), keptRecord(c, { slot: ' ' }), keptRecord(c, { userId: 'zack' }),
+		keptRecord(c, { watchId: -1 }), keptRecord(c, { binding: null }), keptRecord(c, {}, { userId: 'nobody' })];
+	for (const record of bad) assert.throws(() => store.archive.put(record), TypeError, JSON.stringify(record));
+	assert.deepStrictEqual(store.archive.list(), []);
+	const other = make({ now: c.now });
+	fs.mkdirSync(path.dirname(other.paths.PLEXBOT_APMEDIA_ARCHIVE_FILE), { recursive: true });
+	fs.writeFileSync(other.paths.PLEXBOT_APMEDIA_ARCHIVE_FILE, JSON.stringify({ archive: { good: keptRecord(c), bad: { seedName: 'S1' } } }));
+	assert.deepStrictEqual(other.store.archive.list().map((r) => r.key), [`S1::zack::${ZACK}`]);
+	assert.ok(lines.some((l) => l.includes('dropped an unusable kept progress record')), lines.join('\n'));
+});
+
+test('a kept record holds the second its Plex history was credited through, or null', () => {
+	const c = clock();
+	const { store } = make({ now: c.now });
+	const read = (creditedToS, slot) => {
+		store.archive.put(keptRecord(c, { slot, creditedToS }, { slot }));
+		return store.archive.get('S1', slot, ZACK).creditedToS;
+	};
+	assert.strictEqual(read(1731300100, 'A'), 1731300100);
+	assert.strictEqual(read(0, 'B'), 0);
+	for (const [i, bad] of [null, undefined, -1, NaN, Infinity, 'soon'].entries()) assert.strictEqual(read(bad, `Bad${i}`), null, String(bad));
+});
+
+// The bug: a put whose write failed had already pruned memory, so the next write that worked saved
+// the eviction of another player's oldest record for a keep that kept nothing.
+test('a put that cannot be written leaves memory as it was, so no later write saves what it pruned', (t) => {
+	quiet(t);
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	for (let i = 1; i <= 20; i += 1) {
+		c.t += 1000;
+		assert.strictEqual(store.archive.put(keptRecord(c, { slot: `Slot${i}` }, { slot: `Slot${i}`, banked: [1347000000 + i] })), true);
+	}
+	const before = store.archive.list();
+	const tmp = `${paths.PLEXBOT_APMEDIA_ARCHIVE_FILE}.tmp`;
+	fs.mkdirSync(tmp, { recursive: true });
+	c.t += 1000;
+	assert.strictEqual(store.archive.put(keptRecord(c, { slot: 'Slot21' }, { slot: 'Slot21' })), false, 'a new record, which would prune the oldest');
+	assert.strictEqual(store.archive.put(keptRecord(c, { slot: 'Slot5' }, { slot: 'Slot5', banked: [1347000099] })), false, 'a newer record of a held key');
+	assert.deepStrictEqual(store.archive.list(), before, 'every record held, in its order');
+	assert.strictEqual(store.archive.get('S1', 'Slot5', ZACK).binding.banked[0], 1347000005);
+
+	fs.rmdirSync(tmp);
+	assert.strictEqual(store.archive.remove('S1', 'Slot20', ZACK).slot, 'Slot20', 'the next write that works');
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_ARCHIVE_FILE: paths.PLEXBOT_APMEDIA_ARCHIVE_FILE } }).store;
+	assert.deepStrictEqual(reopened.archive.list(), before.slice(0, 19));
+	assert.strictEqual(reopened.archive.get('S1', 'Slot1', ZACK).binding.banked[0], 1347000001, 'the oldest record reached the disk again');
+});
+
 // --- the slot_data cache --------------------------------------------------------------------------
 
 test('slot_data is cached once per seed and slot, through a .tmp and a rename', (t) => {
@@ -663,7 +808,7 @@ test('under the test runner without PLEXBOT_APMEDIA_CACHE_DIR the cache never to
 test('health reports each part, and a cache write that fails says so', (t) => {
 	const lines = quiet(t);
 	const { store } = make();
-	assert.deepStrictEqual(store.health(), { bindings: true, accounts: true, marks: true, cache: true });
+	assert.deepStrictEqual(store.health(), { bindings: true, accounts: true, marks: true, cache: true, archive: true });
 	const file = store.cache.fileFor('BROKEN', 'Zack');
 	fs.mkdirSync(`${file}.tmp`, { recursive: true });
 	assert.strictEqual(store.cache.write('BROKEN', 'Zack', SLOT_DATA), false);
@@ -671,6 +816,18 @@ test('health reports each part, and a cache write that fails says so', (t) => {
 	assert.strictEqual(store.health().cache, false);
 	assert.ok(lines.some((l) => l.includes('could not cache slot_data')), lines.join('\n'));
 	assert.strictEqual(store.cache.read('BROKEN', 'Zack'), SLOT_DATA, 'the copy in memory still serves this run');
+});
+
+test('a kept progress record that cannot be written answers false and makes the store unhealthy', (t) => {
+	const lines = quiet(t);
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	fs.mkdirSync(`${paths.PLEXBOT_APMEDIA_ARCHIVE_FILE}.tmp`, { recursive: true });
+	assert.strictEqual(store.archive.put(keptRecord(c)), false);
+	assert.strictEqual(store.archive.healthy(), false);
+	assert.strictEqual(store.healthy(), false);
+	assert.deepStrictEqual(store.health(), { bindings: true, accounts: true, marks: true, cache: true, archive: false });
+	assert.ok(lines.some((l) => l.includes('Could not persist Plex Media kept progress records')), lines.join('\n'));
 });
 test('heard keeps a session range\'s pad, takes keys as long as an entry id allows, and caps titles and ranges', () => {
 	const credit = require('../helpers/apMediaCredit.js');

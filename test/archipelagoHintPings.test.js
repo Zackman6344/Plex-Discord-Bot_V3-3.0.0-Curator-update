@@ -32,8 +32,8 @@ function resetStores() {
 }
 
 /** Bring a watch up against a stand-in room and wait for the first hint read to land. */
-async function connect(t, { hints, apSlot = 'SlotA' }) {
-    const server = await startFakeServer({ slots: ['SlotA', 'SlotB'], seedName: SEED, watchSlot: 1, hints });
+async function connect(t, { hints, apSlot = 'SlotA', slotInfo = {} }) {
+    const server = await startFakeServer({ slots: ['SlotA', 'SlotB'], seedName: SEED, watchSlot: 1, hints, slotInfo });
     const discord = fakeDiscord();
 
     const saved = {};
@@ -174,6 +174,100 @@ test('the finder is pinged, not the receiver', async (t) => {
     // The receiver placed the hint and already knows. Only the finder can act on it.
     assert.match(ping.content, /<@finder>/);
     assert.ok(!ping.content.includes('<@receiver>'), 'the person who asked is not notified');
+});
+
+const GAMES = (finder) => ({ 1: { name: 'SlotA', game: finder, type: 1 }, 2: { name: 'SlotB', game: 'ChecksFinder', type: 1 } });
+const pingAt = (discord, where) => discord.posted.find(p => String(p.content || '').includes(`it is at Location#${where}`));
+
+test('a game\'s describer adds its line under the hint ping, in the channel and in a DM alike', async (t) => {
+    resetStores();
+    const asked = [];
+    const answers = { 2: '  Open: this check is at 30m.  ', 3: 'x'.repeat(301), 4: '   ', 5: null, 6: 42 };
+    const off = monitor.setGameDescriber('Plex Media', {
+        hint: (q) => {
+            asked.push(q);
+            return q.location in answers ? answers[q.location] : `In a DM: ${q.location}`;
+        }
+    });
+    t.after(off);
+    const { server, discord } = await connect(t, { hints: { 1: [hint({ location: 1 })] }, slotInfo: GAMES('Plex Media') });
+
+    claims.claim({ watchId: 0, slot: 'SlotA', userId: 'u1' });
+    claims.setHintPings(0, 'SlotA', 'channel');
+    server.sendPacket({
+        cmd: 'SetReply',
+        key: '_read_hints_0_1',
+        value: [2, 3, 4, 5, 6].map(location => hint({ location, status: location === 2 ? 30 : 0 }))
+    });
+    await waitFor(() => [2, 3, 4, 5, 6].every(where => pingAt(discord, where)), 'five hint pings');
+
+    const lines = (where) => pingAt(discord, where).content.split('\n');
+    assert.match(lines(2)[0], /^<@u1> .*is waiting on .* it is at Location#2 \*\*\(priority\)\*\*\.$/);
+    assert.deepStrictEqual(lines(2).slice(1), ['Open: this check is at 30m.']);
+    assert.deepStrictEqual(lines(3).slice(1), ['x'.repeat(300)], 'cut to 300 characters');
+    for (const where of [4, 5, 6]) assert.strictEqual(lines(where).length, 1, `location ${where}: no line for a blank or non-string answer`);
+    assert.deepStrictEqual(pingAt(discord, 2).allowedMentions, { parse: [], users: ['u1'] });
+    assert.deepStrictEqual(asked.find(q => q.location === 2), { watchId: 0, seedName: SEED, team: 0, slot: 'SlotA', slotId: 1, location: 2, status: 30 });
+
+    claims.setHintPings(0, 'SlotA', 'dm');
+    server.sendPacket({ cmd: 'SetReply', key: '_read_hints_0_1', value: [hint({ location: 7 })] });
+    const dm = await waitFor(() => discord.dms[0], 'the direct message');
+    assert.deepStrictEqual(dm.payload.content.split('\n').slice(1), ['In a DM: 7']);
+    assert.match(dm.payload.content.split('\n')[0], /^\u{1F50E} `SlotB` is waiting on/u);
+});
+
+test('a slot of another game pings as before, and a describer that throws leaves the ping as it was', async (t) => {
+    resetStores();
+    const asked = [];
+    const off = monitor.setGameDescriber('Plex Media', { hint: (q) => { asked.push(q); return 'never shown'; } });
+    t.after(off);
+    const { server, discord } = await connect(t, { hints: { 1: [hint({ location: 1 })] }, slotInfo: GAMES('Lingo') });
+    claims.claim({ watchId: 0, slot: 'SlotA', userId: 'u1' });
+    claims.setHintPings(0, 'SlotA', 'channel');
+    server.sendPacket({ cmd: 'SetReply', key: '_read_hints_0_1', value: [hint({ location: 2 })] });
+    const plain = await waitFor(() => pingAt(discord, 2), 'the hint ping');
+    assert.strictEqual(plain.content.split('\n').length, 1);
+    assert.deepStrictEqual(asked, [], 'the Plex Media describer is never asked about a Lingo slot');
+    off();
+
+    const logger = require('../helpers/logger.js');
+    const warned = [];
+    const realWarn = logger.warn;
+    logger.warn = (...args) => warned.push(args.join(' '));
+    t.after(() => { logger.warn = realWarn; });
+    t.after(monitor.setGameDescriber('Lingo', { hint: () => { throw new Error('boom'); } }));
+    server.sendPacket({ cmd: 'SetReply', key: '_read_hints_0_1', value: [hint({ location: 3 })] });
+    const thrown = await waitFor(() => pingAt(discord, 3), 'the hint ping after a throw');
+    assert.strictEqual(thrown.content, plain.content.replace('Location#2', 'Location#3'));
+    assert.ok(warned.includes('[AP] the Lingo describer threw: boom'), warned.join('\n'));
+});
+
+test('listHints rows carry the hint status, avoid and done, and a goal of the receiver makes done true', async (t) => {
+    resetStores();
+    const old = hint({ location: 13 });
+    delete old.status;
+    const { server } = await connect(t, {
+        hints: { 1: [hint({ location: 10, status: 20 }), hint({ location: 11, status: 30 }), hint({ location: 12, receiving_player: 1 }), old] }
+    });
+    const rows = await waitFor(() => {
+        const list = monitor.listHints(0);
+        return list && list.length === 4 ? list : null;
+    }, 'the hint rows');
+    const at = (list, location) => {
+        const r = list.find(row => row.location === location);
+        return [r.status, r.avoid, r.done, r.priority];
+    };
+    assert.deepStrictEqual(at(rows, 10), [20, true, false, false]);
+    assert.deepStrictEqual(at(rows, 11), [30, false, false, true]);
+    assert.deepStrictEqual(at(rows, 12), [0, false, false, false]);
+    assert.deepStrictEqual(at(rows, 13), [0, false, false, false], 'a hint with no status reads as unspecified');
+
+    server.sendGoal(2);
+    const after = await waitFor(() => {
+        const list = monitor.listHints(0);
+        return list && list.find(row => row.location === 10).done ? list : null;
+    }, 'done after the receiver\'s goal');
+    assert.deepStrictEqual([10, 11, 12, 13].map(location => at(after, location)[2]), [true, true, false, true]);
 });
 
 // The bug: escapeMarkdown leaves a masked link [text](url) working, and its maskedLink option escapes

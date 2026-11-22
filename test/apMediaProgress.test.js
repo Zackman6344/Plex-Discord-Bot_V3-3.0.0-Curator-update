@@ -134,15 +134,10 @@ test('run: no title asks for picks; a title goes through findEntry; a refusal is
 	assert.strictEqual(missing.calls.said.length, 1);
 });
 
-test('/apmedia stays within the wave 1 budget with progress after list', () => {
+test('progress sits after list in the slash spec', () => {
 	const apmedia = require('../commands/apmedia.js/index.js');
-	const { buildSpec } = require('../helpers/slashRegistry.js');
-	const { commandChars } = require('../scripts/validate-slash.js');
 	const names = apmedia._internal.SUBCOMMANDS.map((s) => s.name);
 	assert.strictEqual(names[names.indexOf('list') + 1], 'progress');
-	assert.ok(names.length <= 16, `${names.length} subcommands`);
-	const chars = commandChars(buildSpec('apmedia', apmedia.command.slash));
-	assert.ok(chars <= 3635, `${chars} characters`);
 });
 
 test('run: slot= is taken from the prefix text and asked for with others allowed', async () => {

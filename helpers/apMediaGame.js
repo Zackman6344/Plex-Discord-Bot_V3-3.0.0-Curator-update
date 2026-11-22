@@ -88,8 +88,21 @@ const ICON = Object.freeze({
 	slow: '\u{1F422}',
 	gap: '\u{1F6A7}',
 	connected: '\u{1F7E2}',
+	restored: '\u267B\uFE0F',
+	open: '\u25B6\uFE0F',
 });
 const ELLIPSIS = '\u2026';
+// What an unlink with keep hands to the slot's next link on the same seed. speedRestore is left
+// out: the unlink put the speed back.
+const KEPT_FIELDS = Object.freeze([
+	'pending', 'banked', 'held', 'redeemed', 'wildUsed', 'goalSent', 'welcomed', 'lastCredit', 'backfillSeed', 'heard',
+	'itemsSeen', 'holdUntil', 'holdMs', 'expired', 'armed', 'ffUsed', 'rcUsed', 'snackSpent', 'bought', 'trades', 'told',
+	'announce', 'switches',
+]);
+// AP's HintStatus, as helpers/archipelagoMonitor.js names it: the receiver does not want the item
+// (avoid), or wants it first (priority).
+const HINT_AVOID = 20;
+const HINT_PRIORITY = 30;
 
 // --- traps and useful items (world 0.3.0) ---
 const TRAP_NAMES = Object.freeze(Object.fromEntries(Object.entries(contracts.TRAPS).map(([key, trap]) => [key, trap.name])));
@@ -164,6 +177,11 @@ function plain(text, max = HEALTH_TEXT) {
 function firstFew(items, show) {
 	const shown = items.slice(0, HEALTH_NAMES).map(show);
 	return items.length > shown.length ? `${shown.join(', ')} and ${items.length - shown.length} more` : shown.join(', ');
+}
+
+/** "a", "a and b", "a, b and c". */
+function andList(items) {
+	return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items.join('');
 }
 
 /**
@@ -459,6 +477,7 @@ function namesLocation(entry, name) {
  * @param {Function} [options.voiceDefer] passed to apMediaVoice.attach
  * @param {object} [options.bookmarks] helpers/bookmarks.js
  * @param {object} [options.catalogStore] helpers/bookCatalogStore.js
+ * @param {object} [options.apworld] helpers/apworldBuild.js: installedApworldPath, checkInstalled
  * @param {{setTimeout: Function, clearTimeout: Function}} [options.timers] announcement batching
  * @param {object|Function} [options.trapRunner] helpers/apMediaTraps.js createTrapRunner(): listening,
  *   apply, end, restore, stop; or a function that makes one from createTrapRunner's options, onEnd
@@ -491,6 +510,7 @@ function createGame(options = {}) {
 	const booksModule = () => dep('books', () => require('./apMediaBooks.js'));
 	const bookmarks = () => dep('bookmarks', () => require('./bookmarks.js'));
 	const catalogStore = () => dep('catalogStore', () => require('./bookCatalogStore.js'));
+	const apworld = () => dep('apworld', () => require('./apworldBuild.js'));
 	const timers = () => dep('timers', () => ({ setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h) }));
 	const trapTimers = () => dep('trapTimers', () => ({
 		setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -606,6 +626,12 @@ function createGame(options = {}) {
 	function consentedAccount(userId) {
 		const account = accountOf(userId);
 		return account && account.consent === 'granted' ? account.accountId : null;
+	}
+
+	/** The history mark of the user's consented Plex account: how far the poll has read it. */
+	function markOf(userId) {
+		const accountId = consentedAccount(userId);
+		return accountId ? store().marks.get(accountId) : null;
 	}
 
 	function accountText(account) {
@@ -1752,6 +1778,16 @@ function createGame(options = {}) {
 		const back = rt.rejoin;
 		if (adopting) b = startOver(b, rt);
 		rt.adopt = false;
+		// startOver leaves seedName null too, so an adopting retry picks up what an unlink kept on the
+		// seed it takes on. The rest of this Connected then runs on the kept lists.
+		let restored = false;
+		if (!b.seedName) {
+			const kept = restoreKept(b, rt, seed);
+			if (kept) {
+				b = kept;
+				restored = true;
+			}
+		}
 		// Written even with an index in hand: the server sends slot_data only when the cache said it
 		// held none, so a copy that failed to save is saved now.
 		if (sent) store().cache.write(seed, b.slot, sent);
@@ -1782,11 +1818,17 @@ function createGame(options = {}) {
 		if (held.length !== b.held.length) fields.held = held;
 		const next = Object.keys(fields).length ? store().bindings.patch(b.key, fields) : b;
 		const sentNow = pending.length && client.sendChecks(pending) ? pending.length : 0;
+		let toldRestore = false;
 		if (wasRefused || back) {
 			rt.rejoin = null;
 			const seedNote = back && back.from === 'stale' ? (adopting ? 'new' : 'own') : null;
-			notice(next, backLine(next, { sent: sentNow, seed: seedNote }));
+			toldRestore = restored && seedNote === 'new';
+			notice(next, backLine(next, { sent: sentNow, seed: seedNote, restored: toldRestore }));
 			record('apmedia-reconnected', { slot: next.slot, watchId: next.watchId, from: back ? back.from : 'refused', sent: sentNow });
+		}
+		if (restored) {
+			if (!toldRestore) announce(next, restoredLine(next));
+			record('apmedia-restored', { slot: next.slot, pending: next.pending.length, banked: next.banked.length, held: next.held.length, heard: Object.keys(next.heard).length });
 		}
 		maybeGoal(next, rt, index, true);
 		maybeBackfill(next);
@@ -1962,12 +2004,17 @@ function createGame(options = {}) {
 	}
 
 	function refuse(b, rt, reason, errors) {
+		// A refusal met by a retry that was taking a new seed on: a plain retry expects the old seed
+		// again, so the unlink question offers none for it.
+		const adopting = rt.adopt === true;
 		dropClient(rt);
 		rt.adopt = false;
 		rt.rejoin = null;
 		const repeat = b.state === 'refused' && !!b.stateDetail && b.stateDetail.reason === reason;
 		const fix = fixFor(b, reason, errors);
-		store().bindings.patch(b.key, { state: 'refused', stateDetail: { reason, errors, at: now(), fix } });
+		const stateDetail = { reason, errors, at: now(), fix };
+		if (adopting) stateDetail.adopting = true;
+		store().bindings.patch(b.key, { state: 'refused', stateDetail });
 		log().warn(`Plex Media: the room refused ${b.slot} (${reason}).`);
 		record('apmedia-refused', { slot: b.slot, watchId: b.watchId, reason });
 		// A start() retries every refused slot; the same refusal again needs no second notice.
@@ -1997,7 +2044,7 @@ function createGame(options = {}) {
 		flying.delete(b.key);
 		return store().bindings.patch(b.key, {
 			seedName: null, pending: [], banked: [], redeemed: [], wildUsed: 0,
-			goalSent: false, welcomed: false, lastCredit: null, backfillSeed: null, heard: {},
+			goalSent: false, welcomed: false, lastCredit: null, backfillSeed: null, gapFromS: null, heard: {},
 			itemsSeen: null, held: [], holdUntil: null, holdMs: 0, expired: {}, armed: [], speedRestore: null,
 			ffUsed: 0, rcUsed: 0, snackSpent: 0, bought: { fastForward: 0, remoteControl: 0 }, trades: 0,
 			told: { titles: {}, songsAt: null, episodesAt: null },
@@ -2017,12 +2064,80 @@ function createGame(options = {}) {
 		notice(b, `${ICON.stale} ${code(b.slot)}: the room is on another seed now, so this list from the old seed no longer counts. ${fix}`);
 	}
 
+	/**
+	 * A binding with no seed yet (a new link, or a stale slot that adopted a new seed) takes what an
+	 * unlink kept of this seed's slot for the same person, then drops the record.
+	 *
+	 * While it was unlinked the history poll may have read the player's account for another binding,
+	 * and the poll marks every row it reads seen. A record whose history had been credited through
+	 * some second sets gapFromS to the next one, which maybeBackfill reads from, once the account is
+	 * consented and marked, until a read of it ends (a binding whose whole-seed read never ran gets
+	 * that read instead), and a record no history had reached clears backfillSeed, so maybeBackfill
+	 * reads the seed's whole history as for a new link. Credited history is never read twice: under
+	 * locked_watches ignore that would credit plays that earned nothing when they were made.
+	 * @returns {object|null} the binding as patched; null when nothing was kept for it
+	 */
+	function restoreKept(b, rt, seed) {
+		let rec = null;
+		try {
+			rec = store().archive.get(seed, b.slot, b.userId);
+		} catch (err) {
+			log().warn(`Plex Media: could not read the progress kept for ${b.slot}:`, errText(err));
+		}
+		if (!rec || !rec.binding) return null;
+		const fields = { seedName: seed };
+		for (const name of KEPT_FIELDS) if (rec.binding[name] !== undefined) fields[name] = rec.binding[name];
+		// What the player set on this link before its first Connected, or on the other seed before an
+		// adopting retry, is the newer choice. setSwitch stores a switch set with no seed yet even when
+		// it is the default, and setAnnounce marks an announce it set, since an on reads as the default.
+		fields.switches = { ...rec.binding.switches, ...b.switches };
+		if (b.announce === false || b.announceChosen === true) fields.announce = b.announce;
+		if (typeof rec.creditedToS !== 'number') fields.backfillSeed = null;
+		else if (fields.backfillSeed === seed) fields.gapFromS = rec.creditedToS + 1;
+		const next = store().bindings.patch(b.key, fields);
+		// A copy loaded before this Connected holds none of the kept ranges, and its flush would
+		// write over them.
+		forgetHeard(rt);
+		try {
+			store().archive.remove(seed, b.slot, b.userId);
+		} catch (err) {
+			log().warn(`Plex Media: could not drop the progress kept for ${b.slot}:`, errText(err));
+		}
+		log().info(`Plex Media: ${next.slot} picked up the progress kept from its unlink.`);
+		return next;
+	}
+
+	function restoredLine(b) {
+		const parts = [];
+		const waiting = b.pending.length + b.banked.length + b.held.length;
+		const titles = Object.keys(b.heard).length;
+		if (waiting) parts.push(`${plural(waiting, 'check')} waiting`);
+		if (titles) parts.push(`what was heard of ${plural(titles, 'title')}`);
+		if (b.wildUsed) parts.push(`${plural(b.wildUsed, 'Wild Ticket')} used`);
+		return `${ICON.restored} ${code(b.slot)} picked up its progress from before its unlink${parts.length ? `: ${parts.join(', ')}` : ''}.`;
+	}
+
 	/** The line of a slot back in its room after a refusal or a retry. */
-	function backLine(b, { sent = 0, seed = null } = {}) {
+	function backLine(b, { sent = 0, seed = null, restored = false } = {}) {
 		const earned = sent ? `; ${sent} ${sent === 1 ? 'check' : 'checks'} earned meanwhile ${sent === 1 ? 'was' : 'were'} sent` : '';
-		if (seed === 'new') return `${ICON.connected} ${code(b.slot)} is connected again, on the room's new seed: the old seed's progress does not carry over.`;
+		if (seed === 'new') {
+			const kept = restored ? ', and what was kept from an unlink on this seed came back' : '';
+			return `${ICON.connected} ${code(b.slot)} is connected again, on the room's new seed: the old seed's progress does not carry over${kept}.`;
+		}
 		if (seed === 'own') return `${ICON.connected} ${code(b.slot)} is connected again, back on its own seed with nothing lost${earned}.`;
 		return `${ICON.connected} ${code(b.slot)} is connected again${earned}.`;
+	}
+
+	/** Whether the binding's player holds the slot's `!ap claim`, which /apmedia link takes when it is free. */
+	function holdsClaim(b) {
+		let claims = null;
+		try {
+			const mon = monitor();
+			claims = typeof mon.listClaims === 'function' ? mon.listClaims(b.watchId) : null;
+		} catch (_) {}
+		if (!Array.isArray(claims)) return false;
+		const slot = b.slot.trim().toLowerCase();
+		return claims.some((c) => !!c && String(c.userId) === b.userId && String(c.slot || '').trim().toLowerCase() === slot);
 	}
 
 	function welcome(b, rt, index) {
@@ -2045,10 +2160,13 @@ function createGame(options = {}) {
 		}
 		const prefix = cfg().commandPrefix || '!';
 		const id = b.watchId === 0 ? '' : `${b.watchId} `;
+		const hintPings = commandCode(`${prefix}ap hintpings ${id}${b.slot} dm`);
 		const lines = [
 			`${ICON.welcome} ${code(b.slot)} is in the game with ${open.length} of ${plural(index.entries.length, 'title')} open${titles}. Goal: finish ${index.goalCount}.`,
 			plex,
-			`\`/apmedia list\` shows the list. To hear when someone needs a title of yours: ${commandCode(`${prefix}ap claim ${id}${b.slot}`)}, then ${commandCode(`${prefix}ap hintpings ${id}${b.slot} dm`)}.`,
+			holdsClaim(b)
+				? `\`/apmedia list\` shows the list. To hear when someone needs a title of yours: ${hintPings}.`
+				: `\`/apmedia list\` shows the list. To hear when someone needs a title of yours: ${commandCode(`${prefix}ap claim ${id}${b.slot}`)}, then ${hintPings}.`,
 		];
 		const pool = poolText(index);
 		if (pool) lines.push(pool);
@@ -2694,7 +2812,8 @@ function createGame(options = {}) {
 	/**
 	 * In the queue, after the runner's answer: a hit is announced and a trap called off fizzles, and
 	 * either leaves the binding; a busy or absent one stays armed, with its waiting line said once.
-	 * A hit is announced even when a new seed or an unlink took the trap off meanwhile: it played.
+	 * A hit is announced even when a new seed or an unlink took the trap off meanwhile: it played, and
+	 * it comes off the record an unlink with keep made.
 	 */
 	function afterApply(key, taken, result) {
 		if (flying.get(key) === taken.trap) flying.delete(key);
@@ -2705,6 +2824,7 @@ function createGame(options = {}) {
 		if (r.applied) {
 			const what = typeof r.line === 'string' && r.line.trim() ? `: ${md(r.line.trim())}` : '';
 			const hit = (x) => `${ICON.trap} ${code(x.slot)} got ${name} from ${code(taken.trap.from)}${what}`;
+			if (at < 0) dropKeptTrap(taken);
 			if (!b) {
 				announce(taken.binding, hit(taken.binding));
 				record('apmedia-trap', { slot: taken.slot, trap: taken.trap.kind, from: taken.trap.from, outcome: 'hit' });
@@ -2739,6 +2859,26 @@ function createGame(options = {}) {
 		const next = store().bindings.patch(key, { armed });
 		announce(next, waitLine(next, armed[at], r.reason === 'busy'));
 		return false;
+	}
+
+	/**
+	 * An unlink with keep while the runner played this trap archived it with the rest of the binding:
+	 * it has played, so it comes off that record, or the relink would play it again. A busy answer
+	 * leaves it there to hit after the relink.
+	 */
+	function dropKeptTrap(taken) {
+		const was = taken.binding;
+		if (!was || !was.seedName) return;
+		try {
+			const rec = store().archive.get(was.seedName, was.slot, was.userId);
+			if (!rec || !rec.binding.armed.some((x) => sameTrap(x, taken.trap))) return;
+			const armed = rec.binding.armed.filter((x) => !sameTrap(x, taken.trap));
+			if (!store().archive.put({ ...rec, binding: { ...rec.binding, armed } })) {
+				log().warn(`Plex Media: could not take the ${TRAP_NAMES[taken.trap.kind]} that hit off the progress kept for ${was.slot}.`);
+			}
+		} catch (err) {
+			log().warn(`Plex Media: could not take the ${TRAP_NAMES[taken.trap.kind]} that hit off the progress kept for ${was.slot}:`, errText(err));
+		}
 	}
 
 	/**
@@ -3109,26 +3249,48 @@ function createGame(options = {}) {
 
 	// A binding that joins an account the history poll already follows misses the rows that poll
 	// has marked seen, and those older than its 7-day window: one read from the seed's start covers
-	// both, for this binding alone. An account never polled is read from the floor anyway.
+	// both, for this binding alone. An account never polled is read from the floor anyway. A binding
+	// restored from an unlink reads from its gapFromS instead (restoreKept), since the poll may have
+	// marked that stretch seen for another binding. Only a read's end is stored, so one that failed,
+	// or was still out when the process stopped, runs again at the next Connected, start or consent.
 	function maybeBackfill(b) {
 		if (!running || !watcher || !b || !CREDITED.has(b.state)) return;
 		const seed = b.seedName;
 		const accountId = consentedAccount(b.userId);
 		const index = indexFor(b);
-		if (!seed || !accountId || !index || b.backfillSeed === seed || backfilling.has(b.key)) return;
+		if (!seed || !accountId || !index || backfilling.has(b.key)) return;
+		const whole = b.backfillSeed !== seed;
+		const gapFromS = Number.isFinite(b.gapFromS) && b.gapFromS > 0 ? b.gapFromS : null;
+		if (!whole && gapFromS === null) return;
 		if (!store().marks.get(accountId)) {
-			store().bindings.patch(b.key, { backfillSeed: seed });
+			store().bindings.patch(b.key, whole ? { backfillSeed: seed } : { gapFromS: null });
 			return;
 		}
 		backfilling.add(b.key);
 		const key = b.key;
-		watcher.backfill({ accountId, floorS: Math.floor(index.generatedAtMs / 1000), deliver: (event) => handleEvent(event, key) })
-			.then(() => queue(() => {
-				const current = store().bindings.get(key);
-				if (current && current.seedName === seed) store().bindings.patch(key, { backfillSeed: seed });
-			}, 'a backfill'))
-			.catch((err) => log().warn(`Plex Media: could not read the Plex history of ${b.slot} from its seed's start:`, errText(err)))
-			.finally(() => backfilling.delete(key));
+		const seedFloorS = Math.floor(index.generatedAtMs / 1000);
+		// A row whose Plex read fails holds back none of the rows after it; the whole read runs again.
+		let failed = null;
+		const deliver = (event) => handleEvent(event, key).catch((err) => {
+			failed = failed || err;
+		});
+		watcher.backfill({ accountId, floorS: whole ? seedFloorS : Math.max(seedFloorS, gapFromS), deliver })
+			.then(() => {
+				if (failed) throw failed;
+				// Released on the queue, where every caller of this runs, so none starts the read again
+				// between its end and the patch that records it.
+				queue(() => {
+					backfilling.delete(key);
+					const current = store().bindings.get(key);
+					if (!current || current.seedName !== seed) return;
+					if (whole) store().bindings.patch(key, { backfillSeed: seed });
+					else if (current.gapFromS === gapFromS) store().bindings.patch(key, { gapFromS: null });
+				}, 'a backfill');
+			})
+			.catch((err) => {
+				backfilling.delete(key);
+				log().warn(`Plex Media: could not read the Plex history of ${b.slot} ${whole ? 'from its seed\'s start' : 'from its unlink on'}:`, errText(err));
+			});
 	}
 
 	// --- announcements ---------------------------------------------------------------------
@@ -3506,7 +3668,7 @@ function createGame(options = {}) {
 		try {
 			watchOff = monitor().onWatchChange((e) => queue(() => applyWatchChange(e && e.watchId, e && e.change), 'a watch change'));
 			ensureWatcher().start();
-			if (typeof monitor().setGameDescriber === 'function') describerOff = monitor().setGameDescriber(contracts.GAME, { next: describeNext });
+			if (typeof monitor().setGameDescriber === 'function') describerOff = monitor().setGameDescriber(contracts.GAME, { next: describeNext, hint: describeHint });
 			attachPlayers();
 		} catch (err) {
 			startError = errText(err);
@@ -3803,6 +3965,9 @@ function createGame(options = {}) {
 		const slot = b.slot.toLowerCase();
 		for (const row of rows) {
 			if (!row || String(row.finder || '').toLowerCase() !== slot) continue;
+			// Nobody can use these: the receiver turned the item down, or has goaled or released. A row
+			// from a monitor without the fields is kept.
+			if (row.avoid === true || row.status === HINT_AVOID || row.done === true) continue;
 			const location = Number(row.location ?? row.locationId);
 			let entries;
 			if (Number.isSafeInteger(location) && location > 0) {
@@ -3818,7 +3983,7 @@ function createGame(options = {}) {
 				out.get(key).push({
 					receiver: row.receiver ? String(row.receiver) : '',
 					item: row.item ? String(row.item) : null,
-					priority: row.priority === true,
+					priority: row.priority === true || row.status === HINT_PRIORITY,
 					locationId: Number.isSafeInteger(location) && location > 0 ? location : null,
 				});
 			}
@@ -3947,6 +4112,76 @@ function createGame(options = {}) {
 		return out;
 	}
 
+	/**
+	 * The `hint` describer: one line for a hint ping on where the slot stands with the hinted
+	 * location. Reads no scout and no placement, and never throws.
+	 * @param {{watchId: number, seedName: string, slot: string, location: number}} q
+	 * @returns {string|null} null without a crediting binding, a known inventory, or a location of
+	 *   its list the room has not counted
+	 */
+	function describeHint(q) {
+		try {
+			const b = q && typeof q === 'object' ? describedBinding(q.watchId, q.seedName, q.slot) : null;
+			const index = b ? indexFor(b) : null;
+			const rt = b ? runtimes.get(b.key) || null : null;
+			if (!index || !rt || !rt.counts) return null;
+			const id = Number(q.location);
+			const entry = Number.isSafeInteger(id) ? index.byLocation.get(id) : null;
+			if (!entry || rt.checked.has(id)) return null;
+			const s = standing(b, entry, { hints: new Map() });
+			return s ? hintLine(b, rt, entry, id, s) : null;
+		} catch (err) {
+			log().debug('Plex Media could not describe a hint:', errText(err));
+			return null;
+		}
+	}
+
+	function hintLine(b, rt, entry, id, s) {
+		const opens = (o) => (o && o.unit
+			? `${bold(clip(o.unit, 80))} opens it${o.step > 1 ? ` (${o.have} of ${o.step} received)` : ''}.`
+			: 'an item from the multiworld opens it.');
+		if (b.pending.includes(id)) {
+			return rt.client && rt.client.isReady
+				? `${ICON.buffering} Earned already and sent: the room has not counted it yet.`
+				: `${ICON.buffering} Earned already: it goes out once ${code(b.slot)} is connected again.`;
+		}
+		if (b.held.includes(id)) {
+			const t = now();
+			const expiry = b.expired[s.entryKey];
+			const until = Math.max(b.holdUntil > t ? b.holdUntil : 0, expiry > t ? expiry : 0);
+			return until ? `${ICON.buffering} Earned already: a trap holds it until ${stamp(until)}.` : `${ICON.buffering} Earned already: a trap holds it.`;
+		}
+		if (b.banked.includes(id)) return `${ICON.locked} Earned already, waiting for its unlock: ${opens(s.opener)}`;
+		if (s.status === 'locked') {
+			const ticket = s.opener && s.opener.tickets > 0
+				? ` A Wild Ticket opens it now: ${commandCode(`${cfg().commandPrefix || '!'}apmedia redeem ${s.ref}`)}.`
+				: '';
+			return `${ICON.locked} Locked: ${opens(s.opener)}${ticket}`;
+		}
+		const cp = credit.entryLocations(entry).checkpoints.find((c) => c.id === id);
+		if (cp) {
+			const at = formatDuration(cp.atMs);
+			const gap = s.heard && s.heard.gap && cp.atMs > s.heard.gap.fromMs ? s.heard.gap : null;
+			const held = gap ? `heard through ${clock(gap.fromMs)}, then from ${clock(gap.toMs)}; this check at ${at} waits for that stretch.` : null;
+			if (s.status === 'done') {
+				const verb = VERB[entry.k] || 'finished';
+				return held ? `${ICON.done} Already ${verb}, but held by a gap: ${held}` : `${ICON.done} Already ${verb}; this check at ${at} was not earned.`;
+			}
+			if (held) return `${ICON.open} Open, but held by a gap: ${held}`;
+			const notStarted = `${ICON.open} Open and not started: this check is at ${at}.`;
+			if (s.heard) return s.heard.throughMs > 0 ? `${ICON.open} Open: heard through ${clock(s.heard.throughMs)}; this check is at ${at}.` : notStarted;
+			const floor = earnedFloor(b, rt, entry);
+			return floor > 0 ? `${ICON.open} Open: checkpoints earned through ${formatDuration(floor)}; this check is at ${at}.` : notStarted;
+		}
+		if (entry.k === 'movie' || entry.k === 'episode') return `${ICON.open} Open (${formatDuration(s.runtimeMs)}): this check comes when it is watched.`;
+		if (entry.k === 'book') return `${ICON.open} Open (${formatDuration(s.runtimeMs)}): this check comes when it is finished.`;
+		const tracks = Array.isArray(entry.tr) ? entry.tr : [];
+		const n = tracks.findIndex((tr) => Array.isArray(tr) && Number(tr[entry.k === 'mix' ? 6 : 5]) === id) + 1;
+		if (!n) return null;
+		const done = s.tracks ? s.tracks.done : 0;
+		return `${ICON.open} Open: this check is track ${n} of ${tracks.length}, and ${done} of its tracks ${done === 1 ? 'is' : 'are'} done.`;
+	}
+
 	// Discord caps a choice value at 100 characters; a long work id makes a longer entry key.
 	function refOf(entry, positions) {
 		const key = contracts.entryKey(entry);
@@ -3971,6 +4206,7 @@ function createGame(options = {}) {
 		const positions = positionsOf(index);
 		const groups = new Map();
 		const totals = { ready: 0, locked: 0, done: 0, total: index.entries.length };
+		const hintedFound = state === 'done' ? null : [];
 		const t = now();
 		for (const entry of index.entries) {
 			const status = credit.entryStatus(entry, counts, b.redeemed, checked);
@@ -3984,8 +4220,9 @@ function createGame(options = {}) {
 			group.total += 1;
 			group[status] += 1;
 			if (status === 'ready' && group.next === null) group.next = entryLabel(entry);
-			if (status !== state) continue;
 			const entryKey = contracts.entryKey(entry);
+			if (hintedFound && hinted.has(entryKey)) hintedFound.push({ entry, entryKey, status });
+			if (status !== state) continue;
 			const unit = index.units.get(Number(entry.u));
 			const row = {
 				entryKey,
@@ -4011,7 +4248,7 @@ function createGame(options = {}) {
 		const shown = [...groups.values()].filter((g) => g.rows.length);
 		const note = known ? '' : ' (its items are not reported yet, so this shows what was open at the start)';
 		const holds = holdsOf(b, index);
-		return {
+		const out = {
 			ok: true,
 			message: `${code(b.slot)}: ${totals.ready} ready, ${totals.locked} locked, ${totals.done} done of ${totals.total}${note}.`,
 			key: b.key,
@@ -4022,6 +4259,36 @@ function createGame(options = {}) {
 			groups: shown,
 			buffering: holds.buffering,
 		};
+		if (hintedFound) out.hinted = hintedBlock(b, rt, hinted, hintedFound, positions);
+		return out;
+	}
+
+	/**
+	 * list()'s Hinted block: every hinted title whatever its status, priority first, then in list
+	 * order. The slot's sets are built once: list() answers every autocomplete keystroke.
+	 */
+	function hintedBlock(b, rt, hinted, found, positions) {
+		if (!found.length) return [];
+		const index = indexFor(b);
+		const read = { hints: hinted, sets: slotSets(b, rt) };
+		const rows = found.map(({ entry, entryKey, status }) => {
+			const unit = index.units.get(Number(entry.u));
+			const s = standing(b, entry, read);
+			return {
+				entryKey,
+				ref: refOf(entry, positions),
+				title: entryLabel(entry),
+				kind: entry.k,
+				status,
+				unit: unit ? unit.name : null,
+				step: Number(entry.s) || 1,
+				collected: false,
+				hints: (hinted.get(entryKey) || []).map(({ receiver, item, priority }) => ({ receiver, item, priority })),
+				tag: s ? s.text.tag : null,
+			};
+		});
+		const first = (row) => Number(row.hints.some((h) => h.priority));
+		return rows.sort((x, y) => first(y) - first(x));
 	}
 
 	/**
@@ -4241,13 +4508,50 @@ function createGame(options = {}) {
 			found.push({ key: 'history', text: 'the Plex history read keeps failing' });
 		}
 		const stale = list.filter((b) => b.state === 'stale').length;
-		if (problems.length) return { status: 'error', detail: `${problems.join('; ')}${stale ? `; ${stale} stale` : ''}`, problems: found };
-		if (!running) return { status: 'ok', detail: `${plural(list.length, 'slot')}, waiting to start` };
+		const installed = apworldDetail();
+		const tail = installed ? `; ${installed}` : '';
+		if (problems.length) return { status: 'error', detail: `${problems.join('; ')}${stale ? `; ${stale} stale` : ''}${tail}`, problems: found };
+		if (!running) return { status: 'ok', detail: `${plural(list.length, 'slot')}, waiting to start${tail}` };
 		const connected = list.filter((b) => {
 			const rt = runtimes.get(b.key);
 			return !!(rt && rt.client && rt.client.isReady);
 		}).length;
-		return { status: 'ok', detail: `${plural(list.length, 'slot')}, ${connected} connected${stale ? `, ${stale} stale` : ''}, ${historyText(wh)}` };
+		return { status: 'ok', detail: `${plural(list.length, 'slot')}, ${connected} connected${stale ? `, ${stale} stale` : ''}, ${historyText(wh)}${tail}` };
+	}
+
+	/**
+	 * A note on the Archipelago install's plex_media.apworld when it is not the bot's own build, or null.
+	 * A note, never a status: a mismatch is the owner's to fix with /apmedia apworld, and a red health
+	 * would DM them on every new problem key. Plain text, since !diag shows the detail in a code block:
+	 * the version and the error code come from the installed file and from fs.
+	 */
+	function apworldDetail() {
+		try {
+			const dir = String(cfg().archipelagoInstallDir || '').trim();
+			if (!apworld().installedApworldPath(dir)) return null;
+			const found = apworld().checkInstalled(dir);
+			const file = `${contracts.APWORLD_NAME}.apworld`;
+			const fix = ': /apmedia apworld';
+			switch (found.state) {
+				case 'same':
+					return null;
+				case 'differs': {
+					const n = found.differ.length;
+					return `the installed ${file} is world ${plain(found.version)} with ${plural(n, 'file')} that ${n === 1 ? 'differs' : 'differ'} from the bot's${fix}`;
+				}
+				case 'version':
+					return found.version
+						? `the installed ${file} is world ${plain(found.version)}, the bot's is ${contracts.WORLD_VERSION}${fix}`
+						: `the installed ${file} has no world version, the bot's is ${contracts.WORLD_VERSION}${fix}`;
+				case 'missing':
+					return `no ${file} is installed in Archipelago${fix}`;
+				default:
+					return `the installed ${file} cannot be read${found.code ? ` (${plain(found.code)})` : ''}${fix}`;
+			}
+		} catch (err) {
+			log().debug('Plex Media could not check the installed apworld:', errText(err));
+			return null;
+		}
 	}
 
 	function historyText(wh) {
@@ -4261,8 +4565,49 @@ function createGame(options = {}) {
 	// --- changing ---------------------------------------------------------------------------
 
 	/**
+	 * What a new link's first Connected will pick up from an unlink, by the seed the watch's room is
+	 * on: a record of that seed, or with the seed not known the newest record, which counts only if
+	 * the room is still on its seed.
+	 */
+	function keptNotes(watchId, slot, userId) {
+		let records = [];
+		try {
+			const name = slot.trim().toLowerCase();
+			records = store().archive.list().filter((r) => r.userId === userId && r.slot.trim().toLowerCase() === name);
+		} catch (err) {
+			log().warn(`Plex Media: could not read the progress kept for ${slot}:`, errText(err));
+		}
+		if (!records.length) return [];
+		let rows = [];
+		try {
+			const mon = monitor();
+			rows = typeof mon.listWatches === 'function' ? mon.listWatches() : [];
+		} catch (_) {}
+		const row = (Array.isArray(rows) ? rows : []).find((e) => e && e.watch && e.watch.id === watchId);
+		const seed = row && row.seedName ? String(row.seedName) : null;
+		if (seed) {
+			const rec = records.find((r) => r.seedName === seed);
+			return rec ? [`Progress kept from its unlink ${stamp(rec.archivedAt, 'R')} comes back when it connects.`] : [];
+		}
+		const newest = records.reduce((a, r) => (r.archivedAt > a.archivedAt ? r : a));
+		return [`Progress kept from its unlink ${stamp(newest.archivedAt, 'R')} comes back when it connects, if the room is still on that seed.`];
+	}
+
+	// The fix stored with the state, which the notice and /apmedia status give as well: a retry alone
+	// leaves a duplicate, another game or unreadable slot_data refused, and a changed password refuses
+	// it again until the new one is set.
+	function stateHint(b) {
+		if (b.state === 'active') return '';
+		const detail = b.stateDetail || {};
+		const reason = b.state === 'refused' && detail.reason ? ` (${code(detail.reason)})` : '';
+		const fix = typeof detail.fix === 'string' && detail.fix ? ` ${detail.fix}` : '';
+		return ` It is ${b.state}${reason}.${fix}`;
+	}
+
+	/**
 	 * Bind a slot of a watched room to a Discord user.
-	 * @returns {Promise<{ok: boolean, message: string, binding?: object, warnings?: string[]}>}
+	 * @returns {Promise<{ok: boolean, message: string, binding?: object, warnings?: string[], notes?: string[]}>}
+	 *   notes: what keptNotes says the first Connected picks up, each without its icon
 	 */
 	function link({ watchId = 0, slot, userId, by = null } = {}) {
 		return api('link', () => {
@@ -4289,9 +4634,9 @@ function createGame(options = {}) {
 				if (existing.userId !== user) {
 					return { ok: false, message: `${code(existing.slot)} on watch #${id} is linked to someone else already; they or the owner can \`/apmedia unlink\` it first.` };
 				}
-				const hint = existing.state === 'active' ? '' : ` It is ${existing.state}: \`/apmedia retry\` reconnects it.`;
-				return { ok: true, message: `${code(existing.slot)} is linked already.${hint}`, binding: summary(existing), warnings: [] };
+				return { ok: true, message: `${code(existing.slot)} is linked already.${stateHint(existing)}`, binding: summary(existing), warnings: [], notes: [] };
 			}
+			const notes = keptNotes(id, canonical, user);
 			const b = store().bindings.put({ watchId: id, slot: canonical, userId: user, boundBy: discordIdOf(by) });
 			const warnings = [];
 			if (!d || !d.known) {
@@ -4307,16 +4652,152 @@ function createGame(options = {}) {
 			}
 			if (running && cfg().archipelagoEnabled) buildClient(b, watch);
 			log().info(`Plex Media: linked ${canonical} on watch #${id}.`);
-			return { ok: true, message: `Linked ${code(canonical)} on watch #${id}.`, binding: summary(b), warnings };
+			return { ok: true, message: `Linked ${code(canonical)} on watch #${id}.`, binding: summary(b), warnings, notes };
 		});
 	}
 
-	/** @returns {Promise<{ok: boolean, message: string, binding?: object}>} */
-	function unlink(key, by = null) {
+	/**
+	 * What an unlink would drop, by kind, or null when it would drop nothing worth asking about: a slot
+	 * with no seed yet, or one holding only switches or an announce flag. Heard comes from the runtime
+	 * copy when there is one, since it may hold a stretch not flushed yet.
+	 */
+	function heldProgress(b, rt) {
+		if (!b.seedName) return null;
+		const t = now();
+		const held = {
+			pending: b.pending.length,
+			banked: b.banked.length,
+			held: b.held.length,
+			heardTitles: Object.keys((rt && rt.heard) || b.heard || {}).length,
+			wildUsed: b.wildUsed,
+			ffUsed: b.ffUsed,
+			rcUsed: b.rcUsed,
+			snackSpent: b.snackSpent,
+			trades: b.trades,
+			armed: b.armed.length,
+			holds: (b.holdUntil > t || b.holdMs > 0 ? 1 : 0) + Object.values(b.expired).filter((until) => until > t).length,
+		};
+		return Object.values(held).some((n) => n > 0) ? held : null;
+	}
+
+	function keepDays() {
+		return Math.round(store().archive.ttlMs / (24 * 60 * MINUTE_MS));
+	}
+
+	/**
+	 * The last second of Plex history the binding had been credited through, for its restore to read
+	 * on from: the account's history mark, or for a binding that stopped counting (stale or orphaned)
+	 * the second before it stopped, when that is earlier. Null with no consented account or no mark.
+	 */
+	function creditedThrough(b) {
+		const mark = markOf(b.userId);
+		if (!mark) return null;
+		let s = Number(mark.newestViewedAt) || 0;
+		const stopped = b.stateDetail ? Number(b.stateDetail.at) : NaN;
+		if (!CREDITED.has(b.state) && Number.isFinite(stopped)) s = Math.min(s, Math.floor(stopped / 1000) - 1);
+		return Math.max(0, s);
+	}
+
+	/**
+	 * Who picks kept progress up: a record is the slot's player's, so an asker who is someone else
+	 * (the owner unlinking a friend's slot) is told whose next link it is.
+	 */
+	function keptFor(b, by) {
+		const asker = discordIdOf(by);
+		return asker && asker !== b.userId ? `<@${b.userId}>'s next link of this slot on the same seed` : 'a new link of this slot on the same seed';
+	}
+
+	function keepQuestion(b, held, by) {
+		const parts = [];
+		const add = (n, text) => {
+			if (n > 0) parts.push(text(n));
+		};
+		add(held.pending, (n) => `${plural(n, 'check')} not sent yet`);
+		add(held.banked, (n) => `${plural(n, 'check')} banked`);
+		add(held.held, (n) => `${plural(n, 'check')} held by a trap`);
+		add(held.heardTitles, (n) => `what was heard of ${plural(n, 'title')}`);
+		add(held.wildUsed, (n) => `${plural(n, 'Wild Ticket')} used`);
+		add(held.ffUsed, (n) => `${plural(n, 'Fast Forward')} used`);
+		add(held.rcUsed, (n) => `${plural(n, 'Remote Control')} used`);
+		add(held.snackSpent, (n) => `${plural(n, 'snack')} spent`);
+		add(held.trades, (n) => plural(n, 'trade'));
+		add(held.armed, (n) => `${plural(n, 'trap')} waiting to hit`);
+		add(held.holds, (n) => `${plural(n, 'trap hold')} not over yet`);
+		// Only a refusal whose own fix is a retry, on the slot's own seed: a duplicate, another game or a
+		// slot the room does not have is told to unlink. A retry of a stale slot takes it onto the room's
+		// new seed without its old progress, and an orphaned one has no room to reconnect to.
+		const detail = b.stateDetail || {};
+		const fixable = b.state === 'refused' && detail.adopting !== true && typeof detail.fix === 'string' && detail.fix.includes('`/apmedia retry`');
+		const retry = fixable ? ' `/apmedia retry` reconnects it with nothing lost.' : '';
+		return `${code(b.slot)} holds progress an unlink would drop: ${andList(parts)}.${retry} An unlink can keep that progress ${keepDays()} days, for ${keptFor(b, by)}, or drop it.`;
+	}
+
+	/**
+	 * What an unlink of the slot would drop, read and written nowhere, for the question before it.
+	 * @param {string} key
+	 * @param {{by?: string|null}} [opts] by: the Discord id of whoever asks; someone other than the
+	 *   slot's player is told whose next link picks kept progress up
+	 * @returns {Promise<{ok: false, message: string}|{ok: true, slot: string, userId: string, boundAt: number,
+	 *   held: object|null, message: string}>} held: the counts heldProgress gives, null when there is
+	 *   nothing to ask about
+	 */
+	function unlinkPreview(key, { by = null } = {}) {
+		return api('unlink preview', () => {
+			const b = bindingByKey(key);
+			if (!b) return { ok: false, message: 'There is no such Plex Media slot.' };
+			const held = heldProgress(b, runtimes.get(b.key) || null);
+			return {
+				ok: true,
+				slot: b.slot,
+				userId: b.userId,
+				boundAt: b.boundAt,
+				held,
+				message: held ? keepQuestion(b, held, by) : `${code(b.slot)} holds nothing an unlink would drop.`,
+			};
+		});
+	}
+
+	/**
+	 * Unlink a slot. With keep, and progress to keep, the binding goes to the archive first, for a new
+	 * link of the same seed's slot by the same person; a record that cannot be written unlinks nothing.
+	 * @param {string|null} by the Discord id of whoever asked; the record is always the slot's player's,
+	 *   and an asker who is someone else is told whose next link picks it up
+	 * @returns {Promise<{ok: boolean, message: string, binding?: object}>}
+	 */
+	function unlink(key, by = null, { keep = false } = {}) {
 		return api('unlink', () => {
 			const b = bindingByKey(key);
 			if (!b) return { ok: false, message: 'There is no such Plex Media slot.' };
 			const rt = runtimes.get(b.key);
+			if (rt) writeHeard(rt);
+			const cur = store().bindings.get(b.key) || b;
+			let keptUntil = null;
+			if (keep === true && heldProgress(cur, rt)) {
+				const at = now();
+				let saved = false;
+				let failure = null;
+				try {
+					saved = store().archive.put({
+						seedName: cur.seedName, slot: cur.slot, userId: cur.userId, watchId: cur.watchId, archivedAt: at, creditedToS: creditedThrough(cur), binding: cur,
+					});
+				} catch (err) {
+					failure = err;
+				}
+				if (!saved) {
+					if (failure) log().warn(`Plex Media: the progress of ${cur.slot} could not be kept, so it stays linked:`, errText(failure));
+					else log().warn(`Plex Media: the progress of ${cur.slot} could not be kept, so it stays linked.`);
+					return { ok: false, message: `The progress of ${code(cur.slot)} could not be saved, so nothing was unlinked: the bot log has the reason.` };
+				}
+				keptUntil = at + store().archive.ttlMs;
+			} else if (cur.seedName) {
+				// A record of this seed's slot can outlive its restore when that removal never reached the
+				// disk, and the next link would bring back what this unlink drops.
+				try {
+					store().archive.remove(cur.seedName, cur.slot, cur.userId);
+				} catch (err) {
+					log().warn(`Plex Media: could not drop the progress kept for ${cur.slot}:`, errText(err));
+				}
+			}
 			if (rt) {
 				dropClient(rt);
 				forgetHeard(rt);
@@ -4324,15 +4805,13 @@ function createGame(options = {}) {
 				runtimes.delete(b.key);
 			}
 			flying.delete(b.key);
-			speedBackNow(b);
+			speedBackNow(cur);
 			store().bindings.remove(b.key);
-			const unsent = b.pending.length + b.banked.length + b.held.length;
-			log().info(`Plex Media: unlinked ${b.slot} on watch #${b.watchId}${by ? ` (by ${discordIdOf(by) || 'someone'})` : ''}.`);
-			return {
-				ok: true,
-				message: `Unlinked ${code(b.slot)}.${unsent ? ` Its ${plural(unsent, 'unsent check')} went with it.` : ''}`,
-				binding: summary(b),
-			};
+			const unsent = cur.pending.length + cur.banked.length + cur.held.length;
+			log().info(`Plex Media: unlinked ${cur.slot} on watch #${cur.watchId}${by ? ` (by ${discordIdOf(by) || 'someone'})` : ''}${keptUntil ? ', its progress kept for its next link' : ''}.`);
+			let message = `Unlinked ${code(cur.slot)}.${unsent ? ` Its ${plural(unsent, 'unsent check')} went with it.` : ''}`;
+			if (keptUntil) message = `Unlinked ${code(cur.slot)}. Its progress is kept until ${stamp(keptUntil, 'D')}: ${keptFor(cur, by)} picks it up.`;
+			return { ok: true, message, binding: summary(cur) };
 		});
 	}
 
@@ -4647,6 +5126,9 @@ function createGame(options = {}) {
 			if (value === null) return { ok: false, message: `Say \`on\` or \`off\`: \`${cfg().commandPrefix || '!'}apmedia switch ${sw.name} on|off [slot]\`.` };
 			const index = indexFor(b);
 			if (switchRegistry.effective(sw, b.switches, index).on === value) {
+				// A link with no seed yet has no index to judge the default by, and the record of an
+				// unlink that its first Connected may pick up keeps the switch unless this one is stored.
+				if (!b.seedName && b.switches[sw.name] !== value) store().bindings.patch(b.key, { switches: { ...b.switches, [sw.name]: value } });
 				return { ok: true, message: `${code(sw.name)} is already ${value ? 'on' : 'off'} for ${code(b.slot)}.`, name: sw.name, on: value };
 			}
 			const next = store().bindings.patch(b.key, { switches: { ...b.switches, [sw.name]: value } }) || b;
@@ -4707,7 +5189,9 @@ function createGame(options = {}) {
 			if (!b) return { ok: false, message: 'There is no such Plex Media slot.' };
 			const want = switchOf(on);
 			if (want === null) return { ok: false, message: 'Say `on` or `off`.' };
-			const next = store().bindings.patch(b.key, { announce: want });
+			// An on reads the same as the default, and the restore of an unlink's record keeps the
+			// binding's own announce only when it is off or marked as chosen (restoreKept).
+			const next = store().bindings.patch(b.key, { announce: want, announceChosen: true });
 			return { ok: true, message: `Announcements for ${code(next.slot)} are ${next.announce ? 'on' : 'off'}.`, binding: summary(next) };
 		});
 	}
@@ -4789,13 +5273,24 @@ function createGame(options = {}) {
 	}
 
 	/**
+	 * @param {{linkedAt?: number, onlyPending?: boolean}} [opts] linkedAt: the link a consent request
+	 *   was sent for: a re-link since then stays, as grantConsent leaves it ungranted. onlyPending: a
+	 *   Decline, which leaves a link accepted meanwhile and answers ok false with the accepted line
 	 * @returns {Promise<{ok: boolean, message: string, account?: object|null, sharedWith?: string[]}>}
 	 *   sharedWith: who else holds account 1 when the owner is read as it again
 	 */
-	function unlinkAccount(userId) {
+	function unlinkAccount(userId, { linkedAt, onlyPending = false } = {}) {
 		return api('account unlink', () => {
 			const user = discordIdOf(userId);
 			if (!user) return { ok: false, message: 'That is not a Discord user.' };
+			const rec = linkedAt !== undefined || onlyPending === true ? store().accounts.get(user) : null;
+			if (rec && linkedAt !== undefined && Number(rec.linkedAt) !== Number(linkedAt)) {
+				return { ok: false, message: 'The owner has linked your Plex account again since this request: answer the newer one.' };
+			}
+			// An Accept pressed just before can be granted between the button's check and this task.
+			if (rec && onlyPending === true && rec.consent === 'granted') {
+				return { ok: false, message: 'You accepted this already: `/apmedia account plex:none` takes it back.', account: accountOf(user) };
+			}
 			const was = store().accounts.remove(user);
 			const account = accountOf(user);
 			if (!was) {
@@ -4836,6 +5331,7 @@ function createGame(options = {}) {
 		accountOf,
 		plexAccounts,
 		link,
+		unlinkPreview,
 		unlink,
 		retry,
 		creditManual,
@@ -4856,6 +5352,7 @@ function createGame(options = {}) {
 				return entry ? standing(b, entry, options) : null;
 			},
 			describeNext,
+			describeHint,
 			refuse,
 			idle,
 			flushAll,

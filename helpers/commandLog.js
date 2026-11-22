@@ -25,6 +25,7 @@ const DIR = process.env.PLEXBOT_LOG_DIR || path.join(__dirname, '..', 'data', 'l
 // itself live in logPrune.js, shared with logger.js, so one setting really does cover both sinks
 // rather than two copies that happen to agree.
 const logPrune = require('./logPrune.js');
+const logSecrets = require('./logSecrets.js');
 const RETENTION_DAYS = logPrune.retentionDays();
 const COMMAND_LOG = /^commands-(\d{4}-\d{2}-\d{2})\.jsonl$/;
 // How far back a read goes when the caller does not say. Kept separate from retention: files are
@@ -36,37 +37,10 @@ const MAX_EMBED_TEXT = 200;
 const MAX_ARGS = 300;
 
 let counter = 0;
-let redactions = null;
-
-/** Values that must never reach disk, discovered once from the local config. */
-function secrets() {
-    if (redactions) return redactions;
-    redactions = [];
-    const add = (value) => {
-        if (typeof value === 'string' && value.length >= 8) redactions.push(value);
-    };
-    try {
-        const keys = require('../config/keys.js');
-        add(keys.botToken);
-        add(keys.geminiApiKey);
-    } catch (_) { /* not configured yet */ }
-    try {
-        add(require('../config/plex.js').token);
-    } catch (_) { /* not configured yet */ }
-    try {
-        const config = require('../config/config.js');
-        add(config.tautulliApiKey);
-        add(config.calibrePassword);
-    } catch (_) { /* not configured yet */ }
-    return redactions;
-}
 
 function scrub(text, max, { keepLines = false } = {}) {
     if (text === null || text === undefined) return null;
-    let out = String(text);
-    for (const secret of secrets()) {
-        if (secret && out.includes(secret)) out = out.split(secret).join('[redacted]');
-    }
+    let out = logSecrets.redact(text);
     // Stack traces stay line-shaped because that's how they're read; everything else collapses
     // to one line so a multi-line embed can't sprawl across the log.
     out = keepLines ? out.replace(/[ \t]+/g, ' ').trim() : out.replace(/\s+/g, ' ').trim();
@@ -415,7 +389,8 @@ function stats({ days = DEFAULT_READ_DAYS } = {}) {
 
 // exported for tests
 function _reset() {
-    redactions = null;
+    // Shared with the bot log since logger.js redacts too, so any log line may have filled it.
+    logSecrets._reset();
     // The prune throttle lives in logPrune now, so zeroing a local was resetting nothing: seven
     // test files call this expecting a clean module and silently kept an hour-old throttle.
     logPrune.resetThrottle();

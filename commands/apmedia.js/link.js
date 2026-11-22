@@ -1,18 +1,23 @@
 // /apmedia link: tie a Plex Media slot of a watched room to a Discord user.
 //
-//   !apmedia link <slot> [watch=n]          your own slot, which you hold the !ap claim on
+//   !apmedia link <slot> [watch=n]          your own slot: claimed by you, or free
 //   !apmedia link <slot> @user [watch=n]    the owner, for someone else
 //
 // The !ap claim is the proof a slot is yours: claiming is open to everyone but never takes a slot
 // somebody else holds, and the owner can reassign one. Without it anybody could link a friend's
-// slot to themselves, and their watching would then fill someone else's list.
+// slot to themselves, and their watching would then fill someone else's list. A link for yourself
+// takes the claim itself when nobody holds it and the room, read already, has the slot; a link the
+// game then refuses gives that claim back.
 //
 // Without watch= the link goes to the one room where that person holds a claim on the slot, unless
-// another room read so far has a slot of that name too, or to the only room watched. Anything else
-// is asked back with the watches' ids and never guessed, as !ap does: a rehearsal room and the live
-// room can both have a slot of that name.
+// another room read so far has a slot of that name too, or to the only room watched, or for a player
+// with no claim to the one room read that has the slot while no other is unread. A player whose slot
+// no read room has is told so, or sent to the one room not read yet: the claim to take there, or who
+// holds it. Anything else is asked back with the watches' ids and never guessed, as !ap does: a
+// rehearsal room and the live room can both have a slot of that name.
 
 const config = require('../../config/config.js');
+const logger = require('../../helpers/logger.js');
 const contracts = require('../../helpers/apMediaContracts.js');
 const common = require('./common.js');
 
@@ -68,16 +73,16 @@ function otherGame(seen) {
 }
 
 /**
- * The watches whose room is read and has a Plex Media slot of this name. unread: some room has not
- * been read yet, a paused watch or one whose room never answered, so it may have the slot too.
- * @returns {{found: object[], unread: boolean}}
+ * The watches whose room is read and has a Plex Media slot of this name, and the watches whose room
+ * is not read yet (a paused watch, or one whose room never answered), which may have it too.
+ * @returns {{found: object[], unread: object[]}}
  */
 function roomsWith(ctx, list, slotName) {
 	const found = [];
-	let unread = false;
+	const unread = [];
 	for (const w of list) {
 		const seen = describe(ctx, w.id, slotName);
-		if (!seen || !seen.known) unread = true;
+		if (!seen || !seen.known) unread.push(w);
 		else if (seen.canonical && !otherGame(seen)) found.push(w);
 	}
 	return { found, unread };
@@ -88,12 +93,17 @@ function roomName(w) {
 }
 
 /**
+ * An !ap command on one slot, `tail` after the name.
  * @param {number|string|null} watchId null leaves the id out, for when one room is watched; it
  *   stays in for a slot whose first word is a number, which !ap would read as the id
  */
-function claimCommand(ctx, watchId, slotName) {
+function apCommand(ctx, action, watchId, slotName, tail = '') {
 	const id = watchId !== null ? watchId : (/^\d+$/.test(String(slotName).trim().split(/\s+/)[0]) ? soleId(ctx) : null);
-	return common.commandCode(`${ctx.p}ap claim ${id === null ? '' : `${id} `}${slotName}`);
+	return common.commandCode(`${ctx.p}ap ${action} ${id === null ? '' : `${id} `}${slotName}${tail ? ` ${tail}` : ''}`);
+}
+
+function claimCommand(ctx, watchId, slotName) {
+	return apCommand(ctx, 'claim', watchId, slotName);
 }
 
 function soleId(ctx) {
@@ -126,24 +136,86 @@ function pickWatch(ctx, slotName, target, list) {
 		if (!also.length) return { watchId: held[0].id };
 		const has = `${also.map(roomName).join(', ')} ${also.length === 1 ? 'has' : 'have'} a slot of that name too`;
 		if (!player) return { reply: `${name} is claimed on ${roomName(held[0])}, and ${has}, so say which: ${linkCommand(ctx, '<id>', slotName, target)}.` };
-		// A player can link only where they hold the claim, so another room starts with its own.
-		const id = also.length === 1 ? also[0].id : '<id>';
-		return { reply: `${name} is claimed on ${roomName(held[0])}: ${linkCommand(ctx, held[0].id, slotName, target)} links it there. ${has}: for ${also.length === 1 ? 'that one' : 'one of those'}, ${claimCommand(ctx, id, slotName)} first, then ${linkCommand(ctx, id, slotName, target)}.` };
+		const other = linkCommand(ctx, also.length === 1 ? also[0].id : '<id>', slotName, target);
+		return { reply: `${name} is claimed on ${roomName(held[0])}: ${linkCommand(ctx, held[0].id, slotName, target)} links it there. ${has}: ${other} links ${also.length === 1 ? 'that one' : 'one of those'}.` };
 	}
 	if (list.length === 1) return { watchId: list[0].id };
 	if (held.length > 1) {
 		return { reply: `${name} is claimed on more than one watch, so say which: ${linkCommand(ctx, '<id>', slotName, target)}. Claimed on ${held.map(roomName).join(', ')}.` };
 	}
-	const only = !unread && found.length === 1 ? found[0] : null;
+	const only = !unread.length && found.length === 1 ? found[0] : null;
 	const watched = `Watched: ${list.map(roomName).join(', ')}.`;
 	if (player) {
-		return { reply: only
-			? `Claim the slot first: ${claimCommand(ctx, only.id, slotName)} shows it is yours. Then link it again, or ask the bot owner to link it for you.`
-			: `Claim the slot first, with the id of its room: ${claimCommand(ctx, '<id>', slotName)} shows it is yours. Then link it again, or ask the bot owner to link it for you. ${watched}` };
+		if (only) return { watchId: only.id };
+		if (!found.length && !unread.length) return { reply: `No watched room has a Plex Media slot called ${name}. ${watched}` };
+		// In a room not read yet, a player's link asks for the claim first (claimStep). A claim somebody
+		// holds there sends the link on to claimStep, which names them: the !ap claim would be refused.
+		if (!found.length && unread.length === 1) {
+			if ((claimsOn(ctx, unread[0].id) || []).some((c) => sameSlot(c.slot, slotName))) return { watchId: unread[0].id };
+			return { reply: `No room the bot has read has a Plex Media slot called ${name}, and ${roomName(unread[0])} is not read yet: claim it there with ${claimCommand(ctx, unread[0].id, slotName)}, then link it again.` };
+		}
+		return { reply: `More than one watched room may have ${name}, so say which: ${linkCommand(ctx, '<id>', slotName, target)}. ${watched}` };
 	}
 	return { reply: only
 		? `More than one room is being watched, and ${name} is in ${roomName(only)}: ${linkCommand(ctx, only.id, slotName, target)}.`
 		: `More than one room is being watched, so say which: ${linkCommand(ctx, '<id>', slotName, target)}. ${watched}` };
+}
+
+/**
+ * The claim step of a link for oneself, once the watch is decided: the claim the caller holds
+ * already, a free one taken in a room read that has the slot, or a refusal for a player.
+ * claims.claim replaces whoever held a slot, so the claims are read and the claim made in one
+ * tick, and never for a slot linked to someone else, the likeliest refusal of game.link: a claim
+ * records a goal the slot reached as the claimant's and grants the participant role.
+ * @returns {{reply: string}|{claimed: string|null}} claimed: the room's spelling of a slot claimed here
+ */
+function claimStep(ctx, watchId, slotName, list, player) {
+	const shownId = list.length > 1 ? watchId : null;
+	const claims = claimsOn(ctx, watchId);
+	if (!claims) return player ? { reply: `There is no watch #${watchId}: \`${ctx.p}ap list\` shows the watched rooms.` } : { claimed: null };
+	const holder = claims.find((c) => sameSlot(c.slot, slotName));
+	if (holder && String(holder.userId) === ctx.userId) return { claimed: null };
+	if (holder) {
+		return player
+			? { reply: `${common.slot(holder.slot)} on watch #${watchId} is claimed by <@${holder.userId}>: they or the bot owner can free it with ${apCommand(ctx, 'unclaim', shownId, holder.slot)}.` }
+			: { claimed: null };
+	}
+	const seen = describe(ctx, watchId, slotName);
+	if (!seen || !seen.known) {
+		return player
+			? { reply: `Claim the slot first: ${claimCommand(ctx, shownId, slotName)} shows it is yours. Then link it again, or ask the bot owner to link it for you.` }
+			: { claimed: null };
+	}
+	if (!seen.canonical || otherGame(seen)) return { claimed: null };
+	const bound = ctx.game.resolveBinding(`${watchId}::${seen.canonical.trim().toLowerCase()}`, { all: true });
+	if (bound.ok && bound.binding && String(bound.binding.userId) !== ctx.userId) return { claimed: null };
+	let made;
+	try {
+		made = ctx.monitor().claimSlot(watchId, seen.canonical, ctx.userId);
+	} catch (err) {
+		logger.warn(`/apmedia link could not claim ${seen.canonical} on watch #${watchId}:`, (err && err.message) || err);
+		return { reply: `The ${common.commandCode(`${ctx.p}ap claim`)} could not be saved (the claims file is not writable), so nothing was linked.` };
+	}
+	if (!made) return { reply: `There is no watch #${watchId}: \`${ctx.p}ap list\` shows the watched rooms.` };
+	return { claimed: made.claim && made.claim.slot ? made.claim.slot : seen.canonical };
+}
+
+// The claims file can be unwritable, and the link's own answer matters more than the claim it took.
+function giveBack(ctx, watchId, slotName) {
+	try {
+		ctx.monitor().releaseSlot(watchId, slotName);
+	} catch (err) {
+		logger.warn(`/apmedia link could not give back the claim on ${slotName} (watch #${watchId}):`, (err && err.message) || err);
+	}
+}
+
+/** The line of a claim this link took: the pings a fresh claim starts with, and how to change them. */
+function claimLine(ctx, watchId, slotName, list) {
+	const shownId = list.length > 1 ? watchId : null;
+	const role = String(config.archipelagoRoleName || '').trim() || 'Archipelago';
+	return `\u{1F4CC} You hold its ${common.commandCode(`${ctx.p}ap claim`)} now: the relay mentions you when a progression item reaches it, and hint pings stay off. `
+		+ `${apCommand(ctx, 'pings', shownId, slotName, '<all|progression|off>')} and ${apCommand(ctx, 'hintpings', shownId, slotName, '<off|dm|channel>')} change that.`
+		+ `${config.archipelagoRolesEnabled ? ` It also gives you the ${common.esc(role)} role.` : ''}`;
 }
 
 async function run(ctx) {
@@ -155,8 +227,9 @@ async function run(ctx) {
 		if (!Number.isSafeInteger(watchId) || watchId < 0) return ctx.say('A watch id is a whole number from `/ap list` (0 is the room /config names).');
 	}
 	const target = input.userId || ctx.userId;
-	const player = target === ctx.userId && !common.isOwner(ctx.userId);
-	if (target !== ctx.userId) {
+	const self = target === ctx.userId;
+	const player = self && !common.isOwner(ctx.userId);
+	if (!self) {
 		const gate = common.ownerOnly(ctx, 'link a slot for someone else');
 		if (gate) return ctx.say(gate);
 	}
@@ -169,17 +242,27 @@ async function run(ctx) {
 		if (picked.reply) return ctx.say(picked.reply);
 		watchId = picked.watchId;
 	}
-	if (player) {
-		const claims = claimsOn(ctx, watchId);
-		if (!claims) return ctx.say(`There is no watch #${watchId}: \`${ctx.p}ap list\` shows the watched rooms.`);
-		if (!claims.some((c) => String(c.userId) === ctx.userId && sameSlot(c.slot, input.slot))) {
-			return ctx.say(`Claim the slot first: ${claimCommand(ctx, list.length > 1 ? watchId : null, input.slot)} shows it is yours. Then link it again, or ask the bot owner to link it for you.`);
-		}
+	let claimed = null;
+	if (self) {
+		const step = claimStep(ctx, watchId, input.slot, list, player);
+		if (step.reply) return ctx.say(step.reply);
+		claimed = step.claimed;
 	}
-	const r = await ctx.game.link({ watchId, slot: input.slot, userId: target, by: ctx.userId });
-	if (!r.ok) return ctx.say(r.message);
-	const lines = [`\u{1F517} ${r.message}${target !== ctx.userId ? ` It is <@${target}>'s now.` : ''}`];
+	let r;
+	try {
+		r = await ctx.game.link({ watchId, slot: input.slot, userId: target, by: ctx.userId });
+	} catch (err) {
+		if (claimed) giveBack(ctx, watchId, claimed);
+		throw err;
+	}
+	if (!r.ok) {
+		if (claimed) giveBack(ctx, watchId, claimed);
+		return ctx.say(r.message);
+	}
+	const lines = [`\u{1F517} ${r.message}${!self ? ` It is <@${target}>'s now.` : ''}`];
+	if (claimed) lines.push(claimLine(ctx, watchId, claimed, list));
 	for (const w of r.warnings || []) lines.push(`\u26A0\uFE0F ${w}`);
+	for (const note of r.notes || []) lines.push(`\u267B\uFE0F ${note}`);
 	lines.push('`/apmedia status` shows how it connects, and `/apmedia list` its titles once it has.');
 	return ctx.say(lines.join('\n'));
 }

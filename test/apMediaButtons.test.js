@@ -1,19 +1,31 @@
-// helpers/apMediaButtons.js: the page buttons on a long /apmedia list or status, and the Accept
-// button a friend presses before the bot reads their Plex history.
+// helpers/apMediaButtons.js: the page buttons on a long /apmedia list or status, the Accept and
+// Decline buttons a friend answers before the bot reads their Plex history, the keep-or-drop
+// question of an unlink, and Send to the owner under a player's own YAML reply.
 //
 // What has to hold: a click on any other button is left for the next handler; a page turns only
 // for the person who asked, never sends more than 2,000 characters, and a list left alone for half an hour has expired (answered privately,
 // never "This interaction failed"); at most 50 lists are kept; only the person an Accept button
 // names can press it; a request older than seven days, replaced by a newer link, withdrawn or
 // answered already grants nothing; the grant happens once, after the click is acknowledged, and the
-// button is gone afterwards; nothing pings anyone.
+// button is gone afterwards; nothing pings anyone. Decline answers with the same token and checks,
+// seven days or not, and unlinks through the game with the link's own time, never a link an Accept
+// granted first. An unlink question answers only its asker, for ten minutes, once, and unlinks
+// nothing when the slot was unlinked and linked again meanwhile. A held list goes to the owner only
+// for its builder, once, with the file and without pings, at most once in 10 minutes and 3 times in
+// 24 hours, never while apMediaSendToOwner is false, and a closed DM keeps the button and the
+// builder's place.
 //
 // Harness: the helper on its own with recording fake interactions, a stand-in for the game's
-// accountOf and grantConsent, and a hand-set clock through _use.
+// accountOf, grantConsent, unlinkAccount (which keeps a granted link when asked for a pending one
+// only), unlinkPreview and unlink, a fake Discord client whose owner's DMs can be closed, the real
+// config module (apMediaSendToOwner saved and restored), and a hand-set clock and owner id through
+// _use.
 
 const test = require('node:test');
 const assert = require('node:assert');
+const { ButtonStyle } = require('discord.js');
 
+const config = require('../config/config.js');
 const buttons = require('../helpers/apMediaButtons.js');
 
 const T0 = 1791500000000;
@@ -24,18 +36,30 @@ const OTHER = '100000000000000002';
 const EPHEMERAL = 64;
 const NO_PINGS = { parse: [] };
 
+const BOSS = '100000000000000009';
+const savedSwitch = config.apMediaSendToOwner;
+
 let clock = T0;
 let restore = null;
 
+function clearAll() {
+	buttons._lists.clear();
+	buttons._questions.clear();
+	buttons._files.clear();
+	buttons._sends.clear();
+}
+
 test.beforeEach(() => {
 	clock = T0;
-	buttons._lists.clear();
-	restore = buttons._use({ now: () => clock, game: null });
+	clearAll();
+	config.apMediaSendToOwner = true;
+	restore = buttons._use({ now: () => clock, game: null, ownerId: BOSS });
 });
 test.afterEach(() => {
 	if (restore) restore();
 	restore = null;
-	buttons._lists.clear();
+	config.apMediaSendToOwner = savedSwitch;
+	clearAll();
 });
 
 function click(customId, userId = ASKER, extra = {}) {
@@ -52,9 +76,9 @@ function click(customId, userId = ASKER, extra = {}) {
 	}, extra);
 }
 
-async function press(customId, userId = ASKER, opts, extra) {
+async function press(customId, userId = ASKER, opts, extra, client = null) {
 	const i = click(customId, userId, extra);
-	assert.strictEqual(await buttons.handle(i, null, null, opts), true, `${customId} was not claimed`);
+	assert.strictEqual(await buttons.handle(i, null, client, opts), true, `${customId} was not claimed`);
 	return i;
 }
 
@@ -65,9 +89,16 @@ function ids(components) {
 		.map((b) => ({ id: b.custom_id, label: b.label, disabled: Boolean(b.disabled) }));
 }
 
+function styles(components) {
+	return components.map((r) => r.toJSON()).flatMap((r) => r.components).map((b) => b.style);
+}
+
 function pagesOf(n) {
 	return Array.from({ length: n }, (_, i) => `Page ${i + 1} of ${n} for <@${OTHER}> @everyone`);
 }
+
+const KEPT_LINE = 'Unlinked `BenPlex`. Its progress is kept until <t:1794092000:D>: a new link of this slot on the same seed picks it up.';
+const DROPPED_LINE = 'Unlinked `BenPlex`. Its 1 unsent check went with it.';
 
 function fakeGame(account) {
 	const calls = [];
@@ -82,6 +113,25 @@ function fakeGame(account) {
 			calls.push(['grantConsent', userId, opts]);
 			game.account = { ...game.account, consent: 'granted' };
 			return { ok: true, message: 'Accepted: the Plex history of `Friend` (account 7) counts for your Plex Media slots.' };
+		},
+		// As the real one: with onlyPending, a link granted by the time the queue reaches the call stays.
+		async unlinkAccount(userId, opts) {
+			calls.push(['unlinkAccount', userId, opts]);
+			if (!game.account || Number(game.account.linkedAt) !== opts.linkedAt) return { ok: false, message: 'Nothing was unlinked.' };
+			if (opts.onlyPending && game.account.consent === 'granted') {
+				return { ok: false, message: 'You accepted this already: `/apmedia account plex:none` takes it back.', account: game.account };
+			}
+			game.account = null;
+			return { ok: true, message: 'Your Plex account link is gone: its history is no longer read for you.' };
+		},
+		preview: { ok: true, slot: 'BenPlex', userId: OTHER, boundAt: T0 - DAY, held: { banked: 1 }, message: 'held' },
+		async unlinkPreview(key, opts) {
+			calls.push(opts === undefined ? ['unlinkPreview', key] : ['unlinkPreview', key, opts]);
+			return game.preview;
+		},
+		async unlink(key, by, opts) {
+			calls.push(['unlink', key, by, opts]);
+			return { ok: true, message: opts.keep ? KEPT_LINE : DROPPED_LINE };
 		}
 	};
 	return game;
@@ -96,7 +146,8 @@ test('clicks meant for other buttons are left for the next handler', async () =>
 		assert.deepStrictEqual(i.calls, []);
 	}
 	assert.ok(buttons.owns('apmedia:page:x:1') && buttons.owns('apmedia:consent:1.a'));
-	assert.ok(!buttons.owns('apmedia:pages:x') && !buttons.owns(null));
+	assert.ok(buttons.owns('apmedia:unlink:x:keep') && buttons.owns('apmedia:send:x') && buttons.owns('apmedia:decline:1.a'));
+	assert.ok(!buttons.owns('apmedia:pages:x') && !buttons.owns(null) && !buttons.owns('apmedia:sender:x'));
 });
 
 test('one page needs no buttons; more get previous and next, carrying the page each turns to', () => {
@@ -276,4 +327,312 @@ test('a click Discord will not take an answer for is still claimed', async () =>
 	const c = click(`apmedia:consent:${buttons.consentToken(ASKER, T0)}`, ASKER, { async deferUpdate() { throw new Error('Unknown interaction'); } });
 	assert.strictEqual(await buttons.handle(c, null, null, {}), true);
 	assert.ok(!game.calls.some((x) => x[0] === 'grantConsent'), 'no grant on a click that could not be acknowledged');
+});
+
+// ---- Decline ----------------------------------------------------------------------------------
+
+const DECLINED = '\u274E You declined: the link is gone, and nothing of your Plex history was read.';
+const WITHDRAWN = 'This request was withdrawn: no Plex account is linked for you now.';
+const RELINKED = 'The owner has linked your Plex account again since this request: answer the newer one.';
+
+test('the consent DM has Decline beside Accept, on the same token', () => {
+	const row = buttons.consentRow(ASKER, T0);
+	assert.deepStrictEqual(ids([row]), [
+		{ id: `apmedia:consent:${ASKER}.${T0.toString(36)}`, label: 'Accept', disabled: false },
+		{ id: `apmedia:decline:${ASKER}.${T0.toString(36)}`, label: 'Decline', disabled: false }
+	]);
+	assert.deepStrictEqual(styles([row]), [ButtonStyle.Success, ButtonStyle.Secondary]);
+});
+
+test('Decline unlinks through the game with the link\'s own time and closes the request, seven days or not', async () => {
+	const game = fakeGame(pending());
+	buttons._use({ game });
+	const id = `apmedia:decline:${buttons.consentToken(ASKER, T0)}`;
+	const other = await press(id, OTHER);
+	assert.deepStrictEqual(other.calls, [['reply', { content: `Only <@${ASKER}> can answer this.`, flags: EPHEMERAL, allowedMentions: NO_PINGS }]]);
+	assert.deepStrictEqual(game.calls, [], 'the game is not even asked');
+	clock = T0 + 8 * DAY;
+	const original = { content: 'The bot owner linked you to the Plex account `Friend`.' };
+	const seen = [];
+	const i = await press(id, ASKER, { onInteractionResponse: (p) => seen.push(p) }, { message: original });
+	assert.deepStrictEqual(i.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.deepStrictEqual(i.calls[1][1], { content: `${original.content}\n\n${DECLINED}`, components: [], allowedMentions: NO_PINGS });
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'unlinkAccount'), [['unlinkAccount', ASKER, { linkedAt: T0, onlyPending: true }]]);
+	assert.deepStrictEqual(seen, [i.calls[1][1]]);
+	assert.ok(!game.calls.some((c) => c[0] === 'grantConsent'));
+	assert.strictEqual(game.account, null);
+});
+
+test('Decline on a newer link, an accepted one, a withdrawn one or a broken id unlinks nothing', async () => {
+	const game = fakeGame(pending({ linkedAt: T0 + MIN }));
+	buttons._use({ game });
+	const id = `apmedia:decline:${buttons.consentToken(ASKER, T0)}`;
+	const closed = (content) => [['update', { content, components: [], allowedMentions: NO_PINGS }]];
+	assert.deepStrictEqual((await press(id)).calls, closed(RELINKED));
+	game.account = pending({ consent: 'granted' });
+	assert.deepStrictEqual((await press(id)).calls, closed('\u2705 You accepted this already: `/apmedia account plex:none` takes it back.'));
+	game.account = { accountId: 1, name: null, consent: 'granted', implicit: true, linkedAt: null };
+	assert.deepStrictEqual((await press(id)).calls, closed(WITHDRAWN));
+	game.account = null;
+	assert.deepStrictEqual((await press(id)).calls, closed(WITHDRAWN));
+	const broken = await press('apmedia:decline:not-a-token');
+	assert.deepStrictEqual(broken.calls.map((c) => [c[0], c[1].flags]), [['reply', EPHEMERAL]]);
+	assert.ok(!game.calls.some((c) => c[0] === 'unlinkAccount'));
+});
+
+test('a decline the game refuses closes the request with the line the link gives when read again', async () => {
+	const game = fakeGame(pending());
+	buttons._use({ game });
+	const id = `apmedia:decline:${buttons.consentToken(ASKER, T0)}`;
+	const refusing = (after) => async (userId, opts) => {
+		game.calls.push(['unlinkAccount', userId, opts]);
+		game.account = after;
+		return { ok: false, message: 'refused' };
+	};
+	game.unlinkAccount = refusing(null);
+	const gone = await press(id, ASKER, {}, { message: { content: 'old' } });
+	assert.deepStrictEqual(gone.calls, [['deferUpdate'], ['editReply', { content: WITHDRAWN, components: [], allowedMentions: NO_PINGS }]]);
+	game.account = pending();
+	game.unlinkAccount = refusing(pending({ linkedAt: T0 + MIN }));
+	const relinked = await press(id, ASKER, {}, { message: { content: 'old' } });
+	assert.deepStrictEqual(relinked.calls, [['deferUpdate'], ['editReply', { content: RELINKED, components: [], allowedMentions: NO_PINGS }]]);
+	assert.strictEqual(game.calls.filter((c) => c[0] === 'unlinkAccount').length, 2);
+});
+
+// The review's bug: Accept, then Decline before Accept's grant ran. Decline read the link as pending,
+// the grant landed (and could read Plex history), and the queued unlink still removed the link.
+test('an Accept granted between Decline\'s check and its unlink keeps the link, and the DM says it was accepted', async () => {
+	const game = fakeGame(pending());
+	buttons._use({ game });
+	const id = `apmedia:decline:${buttons.consentToken(ASKER, T0)}`;
+	const acceptLands = { async deferUpdate() { this.calls.push(['deferUpdate']); game.account = { ...game.account, consent: 'granted' }; } };
+	const i = await press(id, ASKER, {}, { message: { content: 'The bot owner linked you to the Plex account `Friend`.' }, ...acceptLands });
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'unlinkAccount'), [['unlinkAccount', ASKER, { linkedAt: T0, onlyPending: true }]]);
+	assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: '\u2705 You accepted this already: `/apmedia account plex:none` takes it back.', components: [], allowedMentions: NO_PINGS }]]);
+	assert.deepStrictEqual(game.account, pending({ consent: 'granted' }), 'the accepted link stays');
+});
+
+// ---- unlink -----------------------------------------------------------------------------------
+
+const ASK = { userId: ASKER, key: '0::benplex', slotUser: OTHER, boundAt: T0 - DAY };
+const EXPIRED_QUESTION = 'This question has expired. Ask for the unlink again.';
+
+function question(row) {
+	const [keep, drop] = ids([row]);
+	return { keep, drop, token: /^apmedia:unlink:([^:]+):keep$/.exec(keep.id)[1] };
+}
+
+test('an unlink question is two buttons on one token, kept ten minutes, fifty at most', () => {
+	const row = buttons.unlinkRow(ASK);
+	const { keep, drop, token } = question(row);
+	assert.deepStrictEqual([keep, drop], [
+		{ id: `apmedia:unlink:${token}:keep`, label: 'Unlink, keep 30 days', disabled: false },
+		{ id: `apmedia:unlink:${token}:drop`, label: 'Unlink and drop', disabled: false }
+	]);
+	assert.deepStrictEqual(styles([row]), [ButtonStyle.Primary, ButtonStyle.Danger]);
+	assert.ok(keep.id.length <= 100 && drop.id.length <= 100);
+	assert.deepStrictEqual(buttons._questions.get(token), { ...ASK, at: T0 });
+	const tokens = Array.from({ length: 50 }, () => question(buttons.unlinkRow(ASK)).token);
+	assert.strictEqual(buttons._questions.size, 50);
+	assert.ok(!buttons._questions.has(token) && buttons._questions.has(tokens[49]), 'the oldest goes first');
+	assert.strictEqual(buttons.UNLINK_TTL_MS, 10 * MIN);
+});
+
+test('another clicker, or a click past ten minutes, is answered privately and unlinks nothing', async () => {
+	const game = fakeGame(pending());
+	buttons._use({ game });
+	const { token } = question(buttons.unlinkRow(ASK));
+	const other = await press(`apmedia:unlink:${token}:keep`, OTHER);
+	assert.deepStrictEqual(other.calls, [['reply', { content: 'Only the person who asked can answer this.', flags: EPHEMERAL, allowedMentions: NO_PINGS }]]);
+	clock = T0 + 10 * MIN + 1;
+	const late = await press(`apmedia:unlink:${token}:drop`, ASKER);
+	assert.deepStrictEqual(late.calls, [['reply', { content: EXPIRED_QUESTION, flags: EPHEMERAL, allowedMentions: NO_PINGS }]]);
+	const forged = await press(`apmedia:unlink:${question(buttons.unlinkRow(ASK)).token}:maybe`, ASKER);
+	assert.deepStrictEqual(forged.calls.map((c) => c[0]), ['reply']);
+	assert.deepStrictEqual(game.calls, []);
+});
+
+test('keep and drop unlink through the game as the clicker and take the buttons away, once', async () => {
+	for (const [answer, line] of [['keep', KEPT_LINE], ['drop', DROPPED_LINE]]) {
+		const game = fakeGame(pending());
+		buttons._use({ game });
+		clock = T0;
+		const { token } = question(buttons.unlinkRow(ASK));
+		clock = T0 + 10 * MIN;
+		const seen = [];
+		const i = await press(`apmedia:unlink:${token}:${answer}`, ASKER, { onInteractionResponse: (p) => seen.push(p) });
+		assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: line, components: [], allowedMentions: NO_PINGS }]], answer);
+		assert.deepStrictEqual(game.calls, [['unlinkPreview', ASK.key, { by: ASKER }], ['unlink', ASK.key, ASKER, { keep: answer === 'keep' }]], answer);
+		assert.deepStrictEqual(seen, [i.calls[1][1]]);
+		const again = await press(`apmedia:unlink:${token}:${answer}`, ASKER);
+		assert.deepStrictEqual(again.calls, [['reply', { content: EXPIRED_QUESTION, flags: EPHEMERAL, allowedMentions: NO_PINGS }]], 'a question is answered once');
+		assert.strictEqual(game.calls.length, 2);
+	}
+});
+
+test('a slot unlinked and linked again before the click, to another player or the same one later, is not unlinked', async () => {
+	for (const [what, fresh] of [
+		['another player', { ok: true, slot: 'BenPlex', userId: ASKER, boundAt: T0 - DAY, held: null, message: 'x' }],
+		['the same player, linked again later', { ok: true, slot: 'BenPlex', userId: OTHER, boundAt: T0, held: null, message: 'x' }],
+		['gone', { ok: false, message: 'There is no such Plex Media slot.' }]
+	]) {
+		const game = fakeGame(pending());
+		game.preview = fresh;
+		buttons._use({ game });
+		const { token } = question(buttons.unlinkRow(ASK));
+		const i = await press(`apmedia:unlink:${token}:keep`, ASKER);
+		assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: EXPIRED_QUESTION, components: [], allowedMentions: NO_PINGS }]], what);
+		assert.deepStrictEqual(game.calls.map((c) => c[0]), ['unlinkPreview'], what);
+	}
+});
+
+// ---- Send to the owner ------------------------------------------------------------------------
+
+const NO_LONGER = 'This list is no longer held (the bot keeps your newest list for 30 minutes): send the file to the owner yourself, or build it again.';
+const CLOSED_DMS = 'The owner\'s DMs are closed to the bot, so nothing was sent: send them the file yourself.';
+
+/** A Discord client whose owner gets DMs; with `fail` the send throws it. */
+function ownerClient({ fail = null } = {}) {
+	const dms = [];
+	const fetched = [];
+	return {
+		dms,
+		fetched,
+		users: {
+			async fetch(id) {
+				fetched.push(id);
+				return {
+					id,
+					async send(p) {
+						if (fail) throw fail;
+						dms.push(p);
+						return {};
+					}
+				};
+			}
+		}
+	};
+}
+const closedDms = () => ownerClient({ fail: Object.assign(new Error('Cannot send messages to this user'), { code: 50007 }) });
+
+const LINES = ['2 entries (2 movies), 20 locations, about 4 h.', 'Items: 15 snacks.'];
+const FILE = (over = {}) => ({ userId: ASKER, name: 'Ana.yaml', buffer: Buffer.from('name: "Ana"\n'), slot: 'Ana', lines: LINES, head: null, plando: null, ...over });
+const sentRow = (token) => [{ id: `apmedia:send:${token}`, label: 'Sent to the owner', disabled: true }];
+const privately = (content) => [['reply', { content, flags: EPHEMERAL, allowedMentions: NO_PINGS }]];
+
+test('Send to the owner: only the builder presses it, and it sends the file once, without pings, then reads Sent', async () => {
+	const token = buttons.registerFile(FILE());
+	assert.deepStrictEqual(ids([buttons.sendRow(token)]), [{ id: `apmedia:send:${token}`, label: 'Send to the owner', disabled: false }]);
+	assert.deepStrictEqual(ids([buttons.sendRow(token, { sent: true })]), sentRow(token));
+	assert.ok(`apmedia:send:${token}`.length <= 100);
+	const client = ownerClient();
+	const stranger = await press(`apmedia:send:${token}`, OTHER, {}, {}, client);
+	assert.deepStrictEqual(stranger.calls, privately('Only the person who built this list can send it.'));
+	const seen = [];
+	const i = await press(`apmedia:send:${token}`, ASKER, { onInteractionResponse: (p) => seen.push(p) }, {}, client);
+	assert.deepStrictEqual(client.fetched, [BOSS]);
+	assert.strictEqual(client.dms.length, 1);
+	const dm = client.dms[0];
+	assert.strictEqual(dm.content, [`\u{1F4E8} <@${ASKER}> built a Plex Media list for the next seed: \`Ana\`, attached as \`Ana.yaml\`.`, ...LINES].join('\n'));
+	assert.deepStrictEqual(dm.allowedMentions, NO_PINGS);
+	assert.deepStrictEqual(dm.files.map((f) => [f.name, f.attachment.toString('utf8')]), [['Ana.yaml', 'name: "Ana"\n']]);
+	assert.deepStrictEqual(i.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.deepStrictEqual(ids(i.calls[1][1].components), sentRow(token));
+	assert.strictEqual(i.calls[1][1].content, undefined, 'the reply keeps its text');
+	assert.deepStrictEqual(seen, [i.calls[1][1]]);
+	const again = await press(`apmedia:send:${token}`, ASKER, {}, {}, client);
+	assert.strictEqual(client.dms.length, 1, 'a list goes once');
+	assert.deepStrictEqual(again.calls.map((c) => c[0]), ['update']);
+	assert.deepStrictEqual(ids(again.calls[0][1].components), sentRow(token));
+});
+
+test('a list built from a file sends its head line, and the plando line when it asks for plando; the client comes off the click too', async () => {
+	const client = ownerClient();
+	const head = '\u{1F4C4} Settings from `Ana.yaml`; the options they typed replace the file\'s.';
+	const token = buttons.registerFile(FILE({ head, plando: 'items, bosses', slot: 'An`a' }));
+	await press(`apmedia:send:${token}`, ASKER, {}, { client });
+	assert.strictEqual(client.dms[0].content, [
+		`\u{1F4E8} <@${ASKER}> built a Plex Media list for the next seed: \`An'a\`, attached as \`Ana.yaml\`.`,
+		head,
+		'The file asks for plando: items, bosses.',
+		...LINES
+	].join('\n'));
+});
+
+test('a list is held 30 minutes, one per builder, and at most 10 files and 32 MiB, oldest first', async () => {
+	const client = ownerClient();
+	const first = buttons.registerFile(FILE());
+	clock = T0 + 30 * MIN + 1;
+	assert.deepStrictEqual((await press(`apmedia:send:${first}`, ASKER, {}, {}, client)).calls, privately(NO_LONGER));
+	clock = T0;
+	const older = buttons.registerFile(FILE());
+	const newer = buttons.registerFile(FILE({ name: 'Ana2.yaml' }));
+	assert.deepStrictEqual((await press(`apmedia:send:${older}`, ASKER, {}, {}, client)).calls, privately(NO_LONGER), 'a newer list replaces it');
+	clock = T0 + 30 * MIN;
+	await press(`apmedia:send:${newer}`, ASKER, {}, {}, client);
+	assert.deepStrictEqual(client.dms.map((d) => d.files[0].name), ['Ana2.yaml'], 'thirty minutes is still in time');
+	buttons._files.clear();
+	const ten = Array.from({ length: 11 }, (_, n) => buttons.registerFile(FILE({ userId: `2000000000000000${String(n).padStart(2, '0')}` })));
+	assert.strictEqual(buttons._files.size, 10);
+	assert.ok(!buttons._files.has(ten[0]) && buttons._files.has(ten[10]));
+	buttons._files.clear();
+	const big = Array.from({ length: 5 }, (_, n) => buttons.registerFile(FILE({ userId: `3000000000000000${n}`, buffer: Buffer.alloc(8 * 1024 * 1024) })));
+	assert.deepStrictEqual(big.map((t) => buttons._files.has(t)), [false, true, true, true, true], '32 MiB at most');
+});
+
+test('a builder sends once in 10 minutes and 3 times in 24 hours, a new list counting on, and a press in flight waits', async () => {
+	const client = ownerClient();
+	const sendAt = async (at) => {
+		clock = at;
+		return press(`apmedia:send:${buttons.registerFile(FILE())}`, ASKER, {}, {}, client);
+	};
+	await sendAt(T0);
+	const soon = await sendAt(T0 + 5 * MIN);
+	assert.deepStrictEqual(soon.calls, privately(`You sent the owner a list <t:${T0 / 1000}:R>: send this one yourself, or wait until <t:${(T0 + 10 * MIN) / 1000}:t>.`));
+	assert.strictEqual(client.dms.length, 1);
+	await sendAt(T0 + 10 * MIN);
+	await sendAt(T0 + 20 * MIN);
+	assert.strictEqual(client.dms.length, 3);
+	const capped = await sendAt(T0 + 40 * MIN);
+	assert.deepStrictEqual(capped.calls, privately(`You sent the owner 3 lists in the last 24 hours: send this one yourself, or wait until <t:${(T0 + DAY) / 1000}:t>.`));
+	assert.strictEqual(client.dms.length, 3);
+	await sendAt(T0 + DAY);
+	assert.strictEqual(client.dms.length, 4, 'the first send has left the 24 hours');
+
+	clock = T0 + 3 * DAY;
+	const token = buttons.registerFile(FILE());
+	const a = click(`apmedia:send:${token}`, ASKER);
+	const b = click(`apmedia:send:${token}`, ASKER);
+	await Promise.all([buttons.handle(a, null, client, {}), buttons.handle(b, null, client, {})]);
+	assert.strictEqual(client.dms.length, 5, 'two presses with no await between them send one DM');
+	assert.deepStrictEqual(b.calls, privately(`You sent the owner a list <t:${(T0 + 3 * DAY) / 1000}:R>: send this one yourself, or wait until <t:${(T0 + 3 * DAY + 10 * MIN) / 1000}:t>.`));
+});
+
+test('closed DMs, another DM failure or a failed acknowledgement keep the button and the builder\'s place', async () => {
+	const token = buttons.registerFile(FILE());
+	const counted = () => (buttons._sends.get(ASKER) || []).length;
+	const closed = await press(`apmedia:send:${token}`, ASKER, {}, {}, closedDms());
+	assert.deepStrictEqual(closed.calls, [['deferUpdate'], ['followUp', { content: CLOSED_DMS, flags: EPHEMERAL, allowedMentions: NO_PINGS }]]);
+	assert.strictEqual(counted(), 0, 'a send that failed is not counted');
+	const failed = await press(`apmedia:send:${token}`, ASKER, {}, {}, ownerClient({ fail: Object.assign(new Error('Service Unavailable'), { code: 503 }) }));
+	assert.deepStrictEqual(failed.calls, [['deferUpdate'], ['followUp', { content: 'The DM to the owner failed, so nothing was sent: send them the file yourself, or try again in a minute.', flags: EPHEMERAL, allowedMentions: NO_PINGS }]]);
+	assert.strictEqual(counted(), 0);
+	const client = ownerClient();
+	const unacknowledged = click(`apmedia:send:${token}`, ASKER, { async deferUpdate() { throw new Error('Unknown interaction'); } });
+	assert.strictEqual(await buttons.handle(unacknowledged, null, client, {}), true);
+	assert.deepStrictEqual([client.dms.length, counted()], [0, 0]);
+	const sent = await press(`apmedia:send:${token}`, ASKER, {}, {}, client);
+	assert.deepStrictEqual(sent.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.deepStrictEqual([client.dms.length, counted()], [1, 1]);
+});
+
+test('with apMediaSendToOwner off, or no owner set, a held list sends nothing', async () => {
+	const client = ownerClient();
+	const token = buttons.registerFile(FILE());
+	config.apMediaSendToOwner = false;
+	assert.deepStrictEqual((await press(`apmedia:send:${token}`, ASKER, {}, {}, client)).calls, privately('Send to the owner is turned off, so nothing was sent: send the file to the owner yourself.'));
+	config.apMediaSendToOwner = true;
+	buttons._use({ ownerId: '' });
+	assert.deepStrictEqual((await press(`apmedia:send:${token}`, ASKER, {}, {}, client)).calls, privately('No bot owner is set, so there is nobody to send it to.'));
+	assert.deepStrictEqual([client.dms.length, client.fetched.length, buttons._sends.size], [0, 0, 0]);
 });

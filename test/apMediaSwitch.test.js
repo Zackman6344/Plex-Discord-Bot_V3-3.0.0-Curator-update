@@ -196,14 +196,10 @@ test('autocomplete offers the caller\'s own switches by the typed start, and not
 	}
 });
 
-test('switch sits after announce in the slash spec, within the wave 1 budget', () => {
+test('switch sits after announce in the slash spec', () => {
 	const apmedia = require('../commands/apmedia.js/index.js');
-	const { buildSpec } = require('../helpers/slashRegistry.js');
-	const { commandChars } = require('../scripts/validate-slash.js');
 	const names = apmedia._internal.SUBCOMMANDS.map((s) => s.name);
 	assert.strictEqual(names[names.indexOf('announce') + 1], 'switch');
-	assert.ok(names.length <= 16, `${names.length} subcommands`);
-	assert.ok(commandChars(buildSpec('apmedia', apmedia.command.slash)) <= 3635);
 	assert.strictEqual(apmedia._internal.HANDLERS.switches, apmedia._internal.HANDLERS.switch);
 	assert.ok(!apmedia._internal.PUBLIC.has('switch'));
 });

@@ -105,3 +105,72 @@ test('the level filter still applies before either sink', () => {
     assert.strictEqual(stdout, '');
     assert.strictEqual(file, '', 'a filtered line is not quietly filed either');
 });
+
+// --- the owner's Plex Home token ---------------------------------------------------------------
+//
+// A failed Plex write with homeOwnerToken in its X-Plex-Token header can log it inside an Error,
+// its cause or an options object, and the console used to get the raw arguments.
+
+const HOME_TOKEN = 'plex-home-owner-test-token-7f3a91';
+
+test('the owner\'s Plex Home token reaches the console as [redacted], in a string, an Error, an object and a cause', () => {
+    const plex = require('../config/plex.js');
+    const logSecrets = require('../helpers/logSecrets.js');
+    const saved = plex.homeOwnerToken;
+    plex.homeOwnerToken = HOME_TOKEN;
+    logSecrets._reset();
+    const captured = [];
+    const original = console.warn;
+    console.warn = (...args) => captured.push(args.join(' '));
+    const err = new Error(`Plex refused ${HOME_TOKEN}`);
+    try {
+        logger.warn(`a string ${HOME_TOKEN}`);
+        logger.warn('an Error:', err);
+        logger.warn('an object:', { headers: { 'X-Plex-Token': HOME_TOKEN } });
+        logger.warn('a cause:', new Error('the request failed', { cause: new Error(`sent ${HOME_TOKEN}`) }));
+    } finally {
+        console.warn = original;
+        plex.homeOwnerToken = saved;
+        logSecrets._reset();
+    }
+    assert.strictEqual(captured.length, 4);
+    for (const line of captured) {
+        assert.ok(!line.includes(HOME_TOKEN), line);
+        assert.match(line, /\[redacted\]/);
+    }
+    assert.strictEqual(err.message, `Plex refused ${HOME_TOKEN}`, 'the caller\'s Error keeps its message');
+});
+
+// /config sets the Calibre password on the live config object while the bot runs; the redaction read
+// the config once, so that password stayed in clear until a restart.
+test('a Calibre password set on the live config after the first line reaches the console as [redacted]', () => {
+    const config = require('../config/config.js');
+    const saved = config.calibrePassword;
+    const password = 'calibre-test-password-5c2e';
+    const captured = [];
+    const original = console.warn;
+    console.warn = (...args) => captured.push(args.join(' '));
+    try {
+        logger.warn('a line before it is set');
+        config.calibrePassword = password;
+        logger.warn(`Calibre refused ${password}`);
+    } finally {
+        console.warn = original;
+        config.calibrePassword = saved;
+    }
+    assert.strictEqual(captured.length, 2);
+    assert.ok(!captured[1].includes(password), captured[1]);
+    assert.match(captured[1], /Calibre refused \[redacted\]/);
+});
+
+test('the file sink writes the owner\'s Plex Home token as [redacted] too', () => {
+    const { file } = inChild(`
+        require(${JSON.stringify(pathMod.resolve('config/plex.js'))}).homeOwnerToken = ${JSON.stringify(HOME_TOKEN)};
+        const token = ${JSON.stringify(HOME_TOKEN)};
+        logger.warn('a string ' + token, new Error('an Error ' + token), { headers: { 'X-Plex-Token': token } },
+            new Error('the request failed', { cause: new Error('a cause ' + token) }));
+    `, { PLEXBOT_LOG_TO_CONSOLE: '0' });
+    assert.ok(file.length > 0);
+    assert.ok(!file.includes(HOME_TOKEN), file);
+    assert.strictEqual(file.split('[redacted]').length - 1, 4, file);
+});

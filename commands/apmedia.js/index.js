@@ -130,13 +130,13 @@ const SUBCOMMANDS = [
 			{ name: 'plex', type: 'STRING', description: 'Their Plex account name or id, or none to unlink' },
 			{ name: 'shared', type: 'BOOLEAN', description: 'Owner: link an account someone else has too (they use it together)', flag: 'shared=yes' }
 		] },
-	{ name: 'link', description: 'Tie a Plex Media slot of a watched room to you (/ap claim it first)',
+	{ name: 'link', description: 'Tie a Plex Media slot of a watched room to you, claiming it if free',
 		options: [
 			{ name: 'slot', type: 'STRING', required: true, description: 'The slot name in the room' },
 			{ name: 'user', type: 'USER', description: 'Owner: link it for someone else', omitFromQuery: true },
 			{ name: 'watch', type: 'INTEGER', description: 'Watch id from /ap list (default: the room you claimed it in)' }
 		] },
-	{ name: 'unlink', description: 'Drop a slot link (its unsent checks go with it)', options: [SLOT('The linked slot', true)] },
+	{ name: 'unlink', description: 'Drop a slot link (asks first if it holds progress)', options: [SLOT('The linked slot', true)] },
 	{ name: 'retry', description: 'Reconnect a refused or stale slot', options: [SLOT(ONE_SLOT)] },
 	{ name: 'status', description: 'Progress, goal, connection and Plex account of your slots',
 		options: [SLOT('One linked slot (empty: all of yours)'), { name: 'user', type: 'USER', description: 'Owner: someone else\'s slots', omitFromQuery: true }] },
@@ -234,7 +234,7 @@ function helpEmbed(bot) {
 			'**\u{1F4DD} JOINING A SEED**\n' +
 			`> \`${p}apmedia yaml name=You [movies=10] [titles="Alien; Aliens"] [unwatched=false]\`: Build your list and send the file to the owner. Keys: preset, movies, shows, albums, books, titles, playlist (both take several, split by ;), collection, genre, years, unwatched, max_episodes, time_movies, time_episodes, time_albums, time_books, goal_percent, tv_unlock, episodes_per_unlock, songs_per_unlock, label, starting_unlocks, wild_tickets, strict, locked_watches, checkpoint_items, snack_variety, fast_forwards, remote_controls, snack_bar_trades, snack_bar_price, trap_percentage, buffering_weight, rights_expired_weight, commercial_break_weight, shuffle_mode_weight, rewind_weight, intermission_weight, slow_motion_weight.\n` +
 			`> Or make the YAML in the Archipelago Launcher's Options Creator and attach it to \`${p}apmedia yaml\` (\`/apmedia yaml file:\`): the bot picks the titles its list settings ask for and keeps every other setting. Keys you type replace the file's.\n` +
-			`> \`${p}ap claim <slot>\`, then \`${p}apmedia link <slot> [watch=n]\`: Once the seed is up, tie your slot to you.\n\n` +
+			`> \`${p}apmedia link <slot> [watch=n]\`: Once the seed is up, tie your slot to you, and take its \`${p}ap claim\` if nobody holds it.\n\n` +
 			'**\u{1F37F} PLAYING**\n' +
 			`> \`${p}apmedia list [ready|locked|done] [slot]\`: Your titles by show and album; \u{1F4A1} marks one somebody hinted.\n` +
 			'> In the bot\'s voice channel, a song of a playlist part still locked for someone listening is skipped, unless someone there has it open; an album never locks a song.\n' +
@@ -246,7 +246,7 @@ function helpEmbed(bot) {
 			`> \`${p}apmedia snackbar [buy fast-forward|remote-control] [slot=x]\`: Your snacks, and a trade at the Snack Bar. A Remote Control blocks the next trap or ends the one on you.\n` +
 			`> \`${p}apmedia announce on|off [slot]\`: Your slot's lines in the channel.\n` +
 			`> \`${p}apmedia switch [name on|off] [slot]\`: Your slot's opt-ins, such as counting a skipped intro as heard; with no name it lists each one and what it does.\n` +
-			`> \`${p}apmedia retry [slot]\` / \`${p}apmedia unlink <slot>\`: Reconnect a refused or stale slot, or drop it.\n` +
+			`> \`${p}apmedia retry [slot]\` / \`${p}apmedia unlink <slot> [keep|drop]\`: Reconnect a refused or stale slot, or drop it; with progress, unlink asks first and can keep it 30 days.\n` +
 			`> \`${p}apmedia account none\`: Take back your Plex account link; its history is no longer read.\n\n` +
 			'**\u{1F527} OWNER**\n' +
 			`> \`${p}apmedia account [@user <plex name|id|none>] [shared=yes]\`: The server's Plex accounts by DM, or link one to someone; they accept with a button before anything is read. An account somebody else has needs shared=yes.\n` +

@@ -132,7 +132,7 @@ async function run(ctx) {
 	const res = ctx.game.status(target);
 	const head = [res.message];
 	if (!res.bindings.length) {
-		head.push(`Once a seed with your list is up, claim your slot with \`${ctx.p}ap claim <slot>\`, then \`/apmedia link <slot>\`.`);
+		head.push('Once a seed with your list is up, `/apmedia link <slot>` links your slot and claims it for you.');
 		return ctx.say(head.join('\n'));
 	}
 	const blocks = res.bindings.map((row) => block(row, { showUser: owner && row.userId !== ctx.userId }));

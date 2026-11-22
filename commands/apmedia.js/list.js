@@ -1,11 +1,16 @@
 // /apmedia list: one slot's titles that are ready, locked or done, grouped by show, album,
 // playlist and kind, with the titles somebody hinted marked, and those whose rights a trap took. A
-// playlist part's row names its first three songs and counts the rest. Long lists are paged behind
-// buttons only the asker can turn.
+// playlist part's row names its first three songs and counts the rest. The ready and locked views
+// open with a Hinted block: every title somebody waits on, whatever its state, with what they
+// wait for and a strict gap that holds it. Long lists are paged behind buttons only the asker can
+// turn.
 
 const common = require('./common.js');
 
 const WHICH = Object.freeze(['ready', 'locked', 'done']);
+const HINTED_VIEWS = new Set(['ready', 'locked']);
+const STATE = Object.freeze({ ready: 'open', locked: 'locked', done: 'done' });
+const HINTS_SHOWN = 3;
 const VIEW = Object.freeze({
 	ready: 'Ready to watch or hear now:',
 	locked: 'Locked until an item from the multiworld opens them:',
@@ -45,13 +50,17 @@ function songsText(songs) {
 	return ` (${common.named(shown, songs.length)})`;
 }
 
+function opener(row) {
+	return ` \u00B7 opened by ${common.esc(row.unit)}${row.step > 1 ? ` (the ${common.ordinal(row.step)})` : ''}`;
+}
+
 function rowLine(row, group, which) {
 	let label = row.title;
 	// The heading names the show already.
 	if (row.kind === 'episode' && group.kind === 'show' && label.startsWith(`${group.name} `)) label = label.slice(group.name.length + 1);
 	let line = `\u2022 ${common.esc(label)}${songsText(row.songs)} \u00B7 ${row.runtime}`;
 	if (row.tracks && row.tracks.done > 0) line += ` \u00B7 ${row.tracks.done} of ${row.tracks.total} tracks`;
-	if (which === 'locked' && row.unit) line += ` \u00B7 opened by ${common.esc(row.unit)}${row.step > 1 ? ` (the ${common.ordinal(row.step)})` : ''}`;
+	if (which === 'locked' && row.unit) line += opener(row);
 	if (row.hinted) {
 		const who = (row.hintedFor || []).map(common.slot);
 		line += ` \u00B7 \u{1F4A1} ${who.length ? `hinted for ${who.join(', ')}` : 'hinted'}`;
@@ -64,17 +73,39 @@ function stamp(ms) {
 	return `<t:${Math.floor(Number(ms) / 1000)}:t>`;
 }
 
+// A hint the room has no item or receiver for still counts: someone hinted the title.
+function hintText(h) {
+	return `${h.item ? common.bold(h.item) : 'an item'}${h.receiver ? ` for ${common.slot(h.receiver)}` : ''}${h.priority ? ' (priority)' : ''}`;
+}
+
+/** One title of the Hinted block, from list()'s `hinted` row. */
+function hintRow(row) {
+	let line = `\u2022 ${common.esc(row.title)} \u00B7 ${STATE[row.status] || row.status}`;
+	if (row.status === 'locked' && row.unit) line += opener(row);
+	const hints = Array.isArray(row.hints) ? row.hints : [];
+	if (hints.length) line += ` \u00B7 ${common.named(hints.slice(0, HINTS_SHOWN).map(hintText), hints.length)}`;
+	if (row.tag) line += ` \u00B7 \u{1F6A7} ${common.esc(row.tag)}`;
+	return line;
+}
+
 /** The pages of one list() result. */
 function listPages(res) {
 	const head = [res.message, `**${VIEW[res.which] || VIEW.ready}**`];
 	// Buffering holds whatever any title earns, so it heads every page.
 	if (res.buffering) head.splice(1, 0, `\u23F3 Buffering: ${common.plural(res.buffering.held, 'check')} held until ${stamp(res.buffering.until)}.`);
-	if (!res.groups.length) return [[...head.slice(0, -1), EMPTY[res.which] || EMPTY.ready].join('\n')];
+	const hinted = HINTED_VIEWS.has(res.which) && Array.isArray(res.hinted) && res.hinted.length
+		? [{ title: `**\u{1F4A1} Hinted** (${res.hinted.length})`, rows: res.hinted.map(hintRow) }]
+		: [];
+	if (!res.groups.length) {
+		const empty = EMPTY[res.which] || EMPTY.ready;
+		if (!hinted.length) return [[...head.slice(0, -1), empty].join('\n')];
+		return common.paginate(head.slice(0, -1), [...hinted, { title: null, rows: [empty] }]);
+	}
 	const blocks = res.groups.map((g) => ({
 		title: `**${common.esc(g.name)}** (${g.done} of ${g.total} done)`,
 		rows: g.rows.map((row) => rowLine(row, g, res.which)),
 	}));
-	return common.paginate(head, blocks);
+	return common.paginate(head, [...hinted, ...blocks]);
 }
 
 async function run(ctx) {
@@ -88,4 +119,4 @@ async function run(ctx) {
 	return common.sendPages(ctx, listPages(res));
 }
 
-module.exports = { names: ['list'], run, listPages, rowLine };
+module.exports = { names: ['list'], run, listPages, rowLine, hintRow };

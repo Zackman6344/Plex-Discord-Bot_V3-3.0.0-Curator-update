@@ -41,6 +41,7 @@ const toConsole = process.env.PLEXBOT_LOG_TO_CONSOLE !== '0';
 // days; unset, 0 or unparseable keeps everything. The parse, the throttle and the cutoff live in
 // logPrune.js so this sink and the command log cannot drift apart.
 const logPrune = require('./logPrune.js');
+const logSecrets = require('./logSecrets.js');
 const BOT_LOG = /^bot-(\d{4}-\d{2}-\d{2})\.log$/;
 
 function prune() {
@@ -69,17 +70,18 @@ function log(level, args) {
     // cleared. With the console written first, that blocked the logger before it reached the
     // file: the bot froze and the log simply stopped mid-run with nothing to say why. Writing
     // the file first means a stuck console costs the console line and nothing else.
-    const plain = args
-        .map((a) => (typeof a === 'string' ? a : util.inspect(a, { depth: 4, breakLength: Infinity })))
-        .join(' ');
-    appendToFile(`[${stamp}] ${level.toUpperCase()} ${plain}`);
+    //
+    // Both sinks get the same redacted strings, never the caller's objects: an Error's stack, its
+    // cause or a request's headers can hold a token, and inspecting them here prints all three.
+    const strings = args.map((a) => logSecrets.redact(typeof a === 'string' ? a : util.inspect(a, { depth: 4, breakLength: Infinity })));
+    appendToFile(`[${stamp}] ${level.toUpperCase()} ${strings.join(' ')}`);
 
     if (!toConsole) return;
     const tag = `${COLORS[level]}[${stamp}] ${level.toUpperCase()}${RESET}`;
     const sink = level === 'error' ? console.error
               : level === 'warn'  ? console.warn
               : console.log;
-    sink(tag, ...args);
+    sink(tag, ...strings);
 }
 
 module.exports = {

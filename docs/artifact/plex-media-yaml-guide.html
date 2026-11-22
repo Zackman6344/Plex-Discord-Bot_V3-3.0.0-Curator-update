@@ -224,8 +224,8 @@
 		<ol class="steps">
 			<li><div><p>Pick a slot name, 1 to 16 characters.</p></div></li>
 			<li><div><p>In the server, send <code>/apmedia yaml name:YourName</code>. Add <code>unwatched:False</code> unless you have accepted a Plex link (below).</p></div></li>
-			<li><div><p>Save the file the bot sends you and give it to the owner before they generate.</p></div></li>
-			<li><div><p>Once the bot is watching the room, send <code>!ap claim YourName</code>, then <code>/apmedia link slot:YourName</code>.</p></div></li>
+			<li><div><p>Press <strong>Send to the owner</strong> under the bot's reply, or send the file yourself, before the owner generates.</p></div></li>
+			<li><div><p>Once the bot is watching the room, send <code>/apmedia link slot:YourName</code>. It links your slot and takes its <code>!ap claim</code> when nobody holds it.</p></div></li>
 		</ol>
 	</section>
 
@@ -233,7 +233,7 @@
 		<h2 id="need-title">What you need</h2>
 		<ul class="plain">
 			<li><strong>A slot name</strong>: 1 to 16 characters, without <code>{</code>, <code>}</code>, <code>%</code>, a space at either end or a double space, and not <code>Archipelago</code> or another slot's name in the seed.</li>
-			<li><strong>Optional: a Plex link</strong>, for watching in Plex to count. Give the owner your Plex user name, and they link it with <code>/apmedia account user:@you plex:&lt;name&gt;</code>. The bot DMs you an <strong>Accept</strong> button that works for 7 days, so allow DMs from server members (the server's Privacy Settings). Until you accept, only music and audiobooks the bot plays for you count, plus titles you mark with <code>/apmedia check</code>.</li>
+			<li><strong>Optional: a Plex link</strong>, for watching in Plex to count. Give the owner your Plex user name, and they link it with <code>/apmedia account user:@you plex:&lt;name&gt;</code>. The bot DMs you <strong>Accept</strong> and <strong>Decline</strong> buttons, so allow DMs from server members (the server's Privacy Settings). Accept works for 7 days, and Decline drops the link before anything is read. Until you accept, only music and audiobooks the bot plays for you count, plus titles you mark with <code>/apmedia check</code>.</li>
 			<li><strong>For the Options Creator only:</strong> a PC with Archipelago 0.6.8 or later.</li>
 		</ul>
 	</section>
@@ -247,7 +247,7 @@
 			<li><div><p>Or set totals with <code>movies:</code>, <code>shows:</code>, <code>albums:</code> and <code>books:</code>, and name up to 50 titles with <code>titles:</code> (<code>Alien; Halloween (2018); show: Lost S1-2</code>). A count or title given without <code>preset:</code> makes every kind you left out 0: <code>albums:5</code> gives 5 albums and nothing else.</p></div></li>
 			<li><div><p>Add Plex playlists with <code>playlist:</code>, up to 10, separated by <code>;</code> as in <code>playlist:Road Trip; Lofi</code>: pick one from the suggestions, type <code>;</code> after it, and pick the next. Once the box fills up, the first ones show as numbers, their Plex rating keys. Each music playlist goes on in its own order, cut into parts of 3 songs, and its unlock opens them one part at a time (Songs per Unlock, below).</p></div></li>
 			<li><div><p>The bot replies privately with <code>YourName.yaml</code> and the list's hours, goal and items. A "Not found" line names a title it left out.</p></div></li>
-			<li><div><p>Save the file and send it to the owner before they generate. Each build draws new random titles.</p></div></li>
+			<li><div><p>Press <strong>Send to the owner</strong> under the bot's reply, or save the file and send it yourself, before the owner generates. Each build draws new random titles.</p></div></li>
 		</ol>
 		<p class="note"><code>!apmedia yaml name=YourName preset=music</code> posts the reply and the file in the channel instead, with options as key=value, quotes around spaces (<code>titles="Alien; Aliens"</code>) and <code>more:</code> settings as pairs of their own (<code>strict=true</code>).</p>
 	</section>
@@ -261,7 +261,7 @@
 			<li><div><p>Fill in <strong>Your list (the bot picks the titles)</strong>; pointing at a setting's name shows what it does. A count at -1 follows List: Preset, and List: Preset <code>none</code> keeps only the counts you set and the titles you name. Without an accepted Plex link, turn <strong>List: Unwatched Only</strong> off. Leave <strong>Random?</strong> off on List settings.</p></div></li>
 			<li><div><p>Change the other Plex Media groups if you like, leave Item &amp; Location Options empty, and choose <strong>Export Options</strong>.</p></div></li>
 			<li><div><p>Attach the file to <code>/apmedia yaml</code> (its <strong>file</strong> option) or to a <code>!apmedia yaml</code> message. Options you type with it replace the file's.</p></div></li>
-			<li><div><p>Send the owner the file the bot returns. Your export can share its name but has no titles, and a seed made with it stops at "this YAML has no titles yet": save the bot's file over it.</p></div></li>
+			<li><div><p>Press <strong>Send to the owner</strong> under the bot's reply, or send the owner the file it returns yourself. Your export can share its name but has no titles, and a seed made with it stops at "this YAML has no titles yet": save the bot's file over it.</p></div></li>
 		</ol>
 
 		<figure class="file">
@@ -277,8 +277,8 @@
 	<section aria-labelledby="after-title">
 		<h2 id="after-title">After the seed is made</h2>
 		<ol class="steps">
-			<li><div><p>When the owner says the bot is watching the room, send <code>!ap claim YourName</code>, or <code>!ap claim &lt;id&gt; YourName</code> if the bot lists rooms.</p></div></li>
-			<li><div><p>Send <code>/apmedia link slot:YourName</code>. The bot answers "Linked <code>YourName</code> on watch #N." and posts a welcome.</p></div></li>
+			<li><div><p>When the owner says the bot is watching the room, send <code>/apmedia link slot:YourName</code>, adding <code>watch:&lt;id&gt;</code> if the bot asks which room. It links your slot and takes its <code>!ap claim</code> when nobody holds it.</p></div></li>
+			<li><div><p>The bot answers "Linked <code>YourName</code> on watch #N." with a &#x1F4CC; line saying you hold the slot's claim now, and posts a welcome.</p></div></li>
 			<li><div><p><code>/apmedia status</code> shows your progress, goal and items, and <code>/apmedia list</code> your open titles (<code>show:locked</code> or <code>show:done</code> for the others).</p></div></li>
 		</ol>
 		<p>Watch open titles in Plex, or play albums, playlists and audiobooks through the bot.</p>
@@ -304,6 +304,6 @@
 	</section>
 
 	<footer>
-		<p>Written 2026-11-14 for world 0.4.0. Every command, default and reply here was checked against the bot's code that day.</p>
+		<p>Written 2026-11-14 for world 0.4.0, and its linking and file steps brought up to date on 2026-11-21. Every command, default and reply here was checked against the bot's code on those days.</p>
 	</footer>
 </div>

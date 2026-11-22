@@ -1,19 +1,26 @@
 // commands/apmedia.js in front of the real helpers/apMediaGame.js, which trusts its caller: every
 // permission check is the command's, so this file proves them against the game's own data.
 //
-// What has to hold: a self-link needs the !ap claim and lands in the room's spelling; a player
-// reaches no slot but their own, typed by name or by key, while the owner reaches anyone's where
-// the spec lets them; snackbar, ff, redeem and check reach a slot named in two words only when
+// What has to hold: a self-link needs the !ap claim, never past one somebody else holds, and lands
+// in the room's spelling; a player reaches no slot but their own, typed by name or by key, while the
+// owner reaches anyone's where the spec lets them, and unlinks a slot holding nothing at once;
+// snackbar, ff, redeem and check reach a slot named in two words only when
 // slot= quotes it, a lone slot= may come first, a slot named like a Snack Bar item is that slot,
 // and "remote" before one of your slot names buys for that slot; the list reads the real slot index
-// (groups, the item that opens a locked title, the hint marker, a part's songs) and pages it; a
+// (groups, the item that opens a locked title, the hint marker and the Hinted block, a part's
+// songs) and pages it; a
 // manual check finds titles exactly, asks on a tie, suggests on a typo, asks about a title named
 // only in part, reads a whole title ending "at 1600" as that title, and banks while the inventory
 // is unknown; one of a playlist part's songs names the part in full in check, ff and redeem exactly
 // where the game finds the part by it, and the title choices show a part's songs and find it by
 // them; the Accept button grants exactly the account the owner linked, to that friend only, and a
 // newer link or seven days turns an old button stale; the YAML reads the account of the person the
-// list is for.
+// list is for, and a friend's list sent to the owner says the options they typed. With the slot in
+// a room: Accept and Decline pressed back to back end on whichever answer the game reached first,
+// and the friend's Plex history is read only after an Accept that stands; the owner's unlink of a
+// friend's slot names the friend whose next link picks the kept progress up, and the friend's own
+// keeps its texts; a refusal no retry can fix gets no retry in the unlink question; and a relink
+// after a keep counts the Plex history another slot read meanwhile.
 //
 // Harness: the real command module through the slash()/prefix() fakes of test/bookCommand.test.js;
 // the real game (createGame), never started, over the real apMediaStore in memory
@@ -21,7 +28,9 @@
 // test/fixtures/apmedia/slot_data_mixed.json, or a copy with The Matrix renamed, in its slot_data
 // cache; a fake monitor with the archipelagoMonitor accessors the command and the game read; a fake
 // PMS account list; a recording YAML builder; the real helpers/apMediaButtons.js pointed at the same
-// game and a hand-set clock.
+// game and a hand-set clock. The tests with the slot in a room use test/helpers/apMediaHarness.js
+// instead: its game started, the real client in its stand-in room, its fake PMS and monitor (given
+// the monitor's claimSlot and releaseSlot here), behind the same command and buttons.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -33,6 +42,8 @@ const { createGame } = require('../helpers/apMediaGame.js');
 const { createApMediaStore } = require('../helpers/apMediaStore.js');
 const buttons = require('../helpers/apMediaButtons.js');
 const apmedia = require('../commands/apmedia.js');
+const H = require('./helpers/apMediaHarness.js');
+const { creatorYaml } = require('./fixtures/apmedia/creatorYaml.js');
 const FIXTURE = require('./fixtures/apmedia/slot_data_mixed.json');
 
 const OWNER = '100000000000000009';
@@ -47,19 +58,24 @@ const DAY = 24 * 60 * MIN;
 const EPHEMERAL = 64;
 const MATRIX_WATCH = FIXTURE.entries.find((e) => e.t === 'The Matrix').w;
 
-const saved = { apMediaEnabled: config.apMediaEnabled, archipelagoEnabled: config.archipelagoEnabled, ownerId: config.ownerId };
+const saved = { apMediaEnabled: config.apMediaEnabled, archipelagoEnabled: config.archipelagoEnabled, ownerId: config.ownerId, apMediaSendToOwner: config.apMediaSendToOwner };
 const restores = [];
+
+function clearButtons() {
+	for (const held of [buttons._lists, buttons._questions, buttons._files, buttons._sends]) held.clear();
+}
 
 test.beforeEach(() => {
 	config.apMediaEnabled = true;
 	config.archipelagoEnabled = true;
 	config.ownerId = OWNER;
-	buttons._lists.clear();
+	config.apMediaSendToOwner = true;
+	clearButtons();
 });
 test.afterEach(() => {
 	Object.assign(config, saved);
 	while (restores.length) restores.pop()();
-	buttons._lists.clear();
+	clearButtons();
 });
 
 function person(id, name) {
@@ -86,7 +102,8 @@ function slashCall(who, sub, values = {}) {
 			data: [],
 			getSubcommand: () => sub,
 			get: (name) => (values[name] === undefined || (values[name] && values[name].id) ? null : { name, value: values[name] }),
-			getUser: (name) => (values[name] && values[name].id ? values[name] : null)
+			getUser: (name) => (values[name] && values[name].id && !values[name].url ? values[name] : null),
+			getAttachment: (name) => (values[name] && values[name].url ? values[name] : null)
 		},
 		async editReply(p) { calls.push(['editReply', p]); return reply(p); },
 		async followUp(p) { calls.push(['followUp', p]); return reply(p); }
@@ -116,6 +133,53 @@ async function prefix(who, query) {
 	};
 	await apmedia.command.process({ config: { commandPrefix: '!' } }, null, message, query);
 	return calls[0][1];
+}
+
+/**
+ * A click on one of the bot's buttons. With held, its deferUpdate waits for release(), as a click
+ * waits on Discord's answer, and `deferred` settles once the click has got that far. `edits` collects
+ * the edits of a message two clicks share, in order.
+ */
+function press(customId, userId, { content = '', held = false, edits = null } = {}) {
+	const calls = [];
+	let open = () => {};
+	let reached = () => {};
+	const gate = held ? new Promise((resolve) => { open = resolve; }) : null;
+	const deferred = new Promise((resolve) => { reached = resolve; });
+	return {
+		calls,
+		customId,
+		user: { id: userId },
+		message: { content },
+		deferred,
+		release: () => open(),
+		async reply(p) { calls.push(['reply', p]); },
+		async update(p) {
+			calls.push(['update', p]);
+			if (edits) edits.push(p.content);
+		},
+		async deferUpdate() {
+			calls.push(['deferUpdate']);
+			reached();
+			if (gate) await gate;
+		},
+		async editReply(p) {
+			calls.push(['editReply', p]);
+			if (edits) edits.push(p.content);
+		},
+		async followUp(p) { calls.push(['followUp', p]); }
+	};
+}
+
+/** A file attached to a command, as Discord hands it over. */
+function attachment(name, text) {
+	return {
+		id: '300000000000000001',
+		name,
+		url: `https://cdn.discordapp.com/attachments/${CH}/300000000000000001/${encodeURIComponent(name)}?ex=1&is=2&hm=3`,
+		size: Buffer.byteLength(text, 'utf8'),
+		contentType: 'application/x-yaml; charset=utf-8'
+	};
 }
 
 function quietLogger() {
@@ -186,7 +250,7 @@ test('a player links the slot they claimed, in the room\'s spelling; a slot clai
 	const stored = h.store.bindings.list();
 	assert.deepStrictEqual(stored.map((b) => [b.slot, b.userId, b.boundBy]), [['ZackPlex', ANA, ANA]]);
 	const theirs = await slash(person(ANA, 'Ana'), 'link', { slot: 'BenPlex' });
-	assert.match(theirs.content, /Claim the slot first: `!ap claim BenPlex`/);
+	assert.strictEqual(theirs.content, `\`BenPlex\` on watch #0 is claimed by <@${BEN}>: they or the bot owner can free it with \`!ap unclaim BenPlex\`.`);
 	const game = await slash(person(BEN, 'Ben'), 'link', { slot: 'watcher' });
 	assert.match(game.content, /`Watcher` plays ChecksFinder in that room, not Plex Media\./);
 	const taken = await slash(person(OWNER, 'Owner'), 'link', { slot: 'ZackPlex', user: person(BEN, 'Ben') });
@@ -223,7 +287,7 @@ test('list reads the slot index: groups, what opens a locked title, the hint mar
 	h.monitor.hints.push({ finder: 'ZackPlex', receiver: 'Watcher', item: 'Key', where: 'Watch The Matrix (1999)', location: MATRIX_WATCH });
 	const ana = person(ANA, 'Ana');
 	const ready = await slash(ana, 'list', {});
-	assert.match(ready.content, /\*\*Ready to watch or hear now:\*\*/);
+	assert.match(ready.content, /\*\*Ready to watch or hear now:\*\*\n\*\*\u{1F4A1} Hinted\*\* \(1\)\n\u2022 The Matrix \(1999\) \u00B7 open \u00B7 \*\*Key\*\* for `Watcher`\n/u, 'the Hinted block, from the game\'s list().hinted');
 	assert.match(ready.content, /\*\*Movies\*\* \(0 of 6 done\)\n\u2022 The Matrix \(1999\) \u00B7 2h16m \u00B7 \u{1F4A1} hinted for `Watcher`\n/u);
 	assert.strictEqual(ready.content.split('Halloween (2018) \u00B7').length - 1, 2);
 	const s = slashCall(ana, 'list', { show: 'locked' });
@@ -242,7 +306,8 @@ test('list reads the slot index: groups, what opens a locked title, the hint mar
 	assert.match(all, /\u2022 1917 \u00B7 1h59m \u00B7 opened by 1917 \(movie\)/);
 	assert.match(all, /\u2022 Road Trip Part 1 \(Song A, \u6771\u4EAC and Short One\) \u00B7 7m \u00B7 opened by Road Trip Part 1 \(playlist\)\n/, 'a part names its songs');
 	assert.match(all, /\u2022 Road Trip Part 2 \(Song D\) \u00B7 4m \u00B7 opened by Road Trip Part 2 \(playlist\)/);
-	assert.ok(!/The Matrix/.test(all), 'a ready title is not in the locked view');
+	assert.ok(all.includes('**\u{1F4A1} Hinted** (1)\n\u2022 The Matrix (1999) \u00B7 open \u00B7 **Key** for `Watcher`\n'), 'the Hinted block heads the locked view too');
+	assert.strictEqual(all.split('The Matrix').length - 1, 1, 'a ready title is in no group of the locked view');
 });
 
 function focus(who, sub, value, slot = null) {
@@ -458,7 +523,7 @@ test('the Accept button grants the account the owner linked, to that friend only
 	const ana = person(ANA, 'Ana');
 	const r = await slash(owner, 'account', { user: ana, plex: 'Friend' });
 	assert.match(r.content, /<@100000000000000001>: Linked to Plex account `Friend` \(account 7\), waiting for their consent/);
-	assert.match(r.content, /They have a DM with an Accept button/);
+	assert.match(r.content, /They have a DM with Accept and Decline buttons\./);
 	assert.strictEqual(h.game.accountOf(ANA).consent, 'pending');
 	const customId = ana.sent[0].components[0].toJSON().components[0].custom_id;
 	assert.strictEqual(customId, `apmedia:consent:${ANA}.${T0.toString(36)}`);
@@ -568,4 +633,287 @@ test('the YAML reads the account of the person it is for, and only once they acc
 	assert.deepStrictEqual([last().accountId, last().discordUserId], [7, ANA], 'for someone: their account, not the owner\'s');
 	await slash(owner, 'yaml', { name: 'Ben', for: person(BEN, 'Ben') });
 	assert.deepStrictEqual([last().accountId, last().discordUserId], [null, BEN]);
+});
+
+// The bug: the owner's DM repeated the builder's own line, "the options you typed".
+test('a friend\'s list from a file with a typed option, sent to the owner: the DM says the options they typed', async () => {
+	const h = setup();
+	const ana = person(ANA, 'Ana');
+	await slash(person(OWNER, 'Owner'), 'account', { user: ana, plex: 'Friend' });
+	await h.game.grantConsent(ANA);
+	const text = creatorYaml({}, { name: 'Ana' });
+	restores.push(apmedia._internal.use({ fetch: async () => new Response(text, { status: 200 }) }));
+	const r = await slash(ana, 'yaml', { file: attachment('Ana.yaml', text), movies: 10 });
+	assert.match(r.content, /\n\u{1F4C4} Settings from `Ana\.yaml`; the options you typed replace the file's\.\n/u, 'the reply speaks to its builder');
+	assert.deepStrictEqual([h.builder.calls[0].accountId, h.builder.calls[0].discordUserId], [7, ANA], 'the account she accepted');
+	const token = /^apmedia:send:(.+)$/.exec(r.components[0].toJSON().components[0].custom_id)[1];
+	const dms = [];
+	const client = { users: { async fetch(id) { return { async send(p) { dms.push([id, p.content]); return {}; } }; } } };
+	const send = press(`apmedia:send:${token}`, ANA);
+	assert.strictEqual(await buttons.handle(send, null, client, {}), true);
+	assert.deepStrictEqual(send.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.deepStrictEqual(dms.map(([id, content]) => [id, content.split('\n').slice(0, 2)]), [[OWNER, [
+		`\u{1F4E8} <@${ANA}> built a Plex Media list for the next seed: \`Ana\`, attached as \`x.yaml\`.`,
+		'\u{1F4C4} Settings from `Ana.yaml`; the options they typed replace the file\'s.'
+	]]]);
+	assert.ok(!dms[0][1].includes('you typed'));
+});
+
+// --- with the slot in a room: the harness's game, started -------------------------------------
+
+/**
+ * The game of test/helpers/apMediaHarness.js, started, behind the real command and buttons. Its
+ * monitor gets archipelagoMonitor's claimSlot and releaseSlot, which a link for oneself calls, and
+ * reports the room on the harness seed.
+ */
+async function running(t, options) {
+	const h = await H.setup(t, options);
+	const at = (watchId, slot) => h.monitor.claims.findIndex((c) => Number(c.watchId) === Number(watchId) && String(c.slot).toLowerCase() === String(slot).trim().toLowerCase());
+	h.monitor.claimSlot = (watchId, slot, userId) => {
+		if (!h.monitor.getWatch(watchId)) return null;
+		const claim = { watchId: Number(watchId), slot, userId: String(userId), pings: 'progression', hintPings: 'off' };
+		const i = at(watchId, slot);
+		if (i >= 0) h.monitor.claims.splice(i, 1, claim);
+		else h.monitor.claims.push(claim);
+		return { claim, verified: true };
+	};
+	h.monitor.releaseSlot = (watchId, slot) => {
+		const i = at(watchId, slot);
+		return i >= 0 ? h.monitor.claims.splice(i, 1)[0] : null;
+	};
+	h.monitor.seeds[0] = SEED;
+	restores.push(apmedia._internal.use({ game: h.game, monitor: h.monitor, builder: recordingBuilder() }));
+	restores.push(buttons._use({ game: h.game, now: () => h.clock }));
+	return h;
+}
+
+/** A slash link through the real command, once the slot's client has its items. */
+async function linked(h, who, values) {
+	const r = await slash(who, 'link', values);
+	assert.match(r.content, /^\u{1F517} Linked /u, r.content);
+	const key = `0::${values.slot.toLowerCase()}`;
+	await H.waitFor(() => H.row(h, key) && H.row(h, key).inventoryKnown, `the link of ${values.slot}`);
+	await h.game._internal.idle();
+	return { key, content: r.content };
+}
+
+const RECYCLE = '\u267B\uFE0F';
+const KEEP_TAIL = 'An unlink can keep that progress 30 days, for a new link of this slot on the same seed, or drop it.';
+const TYPED_TAIL = '\nType `!apmedia unlink ZackPlex keep` or `!apmedia unlink ZackPlex drop`.';
+const keptUntil = (ms) => `<t:${Math.floor((ms + 30 * DAY) / 1000)}:D>`;
+const keepButton = (asked) => asked.components[0].toJSON().components[0].custom_id;
+
+let historyRows = 0;
+/** A finished play in a Plex account's history (account 1 is the owner's); returns its history key. */
+function play(h, rk, viewedAtS, accountId = 1) {
+	const historyKey = `/status/sessions/history/${historyRows += 1}`;
+	h.pms.rows.push({ historyKey, ratingKey: String(rk), viewedAt: viewedAtS, accountID: accountId });
+	return historyKey;
+}
+
+const matrixEarned = (h, key, slotNo) => {
+	const b = h.store.bindings.get(key);
+	const checked = h.server.checkedOf(slotNo);
+	return H.MATRIX.ids.filter((id) => checked.has(id) || b.pending.includes(id) || b.banked.includes(id) || b.held.includes(id)).length;
+};
+
+async function poll(h) {
+	await h.game._internal.watcher().pollHistory();
+	await h.game._internal.idle();
+}
+
+/** Ana's slot linked in the room, then the owner links her to account 7: her DM and its buttons. */
+async function consentDm(h) {
+	const owner = person(OWNER, 'Owner');
+	const ana = person(ANA, 'Ana');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex', user: ana });
+	await slash(owner, 'account', { user: ana, plex: 'Friend' });
+	const [accept, decline] = ana.sent[0].components[0].toJSON().components.map((b) => b.custom_id);
+	return { key, content: ana.sent[0].content, accept, decline };
+}
+
+// The bug: Decline checked for an accepted link only before it queued its unlink, so an Accept
+// granted in between was unlinked, and the DM told the friend nothing of their history was read.
+test('Accept, then Decline while the grant is on its way: the grant lands first, the link stays and the DM ends accepted', async (t) => {
+	const h = await running(t);
+	const dm = await consentDm(h);
+	const edits = [];
+	const yes = press(dm.accept, ANA, { content: dm.content, held: true, edits });
+	const no = press(dm.decline, ANA, { content: dm.content, held: true, edits });
+	const accepting = buttons.handle(yes, null, null, {});
+	await yes.deferred;
+	const declining = buttons.handle(no, null, null, {});
+	await no.deferred;
+	assert.strictEqual(h.game.accountOf(ANA).consent, 'pending', 'both clicks found the link waiting');
+	yes.release();
+	await accepting;
+	assert.strictEqual(h.game.accountOf(ANA).consent, 'granted');
+	no.release();
+	await declining;
+	const kept = h.game.accountOf(ANA);
+	assert.ok(kept, 'the accepted link stays');
+	assert.deepStrictEqual([kept.consent, kept.accountId], ['granted', 7]);
+	assert.deepStrictEqual(no.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.deepStrictEqual(no.calls[1][1].components, []);
+	assert.deepStrictEqual(edits, [
+		`${dm.content}\n\n\u2705 Accepted: the Plex history of \`Friend\` (account 7) counts for your Plex Media slots.`,
+		'\u2705 You accepted this already: `/apmedia account plex:none` takes it back.'
+	]);
+	play(h, H.MATRIX.rk, H.AFTER / 1000, 7);
+	await poll(h);
+	assert.strictEqual(matrixEarned(h, dm.key, 1), H.MATRIX.ids.length, 'her Plex history counts for her slot');
+});
+
+test('Decline, then Accept while the unlink is on its way: the link is gone, and Accept is told nothing waits', async (t) => {
+	const h = await running(t);
+	const dm = await consentDm(h);
+	const read = [];
+	const history = h.pms.history;
+	h.pms.history = (opts) => {
+		read.push(Number(opts.accountId));
+		return history(opts);
+	};
+	const edits = [];
+	const no = press(dm.decline, ANA, { content: dm.content, held: true, edits });
+	const yes = press(dm.accept, ANA, { content: dm.content, held: true, edits });
+	const declining = buttons.handle(no, null, null, {});
+	await no.deferred;
+	const accepting = buttons.handle(yes, null, null, {});
+	await yes.deferred;
+	no.release();
+	await declining;
+	assert.strictEqual(h.game.accountOf(ANA), null);
+	yes.release();
+	await accepting;
+	assert.strictEqual(h.game.accountOf(ANA), null, 'nothing was granted');
+	assert.deepStrictEqual(edits, [`${dm.content}\n\n\u274E You declined: the link is gone, and nothing of your Plex history was read.`]);
+	assert.deepStrictEqual(yes.calls, [['deferUpdate'], ['followUp', { content: 'There is no Plex account link waiting for you.', flags: EPHEMERAL, allowedMentions: { parse: [] } }]]);
+	play(h, H.MATRIX.rk, H.AFTER / 1000, 7);
+	await poll(h);
+	assert.deepStrictEqual(read.filter((id) => id === 7), [], 'nothing of her Plex history is read');
+	assert.strictEqual(matrixEarned(h, dm.key, 1), 0);
+});
+
+// The bug: the owner's unlink of a friend's slot said a new link of the slot picks the kept progress
+// up, and the owner's own link did not: only a link to the slot's player does.
+test('the owner\'s unlink of a friend\'s slot names the friend whose next link picks the progress up; the friend\'s own keeps its texts', async (t) => {
+	const h = await running(t);
+	const owner = person(OWNER, 'Owner');
+	const ana = person(ANA, 'Ana');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex', user: ana });
+	await slash(ana, 'check', { title: '1917' });
+	assert.strictEqual(h.store.bindings.get(key).banked.length, 8, '1917 is locked, so its checks bank');
+
+	const own = `\`ZackPlex\` holds progress an unlink would drop: 8 checks banked. ${KEEP_TAIL}`;
+	assert.strictEqual((await prefix(ana, 'unlink ZackPlex')).content, `${own}${TYPED_TAIL}`);
+	assert.strictEqual((await prefix(ana, 'unlink ZackPlex keep')).content, `Unlinked \`ZackPlex\`. Its progress is kept until ${keptUntil(h.clock)}: a new link of this slot on the same seed picks it up.`);
+	await linked(h, ana, { slot: 'ZackPlex' });
+	assert.strictEqual(h.store.bindings.get(key).banked.length, 8, 'her own link picked it up');
+
+	const asked = await slash(owner, 'unlink', { slot: 'ZackPlex' });
+	assert.strictEqual(asked.content, `\`ZackPlex\` holds progress an unlink would drop: 8 checks banked. An unlink can keep that progress 30 days, for <@${ANA}>'s next link of this slot on the same seed, or drop it.`);
+	assert.deepStrictEqual(asked.allowedMentions, { parse: [] }, 'naming her pings nobody');
+	const keep = press(keepButton(asked), OWNER);
+	assert.strictEqual(await buttons.handle(keep, null, null, {}), true);
+	assert.deepStrictEqual(keep.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.strictEqual(keep.calls[1][1].content, `Unlinked \`ZackPlex\`. Its progress is kept until ${keptUntil(h.clock)}: <@${ANA}>'s next link of this slot on the same seed picks it up.`);
+	assert.deepStrictEqual(h.store.archive.list().map((r) => r.userId), [ANA]);
+
+	const back = await linked(h, owner, { slot: 'ZackPlex', user: ana });
+	assert.ok(back.content.split('\n').includes(`${RECYCLE} Progress kept from its unlink <t:${Math.floor(h.clock / 1000)}:R> comes back when it connects.`), back.content);
+	assert.deepStrictEqual([h.store.bindings.get(key).userId, h.store.bindings.get(key).banked.length], [ANA, 8], 'the link for her picked it up');
+	assert.deepStrictEqual(h.store.archive.list(), []);
+});
+
+// The bug: the question offered `/apmedia retry` to every refused slot, also one whose adopting
+// retry met a seed where it plays another game: its notice says to unlink it, and a retry only
+// takes it back to stale.
+test('a stale slot retried onto a seed where it plays another game: the unlink question offers no retry', async (t) => {
+	const h = await running(t);
+	const owner = person(OWNER, 'Owner');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex' });
+	await h.game._internal.handleEvent(H.historyEvent(H.N1917.rk));
+	await h.game._internal.idle();
+	assert.strictEqual(h.store.bindings.get(key).banked.length, 8);
+	const seedC = await H.startApMediaServer({
+		seedName: 'Seed_C',
+		slots: [{ name: 'OtherPlex', game: 'Plex Media' }, { name: 'ZackPlex', game: 'ChecksFinder' }],
+		slotData: { 1: H.slotData() }, locations: { 1: H.ALL_LOCATIONS }, startInventory: { 1: H.START }
+	});
+	t.after(() => seedC.close());
+	h.monitor.room = { known: true, slots: { OtherPlex: 'Plex Media', ZackPlex: 'ChecksFinder' } };
+	h.monitor.seeds[0] = 'Seed_C';
+	h.monitor.put(0, { target: seedC.target }, 'repointed');
+	await H.waitFor(() => H.row(h, key) && H.row(h, key).state === 'stale', 'the stale slot');
+	await H.settledPosts(h);
+
+	assert.match((await slash(owner, 'retry', { slot: 'ZackPlex' })).content, /^\u{1F504} Reconnecting `ZackPlex`\. If the room is still on another seed with this slot, it takes that seed on/u);
+	await H.waitFor(() => H.row(h, key) && H.row(h, key).state === 'refused', 'the refusal');
+	const notices = await H.settledPosts(h);
+	assert.deepStrictEqual(notices, ['\u{1F534} `ZackPlex`: the room refused its Plex Media client (`InvalidGame`). That slot plays another game in this room, not Plex Media: `/apmedia unlink` it and link the room\'s Plex Media slot.']);
+	const b = h.store.bindings.get(key);
+	assert.deepStrictEqual([b.seedName, b.banked.length], [SEED, 8], 'the old seed\'s progress, held');
+
+	const question = `\`ZackPlex\` holds progress an unlink would drop: 8 checks banked. ${KEEP_TAIL}`;
+	const asked = await slash(owner, 'unlink', { slot: 'ZackPlex' });
+	assert.strictEqual(asked.content, question);
+	assert.deepStrictEqual(asked.components[0].toJSON().components.map((c) => c.label), ['Unlink, keep 30 days', 'Unlink and drop']);
+	assert.strictEqual((await prefix(owner, 'unlink ZackPlex')).content, `${question}${TYPED_TAIL}`);
+	assert.ok(h.store.bindings.get(key), 'asking unlinks nothing');
+});
+
+const TWO_ROOM = { known: true, slots: { ZackPlex: 'Plex Media', Watcher: 'ChecksFinder', ZackTwo: 'Plex Media' } };
+const TWO_SLOTS = {
+	slots: [{ name: 'ZackPlex', game: 'Plex Media' }, { name: 'Watcher', game: 'ChecksFinder' }, { name: 'ZackTwo', game: 'Plex Media' }],
+	slotData: { 1: H.slotData(), 3: H.slotData() },
+	locations: { 1: H.ALL_LOCATIONS, 3: H.ALL_LOCATIONS },
+	startInventory: { 1: H.START, 3: H.START }
+};
+
+/** Every Plex history read the game starts from now on, and the promise of its end. */
+function backfills(h) {
+	const watcher = h.game._internal.watcher();
+	const real = watcher.backfill;
+	const reads = [];
+	watcher.backfill = (opts) => {
+		const done = real(opts);
+		reads.push(done);
+		return done;
+	};
+	return reads;
+}
+
+// The bug: a keep restored backfillSeed, so the relink read no Plex history, and the poll had marked
+// seen what it read meanwhile for the owner's other slot on account 1.
+test('a play made while a slot was unlinked with keep, and read meanwhile for another slot on the account, counts at its relink', async (t) => {
+	const h = await running(t, { room: TWO_ROOM, server: TWO_SLOTS });
+	const owner = person(OWNER, 'Owner');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex' });
+	const two = await linked(h, owner, { slot: 'ZackTwo' });
+	const afterS = H.AFTER / 1000;
+	play(h, H.N1917.rk, afterS);
+	await poll(h);
+	assert.strictEqual(h.store.bindings.get(key).banked.length, 8);
+
+	const asked = await slash(owner, 'unlink', { slot: 'ZackPlex' });
+	assert.strictEqual(asked.content, `\`ZackPlex\` holds progress an unlink would drop: 8 checks banked. ${KEEP_TAIL}`);
+	const keep = press(keepButton(asked), OWNER);
+	await buttons.handle(keep, null, null, {});
+	assert.strictEqual(keep.calls[1][1].content, `Unlinked \`ZackPlex\`. Its progress is kept until ${keptUntil(h.clock)}: a new link of this slot on the same seed picks it up.`);
+	const keptAt = h.clock;
+
+	h.clock += 2 * 60 * MIN;
+	const matrixRow = play(h, H.MATRIX.rk, afterS + 3600);
+	await poll(h);
+	assert.strictEqual(matrixEarned(h, two.key, 3), H.MATRIX.ids.length, 'ZackTwo counted it');
+	assert.ok(h.store.marks.get(1).seen.includes(matrixRow), 'and the poll marked it seen');
+
+	const reads = backfills(h);
+	const back = await linked(h, owner, { slot: 'ZackPlex' });
+	assert.ok(back.content.split('\n').includes(`${RECYCLE} Progress kept from its unlink <t:${Math.floor(keptAt / 1000)}:R> comes back when it connects.`), back.content);
+	await Promise.all(reads);
+	await h.game._internal.idle();
+	assert.strictEqual(matrixEarned(h, key, 1), H.MATRIX.ids.length, 'the Matrix counts for the restored ZackPlex');
+	assert.strictEqual(reads.length, 1, 'one read of the history it missed');
+	assert.strictEqual(h.store.bindings.get(key).banked.length, 8, 'and 1917 came back banked');
 });
