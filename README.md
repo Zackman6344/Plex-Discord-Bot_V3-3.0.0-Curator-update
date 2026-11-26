@@ -2191,7 +2191,8 @@ that fits in one part. A `songs_per_unlock` typed for a list with no music playl
 none.", and one outside 0 to 15 is refused: "songsPerUnlock must be a whole number from 0 to 15 or
 off." The file is named after the slot, accents and other scripts included, and gains a short hash
 when a character had to change: `Zack M.` becomes `Zack_M-cd58afdb.yaml`. A list is refused above
-2,000 titles, 2,000 unlock copies or 10,000 locations (with a playlist cut at 1 to 14 songs, the
+2,000 titles, 2,000 unlock copies or 60,000 locations, the most one seed holds for all its Plex
+Media slots together (with a playlist cut at 1 to 14 songs, the
 refusal says to raise the songs per unlock too), and warned about above 600 copies, 1,500
 locations or 50 hours to the goal; a finished YAML over 8 MB, the most the bot sends through
 Discord, is refused too. A person builds one list at a time, an attached file's download
@@ -2278,7 +2279,7 @@ is not read, and the reply asks for the file.
 - **The game options plan the list.** One that stays random is copied as it is, so Archipelago
   rolls it at generation; the reply names it with its default, which the summary uses, and so
   does a comment at the top of the finished file. A timer left random, or set by a trigger in the
-  file, is refused when its lowest value would take the list past 10,000 locations, and the reply
+  file, is refused when its lowest value would take the list past 60,000 locations, and the reply
   names the lowest that fits. A value Archipelago would refuse is refused, by name: an empty one,
   a number with a decimal point (`50.0`), a toggle's `Random` (it takes only a lowercase
   `random`, and its words as written, without spaces around them), and a `random-range-…` that

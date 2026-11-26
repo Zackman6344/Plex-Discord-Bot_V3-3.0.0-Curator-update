@@ -82,7 +82,8 @@ const TIMER_KIND = Object.freeze({ movie: 'movie', episode: 'episode', album: 'a
 const LIMITS = Object.freeze({
 	maxEntries: 2000,
 	maxCopies: 2000,
-	maxLocations: 10000,
+	// The world's fixed location table (MAX_CHECKS): one slot may fill it, and a seed's Plex slots share it.
+	maxLocations: 60000,
 	// Shorter tracks get no location: a skit or an interlude is over before anyone can count it.
 	minTrackMs: 30000,
 	// A checkpoint at or past 90% of the runtime would land in the credits.

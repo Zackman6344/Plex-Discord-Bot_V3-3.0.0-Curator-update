@@ -134,7 +134,7 @@ test('a list too big for a slot at a small songs_per_unlock is told it can raise
 	const ask = { name: 'Big', preset: 'none', titles: 'show: Huge Show S1', playlist: 'Everything Ever', episodesPerUnlock: 12, timeEpisodes: 0 };
 	const library = (episodes) => ({ library: { hugeShowEpisodes: episodes, bigAudioPlaylist: 700 } });
 	await assert.rejects(builderOf(library(1500)).build({ ...ask, songsPerUnlock: 1 }),
-		/^Error: That list is too big for one slot: 2100 entries \(at most 2000\), 725 unlock copies \(at most 2000\), 2100 locations \(at most 10000\)\. Lower the counts or the episodes per show, raise the episodes or songs per unlock, or turn the timers down\.$/);
+		/^Error: That list is too big for one slot: 2100 entries \(at most 2000\), 725 unlock copies \(at most 2000\), 2100 locations \(at most 60000\)\. Lower the counts or the episodes per show, raise the episodes or songs per unlock, or turn the timers down\.$/);
 	const fits = await builderOf(library(1500)).build({ ...ask, songsPerUnlock: 3 });
 	assert.deepStrictEqual([fits.summary.entries, fits.summary.copies], [1700, 325], 'the same list at 3 songs per unlock fits');
 	for (const songsPerUnlock of [15, 0]) {

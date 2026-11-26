@@ -2360,8 +2360,7 @@ function lowestRoll(spec, value) {
  * the lowest interval that fits, or null when every value fits. Plans run between event loop turns,
  * so voice playback keeps its pace.
  */
-async function randomTimerProblem(entries, p) {
-	const max = contracts.LIMITS.maxLocations;
+async function randomTimerProblem(entries, p, max = contracts.LIMITS.maxLocations) {
 	const lows = [];
 	const add = (key, value, trigger) => {
 		if (!/^timesanity_/.test(key) || !has(contracts.OPTIONS, key)) return;
@@ -2549,8 +2548,10 @@ function interleave(groupsByKind) {
  * @param {object} [deps.bookmarks] helpers/bookmarks.js shape: forUser(discordUserId)
  * @param {() => number} [deps.now] ms
  * @param {() => number} [deps.random] [0, 1)
+ * @param {object} [deps.limits] tests only: values over contracts.LIMITS, so a fixture list stays small
  */
 function createBuilder(deps = {}) {
+	const limits = Object.freeze({ ...contracts.LIMITS, ...(deps.limits || {}) });
 	const pms = deps.pms || require('./apMediaPlex.js').createPms();
 	const catalogStore = deps.catalogStore || require('./bookCatalogStore.js');
 	const longForm = deps.longForm || require('./longForm.js');
@@ -3297,7 +3298,7 @@ function createBuilder(deps = {}) {
 		const entries = list.values();
 		const createdAt = Math.floor(now() / 1000);
 		const plan = planSlot(entries, plannedOptions(p.options, p.passthrough));
-		const L = contracts.LIMITS;
+		const L = limits;
 		if (plan.entryCount > L.maxEntries || plan.C > L.maxCopies || plan.locations > L.maxLocations) {
 			// A playlist cut at 15 songs, or off, has its parts as big as they get.
 			const songs = playlistCuts.some((cut) => cut.songs > 0 && cut.songs < L.mixTracks);
@@ -3305,7 +3306,7 @@ function createBuilder(deps = {}) {
 				+ `${plan.C} unlock copies (at most ${L.maxCopies}), ${plan.locations} locations (at most ${L.maxLocations}). `
 				+ `Lower the counts or the episodes per show, raise the episodes ${songs ? 'or songs ' : ''}per unlock, or turn the timers down.`);
 		}
-		const risky = await randomTimerProblem(entries, p);
+		const risky = await randomTimerProblem(entries, p, L.maxLocations);
 		if (risky) throw new Error(risky);
 		const trapRisk = randomTrapProblem(plan, p);
 		if (trapRisk) throw new Error(trapRisk);

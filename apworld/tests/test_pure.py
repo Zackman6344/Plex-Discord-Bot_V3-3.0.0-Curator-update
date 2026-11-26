@@ -387,8 +387,9 @@ class PlanTest(unittest.TestCase):
 
 	def test_caps(self):
 		with self.assertRaises(P.plan.PlanError) as caught:
-			plan_of([book("a/b", [200 * 3600000])], timesanity_books=1)
-		self.assertIn("at most 10000", str(caught.exception))
+			plan_of([book("a/b", [1200 * 3600000])], timesanity_books=1)
+		self.assertIn("at most 60000 fit in one seed", str(caught.exception))
+		self.assertEqual(plan_of([book("a/b", [200 * 3600000])], timesanity_books=1).checkpoint_count, 10799)
 		with self.assertRaises(P.plan.PlanError):
 			plan_of([book("a/b", [10 ** 15])], timesanity_books=1)
 		saved = P.plan.MAX_COPIES

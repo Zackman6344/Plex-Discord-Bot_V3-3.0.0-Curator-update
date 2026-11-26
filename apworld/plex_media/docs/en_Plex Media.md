@@ -227,7 +227,8 @@ none, and generated before the bot has filled it in, it stops with "Plex Media l
 YAML has no titles yet. Attach it to /apmedia yaml in Discord, and the bot picks them from the Plex
 library."
 
-A list holds at most 2,000 titles, 2,000 unlock copies, 10,000 locations and 16 MiB of data, an id
+A list holds at most 2,000 titles, 2,000 unlock copies, 60,000 locations (shared by every Plex Media
+slot of the seed) and 16 MiB of data, an id
 runs to at most 1,000 characters, and longer text is cut at 1,000.
 
 ### Archipelago's own options

@@ -76,7 +76,8 @@ TIMER_KIND = {"movie": "movie", "episode": "episode", "album": "album", "mix": "
 
 MAX_ENTRIES = 2000
 MAX_COPIES = 2000
-MAX_LOCATIONS = 10000
+# One slot may fill the whole fixed table; the registry still holds every Plex slot of a seed to it.
+MAX_LOCATIONS = MAX_CHECKS
 # Shorter tracks get no location: a skit or an interlude is over before anyone can count it.
 MIN_TRACK_MS = 30000
 # A checkpoint at or past 90% of the runtime would land in the credits.
