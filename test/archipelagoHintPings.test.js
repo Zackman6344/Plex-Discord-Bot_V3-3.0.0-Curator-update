@@ -25,9 +25,12 @@ function hint(over) {
     }, over || {});
 }
 
+// The releases store keeps a heard release in memory under its watch and seed, which the next
+// connect() would restore: a release test would leave slot 2 done for every test after it.
 function resetStores() {
     claims.reset();
     hintStore.reset();
+    require('../helpers/archipelagoReleases.js').reset();
     stores.cleanup();
 }
 
@@ -268,6 +271,46 @@ test('listHints rows carry the hint status, avoid and done, and a goal of the re
         return list && list.find(row => row.location === 10).done ? list : null;
     }, 'done after the receiver\'s goal');
     assert.deepStrictEqual([10, 11, 12, 13].map(location => at(after, location)[2]), [true, true, false, true]);
+});
+
+// The Plex Media game reads these two for a slot of its own: a released slot shows no collected
+// marks, and a waiting-on mark leaves out a receiver nothing can help any more.
+const releaseOf = (slot) => ({ cmd: 'PrintJSON', type: 'Release', team: 0, slot, data: [{ text: `Player ${slot} (Team #1) has released all remaining items from their world.` }] });
+
+test('slotFinished reads a slot\'s goal and release off the watch, by any spelling, and null for a slot or a watch it does not know', async (t) => {
+    resetStores();
+    const { server } = await connect(t, { hints: { 1: [hint({ location: 1 })] } });
+    assert.deepStrictEqual(monitor.slotFinished(0, 'SlotB'), { goaled: false, released: false });
+    server.sendPacket(releaseOf(2));
+    const released = await waitFor(() => {
+        const finished = monitor.slotFinished(0, 'slotb');
+        return finished && finished.released ? finished : null;
+    }, 'the release');
+    assert.deepStrictEqual(released, { goaled: false, released: true });
+    server.sendGoal(1);
+    await waitFor(() => monitor.slotFinished(0, 'SlotA').goaled, 'the goal');
+    assert.deepStrictEqual(monitor.slotFinished(0, ' SlotA '), { goaled: true, released: false });
+    assert.deepStrictEqual(monitor.slotFinished('0', 'SlotB'), { goaled: false, released: true }, 'a watch id as text');
+    assert.strictEqual(monitor.slotFinished(0, 'Nobody'), null);
+    assert.strictEqual(monitor.slotFinished(9, 'SlotB'), null);
+});
+
+test('doneSlots holds the slots that goaled or released and each item-link group all of whose members did', async (t) => {
+    resetStores();
+    const slotInfo = {
+        3: { name: 'Link', game: 'ChecksFinder', type: 2, group_members: [2] },
+        4: { name: 'Pair', game: 'ChecksFinder', type: 2, group_members: [1, 2] }
+    };
+    const { server } = await connect(t, { hints: { 1: [hint({ location: 1 })] }, slotInfo });
+    const done = () => [...monitor.doneSlots(0)].sort((a, b) => a - b);
+    assert.deepStrictEqual(done(), []);
+    server.sendPacket(releaseOf(2));
+    await waitFor(() => monitor.doneSlots(0).has(2), 'the release');
+    assert.deepStrictEqual(done(), [2, 3], 'the group whose one member released, not the one still waiting on slot 1');
+    server.sendGoal(1);
+    await waitFor(() => monitor.doneSlots(0).has(1), 'the goal');
+    assert.deepStrictEqual(done(), [1, 2, 3, 4]);
+    assert.strictEqual(monitor.doneSlots(9), null);
 });
 
 // The bug: escapeMarkdown leaves a masked link [text](url) working, and its maskedLink option escapes

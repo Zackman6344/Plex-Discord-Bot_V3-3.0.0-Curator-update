@@ -1,7 +1,8 @@
 // helpers/apMediaButtons.js
 // The buttons /apmedia puts on its replies: the page buttons of a long list or status, the Accept
 // and Decline buttons a friend answers before the bot reads their Plex history, the keep-or-drop
-// question of an unlink that holds progress, and Send to the owner under a player's own YAML reply.
+// question of an unlink that holds progress, Send to the owner under a player's own YAML reply, and
+// the owner's question before giving up a slot (Give it up and Cancel, or Stop leaving).
 //
 // Pages are rendered when the command runs and kept here under a token the buttons carry, as
 // archipelagoNextButtons keeps !ap next's: a list is kept for half an hour after its last use, and
@@ -20,6 +21,12 @@
 // A list for the owner is kept in memory too: the builder's newest one, for half an hour. A send
 // counts from the press that starts it, so two quick presses send one DM, and the counts live
 // beside the files, so a restart of the process starts them over.
+//
+// A leave question is kept in memory for ten minutes, at most twenty, and answered once, by its
+// asker while they are still the owner. As with an unlink, the slot is read again on the click: an
+// unlink and a new link, or a stale slot's retry onto another seed, keep the binding key, so a press
+// after either would give up a binding or a seed the owner never saw. `!restart` keeps the
+// questions; a stop and start of the bot answers them with the expired line.
 
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const config = require('../config/config.js');
@@ -30,11 +37,14 @@ const CONSENT = 'apmedia:consent:';
 const DECLINE = 'apmedia:decline:';
 const UNLINK = 'apmedia:unlink:';
 const SEND = 'apmedia:send:';
+const LEAVE = 'apmedia:leave:';
 const TTL_MS = 30 * 60 * 1000;
 // Long enough for a friend who reads their DMs a few days late, short enough that an old request
 // cannot be accepted after it was forgotten.
 const CONSENT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const UNLINK_TTL_MS = 10 * 60 * 1000;
+const LEAVE_TTL_MS = 10 * 60 * 1000;
+const LEAVES_KEPT = 20;
 const FILE_TTL_MS = 30 * 60 * 1000;
 const FILES_KEPT = 10;
 const FILES_MAX_BYTES = 32 * 1024 * 1024;
@@ -51,11 +61,13 @@ const DMS_CLOSED = 50007;
 
 const EXPIRED_QUESTION = 'This question has expired. Ask for the unlink again.';
 const NOT_HELD = 'This list is no longer held (the bot keeps your newest list for 30 minutes): send the file to the owner yourself, or build it again.';
+const EXPIRED_LEAVE = 'This question has expired: `/apmedia leave` asks again.';
 
 const lists = new Map();
 const questions = new Map();
 const files = new Map();
 const sends = new Map();
+const leaves = new Map();
 let issued = 0;
 const deps = { game: null, now: null, ownerId: null };
 
@@ -186,6 +198,50 @@ function unlinkRow({ userId, key, slotUser, boundAt }) {
 	);
 }
 
+function pruneLeaves(at = now()) {
+	for (const [key, entry] of leaves) {
+		if (at - entry.at > LEAVE_TTL_MS) leaves.delete(key);
+	}
+	while (leaves.size > LEAVES_KEPT) leaves.delete(leaves.keys().next().value);
+}
+
+/**
+ * Keep the owner's question about giving up a slot, or stopping a leave, for its asker.
+ * @param {{userId: string, key: string, slotUser: string, boundAt: number, seedName: string|null, mode: 'go'|'stop'}} ask
+ *   userId is the asker; slotUser, boundAt and seedName are the binding's as leaveStatus read them,
+ *   so a click after an unlink and a new link of the slot, or a retry onto another seed, gives
+ *   nothing up
+ * @returns {string} the token its buttons carry
+ */
+function registerLeave({ userId, key, slotUser, boundAt, seedName, mode }) {
+	const id = token();
+	leaves.set(id, { userId: String(userId || ''), key: String(key), slotUser, boundAt, seedName, mode, at: now() });
+	pruneLeaves();
+	return id;
+}
+
+/** Give it up and Cancel for a question, or Stop leaving while the slot is leaving. */
+function leaveRow(key, mode) {
+	if (mode === 'stop') {
+		return new ActionRowBuilder().addComponents(
+			new ButtonBuilder()
+				.setCustomId(`${LEAVE}${key}:stop`)
+				.setLabel('Stop leaving')
+				.setStyle(ButtonStyle.Secondary)
+		);
+	}
+	return new ActionRowBuilder().addComponents(
+		new ButtonBuilder()
+			.setCustomId(`${LEAVE}${key}:go`)
+			.setLabel('Give it up')
+			.setStyle(ButtonStyle.Danger),
+		new ButtonBuilder()
+			.setCustomId(`${LEAVE}${key}:cancel`)
+			.setLabel('Cancel')
+			.setStyle(ButtonStyle.Secondary)
+	);
+}
+
 function pruneFiles(at = now()) {
 	for (const [key, entry] of files) {
 		if (at - entry.at > FILE_TTL_MS) files.delete(key);
@@ -234,7 +290,7 @@ function sendRow(key, { sent = false } = {}) {
 }
 
 function owns(customId) {
-	return typeof customId === 'string' && [PAGE, CONSENT, DECLINE, UNLINK, SEND].some((prefix) => customId.startsWith(prefix));
+	return typeof customId === 'string' && [PAGE, CONSENT, DECLINE, UNLINK, SEND, LEAVE].some((prefix) => customId.startsWith(prefix));
 }
 
 function report(opts, payload) {
@@ -442,6 +498,50 @@ async function answerUnlink(interaction, rest, opts) {
 	await closeDeferred(interaction, opts, (out && out.message) || '\u274C That did not work; the bot log has the error.', 'unlink');
 }
 
+// The question's asker is the owner and leaveStatus' userId the slot's player, so the slot is
+// compared with slotUser, as answerUnlink does: the asker would refuse every friend's slot.
+async function answerLeave(interaction, rest, opts) {
+	const [key, word] = rest.split(':');
+	pruneLeaves();
+	const ask = leaves.get(key);
+	if (!ask || (word !== ask.mode && word !== 'cancel')) {
+		await refuse(interaction, opts, EXPIRED_LEAVE);
+		return;
+	}
+	const clicker = interaction.user && String(interaction.user.id);
+	if (clicker !== ask.userId) {
+		await refuse(interaction, opts, 'Only the person who asked can answer this.');
+		return;
+	}
+	if (clicker !== ownerId()) {
+		await refuse(interaction, opts, '\u26D4 Only the bot owner can give up a slot.');
+		return;
+	}
+	leaves.delete(key);
+	if (!(await acknowledged(interaction, 'leave'))) return;
+	if (word === 'cancel') {
+		await closeDeferred(interaction, opts, 'Nothing changed.', 'leave');
+		return;
+	}
+	let fresh = null;
+	try {
+		fresh = await game().leaveStatus(ask.key);
+	} catch (err) {
+		logger.warn('/apmedia leave could not read the slot again:', (err && err.message) || err);
+	}
+	if (!fresh || !fresh.ok || fresh.userId !== ask.slotUser || fresh.boundAt !== ask.boundAt || fresh.seedName !== ask.seedName) {
+		await closeDeferred(interaction, opts, EXPIRED_LEAVE, 'leave');
+		return;
+	}
+	let out = null;
+	try {
+		out = await game().leave(ask.key, { by: clicker, stop: ask.mode === 'stop' });
+	} catch (err) {
+		logger.warn('/apmedia leave failed:', (err && err.message) || err);
+	}
+	await closeDeferred(interaction, opts, (out && out.message) || '\u274C That did not work; the bot log has the error.', 'leave');
+}
+
 /** The builder's place in the limits now, as the line that refuses a send, or null to send. */
 function limitLine(userId, at) {
 	const times = sends.get(userId) || [];
@@ -543,6 +643,7 @@ async function handle(interaction, bot, client, opts = {}) {
 	else if (id.startsWith(CONSENT)) await consent(interaction, id.slice(CONSENT.length), opts);
 	else if (id.startsWith(DECLINE)) await decline(interaction, id.slice(DECLINE.length), opts);
 	else if (id.startsWith(UNLINK)) await answerUnlink(interaction, id.slice(UNLINK.length), opts);
+	else if (id.startsWith(LEAVE)) await answerLeave(interaction, id.slice(LEAVE.length), opts);
 	else await sendFile(interaction, id.slice(SEND.length), client, opts);
 	return true;
 }
@@ -563,11 +664,14 @@ module.exports = {
 	unlinkRow,
 	registerFile,
 	sendRow,
+	registerLeave,
+	leaveRow,
 	owns,
 	handle,
 	TTL_MS,
 	CONSENT_TTL_MS,
 	UNLINK_TTL_MS,
+	LEAVE_TTL_MS,
 	FILE_TTL_MS,
 	SEND_GAP_MS,
 	SEND_DAY_MAX,
@@ -576,5 +680,6 @@ module.exports = {
 	_questions: questions,
 	_files: files,
 	_sends: sends,
+	_leaves: leaves,
 	_use,
 };

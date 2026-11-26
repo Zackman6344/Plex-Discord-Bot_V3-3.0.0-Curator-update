@@ -18,7 +18,9 @@ Archipelago Options Creator, every way a play is counted, and an upload to archi
 18 is the first live pass of that world's items and traps (world 0.3.0): snacks and the Snack
 Bar, Fast Forward, Remote Control, the holds, and the traps that act on the bot's music and
 audiobooks. Phase 19 is the first live pass of world 0.4.0's songs per unlock, a playlist opened 1
-to 15 songs at a time, and of the bot skipping a locked playlist part's songs in voice.
+to 15 songs at a time, and of the bot skipping a locked playlist part's songs in voice. Phase 20 is
+the first live pass of the bot's collected marks and its `played` switch, the waiting-on marks, the
+owner's polite exit (`/apmedia leave`) and the Plex playlists, the bot's first writes to Plex.
 
 The bot now persists its own logs to `data/logs/`, so a failure you didn't happen to be watching
 is still there afterwards:
@@ -2494,6 +2496,199 @@ in the playlist's order. Steps marked **Friend** need the second account. Set "A
       to you, so nothing in `human_music` earns for you: play it without `-e` (`earning`)." and
       queues nothing; `!playlist remove human_music`. `!ap unwatch W`. Close the server window,
       delete the seed's folder, and set "Announcements" back to "Completions and unlocks".
+
+---
+
+## Phase 20: Plex Media collects, waiting-on marks, the polite exit and Plex playlists (live)
+
+The bot of 2026-11-26 keeps a record of the checks each slot earned itself and marks a title another
+player's collect checked as collected, with the `played` switch for the goal; with the `waiting`
+switch on it asks the room once a seed what the slot's locations hold, and marks the open titles
+other players wait on in the slot's own player's private replies; the owner can give up a slot
+(`/apmedia leave`), and the bot then sends its open titles' checks itself, one title every 15
+minutes; and the `playlists` switch keeps two Plex playlists of the owner's slot in the owner's Plex
+account, the bot's first writes to Plex. It is tested offline only. `test/apMediaCollected.test.js`
+(47 tests), `test/apMediaWaiting.test.js` (10), `test/apMediaLeave.test.js` (41) and
+`test/apMediaPlexListsGame.test.js` (38) run the real game, game client and store against the
+stand-in room; `test/apMediaPlexLists.test.js` (46) and 12 tests of `test/apMediaPlex.test.js` run
+the Plex writes against a fake Plex server on a stand-in host; and 5 tests of
+`test/apMediaCommandGame.test.js` run the commands and buttons over the real game. The full suite
+passed 3,705 tests in 189 files before the final review's fixes, whose 54 new tests pass file by
+file. What MultiServer 0.6.8 does with a scout, a `Say` from the game client, a collect and a
+release was read from the frozen install's own code, and the steps below lean on it. **Nothing below
+has met a live room, Plex server or Discord yet.**
+
+Like Phase 18, this phase is written for a room hosted on this PC, whose `ArchipelagoServer.exe`
+window takes `/collect`, `/send` and `/hint` (as Phase 17 types it) and shows the room's log. This
+PC's `host.yaml` sets `release_mode: "auto"` and `collect_mode: "auto"`, so a slot's goal there is
+followed by the room's own collect and release of that slot.
+
+Known, and no bug when seen: the server gives a hint on a trap item the avoid status, and the polite
+exit passes avoid hints over, so a title hinted only through a trap goes in list order; and every
+Give it up starts a new leave, which says the room's chat line again.
+
+You need world 0.4.0 installed on this PC (Phase 17's apworld steps), no link or watch left from
+Phases 17 to 19, Friend (the second Discord account) and a ChecksFinder YAML named `Finder`. Every
+ChecksFinder item is progression, so each location of LeavePlex holding one of Finder's items is a
+key item's place for the waiting-on marks. **Do not play Finder, or let it reach its goal, before
+leave step 9**: under `release_mode: "auto"` a Finder goal releases Finder's world, which hands
+LeavePlex U1's and U2's unlocks (below) early. The Plex playlists steps need `homeOwnerToken` set in
+`config/plex.js`, Plex HTPC, and Plexamp signed in to your Plex account.
+
+**The list and the seed**
+
+- [ ] `/apmedia yaml name:LeavePlex preset:none movies:6 unwatched:False goal-percent:100 more:strict=true checkpoint_items=anything`.
+      In the file the game options hold `goal_percent: 100`, `timesanity_strict: true` and
+      `checkpoint_items: anything`, so the goal can go out only once every title is checked, and a
+      checkpoint can hold an item of Finder's. Put `LeavePlex.yaml` and `Finder.yaml` alone in a
+      folder of their own and generate it (`ArchipelagoGenerate.exe --player_files_path <folder>`).
+      In the spoiler log (`AP_*_Spoiler.txt` in the output zip), find two LeavePlex movies that
+      start locked, U1 and U2 below, whose unlocks (each named by the movie's title and year) sit in
+      Finder's world and whose watch locations (`Watch <title>`) hold an item of LeavePlex's: no
+      check the leave sends opens them, and `/collect Finder` checks neither watch location. Find
+      also D, a LeavePlex movie whose only location holding an item of Finder's is a checkpoint
+      (`<title> @ <time>`) other than its first. Generate again until there are U1, U2 and D. Note
+      which LeavePlex locations hold Finder's items. Host it:
+      `ArchipelagoServer.exe --port 38281 <its AP_*.zip>`.
+- [ ] `!ap watch localhost:38281 Finder` (its id is L below), then `/apmedia link slot:LeavePlex`:
+      "🔗 Linked `LeavePlex` on watch #L." with the 📌 line, and the welcome posts.
+
+**Waiting-on marks** (while every item of Finder's is still out)
+
+- [ ] `/apmedia switch name:waiting on:True slot:LeavePlex`: "Waiting-on marks are on for
+      `LeavePlex`: they show in your private list and status once the room answers." The bot log
+      gets one `Plex Media: scouted <n> locations of LeavePlex (kept in memory only).` line, and the
+      server window shows nothing of it.
+- [ ] `/apmedia list slot:LeavePlex` puts " · 🔑 1 key item for `Finder`" (or "N key items") on
+      exactly the open titles that the spoiler log shows holding an item of Finder's at a location
+      not earned yet, and on no other row; `/apmedia list show:locked slot:LeavePlex` shows none.
+      `/apmedia status slot:LeavePlex` adds "> 🔑 Other players wait on <k> of your open titles: <n>
+      key items for `Finder`." In a channel, `!apmedia list LeavePlex` shows no mark.
+- [ ] The day's `data/logs/commands-<date>.jsonl` (or `npm run logs -- --raw`) holds
+      `[waiting-on marks not logged]` where those two slash replies showed a mark, and no line that
+      shows one.
+- [ ] `!restart`: no second `scouted` line. Stop and start the bot: one more, once LeavePlex has
+      reconnected.
+
+**Collects**
+
+- [ ] In the server window, `/collect Finder`: it checks exactly the LeavePlex locations the
+      spoiler log shows holding an item of Finder's. `/apmedia list slot:LeavePlex` shows
+      " · collected, <n> checkpoints left" on an open title whose watch location held one, its
+      first line ends "; <k> checked by another player's collect", and the 🔑 marks are gone, since
+      nothing of Finder's is left in LeavePlex's world. When the spoiler log has a title every
+      location of which held an item of Finder's, `/apmedia list show:done slot:LeavePlex` shows it
+      with " · collected" alone.
+- [ ] `/apmedia status slot:LeavePlex`: the counts line has "goal: finish 6 (<n> so far)" while a
+      collected title still has checkpoints left, and has "<n> of them by another player's collect"
+      after the done count while one has none.
+      `/apmedia progress title:<a collected title> slot:LeavePlex` has " · collected" on its first
+      line and "> Another player's collect checked it; <n> checkpoints are left to earn."
+- [ ] `/apmedia progress title:<D> slot:LeavePlex` reads "> Nothing heard yet.", never "Heard
+      through …": D's checkpoint that another player's collect checked stands for nothing heard.
+- [ ] `/apmedia switch name:played on:True slot:LeavePlex`: "The goal of `LeavePlex` now counts only
+      titles it earned itself." A title the collect checked whole, if the seed has one, moves out of
+      done, and status's counts line reads "goal: finish 6 without collected titles". Turn it off
+      again (`/apmedia switch name:played on:False slot:LeavePlex`) before the leave.
+
+**The polite exit**
+
+- [ ] **1.** **Friend.** `/apmedia leave slot:LeavePlex`: "⛔ Only the bot owner can give up a
+      slot.", with no buttons.
+- [ ] **2.** `/apmedia leave slot:LeavePlex`: "🚪 Give up `LeavePlex`? The bot then sends its open
+      titles' checks itself, one title every 15 minutes: …", ending with the open count, as in "Open
+      now: 3 titles (24 checks), about 30 minutes at this pace.", over **Give it up** and
+      **Cancel**. **Cancel**: "Nothing changed.", and nothing reaches the server window.
+- [ ] **3.** In the spoiler log, pick an item of LeavePlex's own that its world still holds at a
+      location of a title `/apmedia list slot:LeavePlex` shows as ready: one with a single placement
+      and no trap, such as a title's unlock or the Fast Forward (the collect has checked every
+      location that held an item of Finder's). In the server window `/hint LeavePlex <that item>`.
+      Then `/apmedia leave slot:LeavePlex` and **Give it up**: "🚪 `LeavePlex` is leaving: the first
+      title goes out within a minute.", the channel's "🚪 `LeavePlex` is leaving the seed: …", and in
+      the server window `Notice (all): LeavePlex: Leaving this seed: …`, the room's one chat line
+      (with the relay's chat filter on, the line reaches Discord once). Within a minute every check
+      of the hinted title goes out, with no ✅ line.
+- [ ] **4.** `/apmedia leave slot:LeavePlex` again: "🚪 `LeavePlex` started leaving <when>: 1 title
+      (<m> checks) sent, <k> open titles to go, the next <about 15 minutes on>.", over **Stop
+      leaving**. That title comes then, and `/apmedia status slot:LeavePlex` has "> 🚪 Started
+      leaving <when>: 2 titles (<m> checks) sent by the bot."
+- [ ] **5.** Stop and start the bot: the server window shows no second chat line, the next title
+      comes on time, and the **Stop leaving** button from before the stop answers "This question has
+      expired: `/apmedia leave` asks again."
+- [ ] **6.** `/apmedia leave slot:LeavePlex`, then **Stop leaving**: "🚪 `LeavePlex` is staying: the
+      bot stops sending its titles itself.", the channel's "🚪 `LeavePlex` stopped leaving after <n>
+      titles (<m> checks).", and nothing goes for 15 minutes.
+- [ ] **7.** **Give it up** again (a new leave, with its own chat line) and let it run until the
+      channel has "🚪 `LeavePlex` has sent every open title; the rest go out as items open them." In
+      the server window `/send LeavePlex <U1's unlock>`: U1 opens, and its checks go at the next
+      minute, with no line.
+- [ ] **8.** `/apmedia unlink slot:LeavePlex` while it leaves (**Unlink and drop** if it asks): the
+      reply ends "Its polite exit stops with it.", and the channel's stop line posts.
+- [ ] **9.** `/apmedia link slot:LeavePlex` again. `/apmedia list show:locked slot:LeavePlex` still
+      lists U2 (with none, every title was finished before this step and the goal went out with
+      `played` off: generate again). `/apmedia switch name:played on:True slot:LeavePlex`, then
+      `/apmedia leave slot:LeavePlex` and **Give it up**. In the server window `/collect LeavePlex`,
+      never `/release`, which would send the goal by the released rule instead: the window shows
+      `Notice (all): LeavePlex (Team #1) has completed their goal.`, then a Collect and a Release
+      line for LeavePlex from the room's own auto modes, and at the next minute the channel has "🚪
+      `LeavePlex` has left the seed: every title on its list is checked (the bot sent <n> titles)."
+- [ ] **10.** The room released LeavePlex (step 9's Release line), and its watch heard it:
+      `/apmedia list show:done slot:LeavePlex` lists U2 with no " · collected", no row has one, and
+      its first line has no "checked by another player's collect".
+      `/apmedia switch name:played on:False slot:LeavePlex`: "The goal of `LeavePlex` counts every
+      finished title again, collected ones too." Then
+      `/apmedia switch name:played on:True slot:LeavePlex`: "The goal of `LeavePlex` now counts only
+      titles it earned itself. The room released it, so the goal still counts every finished title."
+- [ ] `/apmedia unlink slot:LeavePlex` (**Unlink and drop** if it asks), `!ap unwatch L`, and close
+      the server window.
+
+**Plex playlists**
+
+Any slot of yours on Plex account 1 will do, in any seed, with an open movie or episode and an open
+album or playlist part. The steps finish three titles and spend a Wild Ticket, so a throwaway list
+keeps a live seed as it was: `/apmedia yaml name:ListsPlex preset:mixed unwatched:False`, generated
+beside `Finder` in a folder of its own and hosted as above (its watch is P below), and linked to
+you, with `/send ListsPlex Wild Ticket` in its server window for the ticket. <slot> below is that
+slot.
+
+- [ ] Count your Plex playlists in Plex HTPC. `/apmedia switch name:playlists on:True slot:<slot>`:
+      "Plex playlists are on for `<slot>`: `<slot> Watch` and `<slot> Listen` follow its open titles
+      in your Plex account, each once it has something in it." The bot syncs 10 s later: within
+      about a minute Plex HTPC shows both and Plexamp shows `<slot> Listen` (Plexamp lists music
+      playlists only, and `<slot> Watch` is a video one). `<slot> Watch` holds the open movies and
+      episodes in list order, and `<slot> Listen` the tracks of the open albums and parts that still
+      earn. `/apmedia status slot:<slot>` has "> Plex playlists: `<slot> Watch` (<n> titles) and
+      `<slot> Listen` (<m> songs), updated <when>." and no failed or OWN_CHECK line: the POST's JSON
+      body carried the new rating key, and GET `/playlists/{id}` gave a `smart`, `playlistType` and
+      `title` the self-check takes. `npm run logs -- --raw` has an `apmedia-lists` event with
+      `outcome` `synced`.
+- [ ] Finish an open movie (`/apmedia check title:<it>`): within 3 to 4 minutes it leaves
+      `<slot> Watch`.
+- [ ] `/apmedia redeem title:<a locked movie>`: within 3 to 4 minutes it joins `<slot> Watch` at its
+      place in list order, and every title there is in list order, each once. An addition clears the
+      playlist and fills it again, so the DELETE `/playlists/{id}/items` clear, or the deletes item
+      by item after Plex refused it, worked.
+- [ ] In Plex, rename `<slot> Watch`, then finish another open title: within 3 to 4 minutes a new
+      `<slot> Watch` is made, and the renamed one is left as it was.
+- [ ] In Plex, delete `<slot> Listen`, then finish another open title: within 3 to 4 minutes
+      `<slot> Listen` is made again.
+- [ ] `/apmedia switch name:playlists on:False slot:<slot>`: "Plex playlists are off for `<slot>`:
+      the bot deletes the ones it made that still carry their names." Exactly `<slot> Watch` and
+      `<slot> Listen` go, and the renamed one stays. `/apmedia status slot:<slot>` then has no Plex
+      playlists line, and the bot log no `could not delete` or `could not be deleted` line.
+- [ ] Switch it on again, and once both are back, `/apmedia unlink slot:<slot>` (**Unlink and drop**
+      if it asks): the reply ends "Its Plex playlists go with it.", and both go from Plex. Delete
+      the renamed playlist by hand.
+- [ ] What Plex answers to a playlist create or update holding the rating key of a title it does not
+      have was probed on the owner's server on 2026-11-26: a 200, with that title left out of the
+      playlist, which the bot's read-back then puts in its skip list. The bot's handling of such a
+      title, and the `addedAt` of a playlist whose create the bot lost, stay offline only (README's
+      "Tested offline only" bullet): one needs a title deleted from the library, the other a lost
+      create.
+
+**Cleanup**
+
+- [ ] `!ap unwatch P`, close the server window, and delete both seeds' folders.
 
 ---
 

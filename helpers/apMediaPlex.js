@@ -1,11 +1,16 @@
 // helpers/apMediaPlex.js
-// Read-only Plex server access for the Plex Media world: history, sessions, accounts, sections,
-// listings and item metadata. An item's metadata carries its markers (intro, credits).
+// Plex server access for the Plex Media world: history, sessions, accounts, sections, listings and
+// item metadata (an item's metadata carries its markers: intro, credits), and the writes of the
+// Plex Media playlists (helpers/apMediaPlexLists.js), made with homeOwnerToken only.
 //
-// The owner token (config/plex.js homeOwnerToken) is preferred over `token`: only the server owner
-// can read every account's history and sessions, and the example config recommends a managed user
-// for `token`. The token travels only in the X-Plex-Token header. It never goes into a URL, and no
-// error built here carries it, because these errors reach logs and Discord replies.
+// The owner token (config/plex.js homeOwnerToken) is preferred over `token` for reads: only the
+// server owner can read every account's history and sessions, and the example config recommends a
+// managed user for `token`. A write, and every read the playlists module makes (ownerGet,
+// ownerPages), never falls back to `token`, so no playlist lands in the managed user's account:
+// without homeOwnerToken each one fails NO_OWNER_TOKEN before any request. A token counts only as
+// a string with something besides spaces in it. The token travels only in the X-Plex-Token
+// header. It never goes into a URL, and no error built here carries it, because these errors reach
+// logs and Discord replies.
 //
 // Listings are read in pages (X-Plex-Container-Start/Size). One JSON parse of a whole section on
 // the main thread stalls voice playback for 200-400 ms; the episode listing alone is 21.9 MB.
@@ -27,6 +32,8 @@ const METADATA_CACHE_MAX = 2000;
 const MARKER_RECHECK_MS = 60 * 60000;
 const MARKER_CHECKS_MAX = 2000;
 const OWNER_TOKEN_HINT = "it needs the server owner's token (config/plex.js homeOwnerToken)";
+const CLIENT_ID = 'plex-discord-bot-apmedia';
+const PRODUCT = 'Plex Discord Bot';
 
 class PmsError extends Error {
 	constructor(message, { status = null, code = null } = {}) {
@@ -41,8 +48,36 @@ function defaultLoadConfig() {
 	return require('../config/plex.js');
 }
 
+// `false` or `0` in config/plex.js is a hand edit meaning none; String() would send 'false'.
+function tokenOf(value) {
+	return typeof value === 'string' ? value.trim() : '';
+}
+
+function placeOf(c) {
+	const host = String(c.hostname || '').trim();
+	if (!host) throw new PmsError('Plex is not set up: config/plex.js has no hostname.', { code: 'NO_HOST' });
+	const port = String(c.port === undefined || c.port === null || c.port === '' ? 32400 : c.port).trim();
+	const https = c.https === true || /^true$/i.test(String(c.https)) || ((c.https === undefined || c.https === null) && port === '443');
+	const where = `${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
+	return { where, base: `${https ? 'https' : 'http'}://${where}` };
+}
+
 function pathOnly(path) {
 	return String(path).split('?')[0];
+}
+
+function segment(value) {
+	return encodeURIComponent(String(value));
+}
+
+/** The uri Plex takes for library items: one query value naming every ratingKey. */
+function libraryUri(machineId, ratingKeys) {
+	const keys = Array.isArray(ratingKeys) ? ratingKeys : [];
+	return `server://${machineId}/com.plexapp.plugins.library/library/metadata/${keys.join(',')}`;
+}
+
+function release(res) {
+	try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {}); } catch (_) { /* nothing to free */ }
 }
 
 // The operator characters stay readable in the key; fetch percent-encodes `<` and `>` on the wire
@@ -114,14 +149,16 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 
 	function settings() {
 		const c = loadConfig() || {};
-		const token = String(c.homeOwnerToken || c.token || '');
+		const token = tokenOf(c.homeOwnerToken) || tokenOf(c.token);
 		if (!token) throw new PmsError('Plex is not set up: config/plex.js has no token.', { code: 'NO_TOKEN' });
-		const host = String(c.hostname || '').trim();
-		if (!host) throw new PmsError('Plex is not set up: config/plex.js has no hostname.', { code: 'NO_HOST' });
-		const port = String(c.port === undefined || c.port === null || c.port === '' ? 32400 : c.port).trim();
-		const https = c.https === true || /^true$/i.test(String(c.https)) || ((c.https === undefined || c.https === null) && port === '443');
-		const where = `${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${port}`;
-		return { token, where, base: `${https ? 'https' : 'http'}://${where}` };
+		return { token, ...placeOf(c) };
+	}
+
+	function ownerSettings() {
+		const c = loadConfig() || {};
+		const token = tokenOf(c.homeOwnerToken);
+		if (!token) throw new PmsError('Plex playlists and Plex control need homeOwnerToken in config/plex.js.', { code: 'NO_OWNER_TOKEN' });
+		return { token, ...placeOf(c) };
 	}
 
 	// The message is cleaned before the error exists: V8 copies it into err.stack at construction.
@@ -132,7 +169,15 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 
 	/** One GET; resolves to the reply's MediaContainer. */
 	async function get(path, params) {
-		const s = settings();
+		return read(settings(), path, params);
+	}
+
+	/** get() with homeOwnerToken alone. */
+	async function ownerGet(path, params) {
+		return read(ownerSettings(), path, params);
+	}
+
+	async function read(s, path, params) {
 		const target = s.base + withQuery(path, params);
 		const where = pathOnly(path);
 		let res;
@@ -147,7 +192,7 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 			throw failure(`Plex at ${s.where} could not be reached for ${where}: ${reasonOf(err, timeoutMs)}.`, s.token, { code });
 		}
 		if (!res.ok) {
-			try { if (res.body && typeof res.body.cancel === 'function') res.body.cancel().catch(() => {}); } catch (_) { /* nothing to free */ }
+			release(res);
 			const message = res.status === 401 || res.status === 403
 				? `Plex refused ${where} (HTTP ${res.status}): ${OWNER_TOKEN_HINT}.`
 				: `Plex answered HTTP ${res.status} for ${where}.`;
@@ -172,12 +217,21 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 	 * @param {{limit?: number}} [opts] stop once this many rows are in
 	 * @returns {Promise<object[]>}
 	 */
-	async function pages(path, params = {}, pageSize = DEFAULT_PAGE_SIZE, { limit = Infinity } = {}) {
+	async function pages(path, params, pageSize, opts) {
+		return pagesWith(get, path, params, pageSize, opts);
+	}
+
+	/** pages() with homeOwnerToken alone. */
+	async function ownerPages(path, params, pageSize, opts) {
+		return pagesWith(ownerGet, path, params, pageSize, opts);
+	}
+
+	async function pagesWith(reader, path, params = {}, pageSize = DEFAULT_PAGE_SIZE, { limit = Infinity } = {}) {
 		const size = Math.max(1, Math.min(MAX_PAGE_SIZE, Math.floor(Number(pageSize)) || DEFAULT_PAGE_SIZE));
 		const rows = [];
 		let start = 0;
 		for (let page = 0; page < MAX_PAGES; page++) {
-			const mc = await get(path, { ...params, 'X-Plex-Container-Start': start, 'X-Plex-Container-Size': size });
+			const mc = await reader(path, { ...params, 'X-Plex-Container-Start': start, 'X-Plex-Container-Size': size });
 			const got = rowsOf(mc);
 			rows.push(...got);
 			start += got.length;
@@ -351,9 +405,111 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 		return pages(`/library/collections/${Number(ratingKey)}/children`, {}, DEFAULT_PAGE_SIZE, { limit });
 	}
 
+	/**
+	 * One write with homeOwnerToken alone. Resolves to the reply's JSON object, or {} for an empty,
+	 * non-JSON or broken-off 2xx body (PMS answers some writes with no body); a 2xx body still on
+	 * its way when the timeout ends fails TIMEOUT, as a reply that never came does.
+	 * @param {string} method POST, PUT or DELETE
+	 */
+	async function write(method, path, params) {
+		const s = ownerSettings();
+		const target = s.base + withQuery(path, params);
+		const where = pathOnly(path);
+		let res;
+		try {
+			res = await fetchImpl(target, {
+				method,
+				headers: { Accept: 'application/json', 'X-Plex-Token': s.token, 'X-Plex-Client-Identifier': CLIENT_ID, 'X-Plex-Product': PRODUCT },
+				signal: AbortSignal.timeout(timeoutMs),
+			});
+		} catch (err) {
+			const code = err && err.name === 'TimeoutError' ? 'TIMEOUT' : 'UNREACHABLE';
+			throw failure(`Plex at ${s.where} could not be reached for ${where}: ${reasonOf(err, timeoutMs)}.`, s.token, { code });
+		}
+		if (!res.ok) {
+			release(res);
+			throw failure(`Plex answered HTTP ${res.status} for ${where}.`, s.token, { status: res.status, code: `HTTP_${res.status}` });
+		}
+		let text;
+		try {
+			text = await res.text();
+		} catch (err) {
+			if (err && err.name === 'TimeoutError') {
+				throw failure(`Plex at ${s.where} sent an unusable reply for ${where}: ${reasonOf(err, timeoutMs)}.`, s.token, { status: res.status, code: 'TIMEOUT' });
+			}
+			return {};
+		}
+		try {
+			const body = JSON.parse(text);
+			return body !== null && typeof body === 'object' ? body : {};
+		} catch (_) {
+			return {};
+		}
+	}
+
+	/**
+	 * A new playlist (never smart) holding these items. Resolves to its ratingKey as a string, or
+	 * null when the 2xx reply names none.
+	 * @param {{type: 'video'|'audio', title: string, ratingKeys: number[], machineId: string}} spec
+	 */
+	async function createPlaylist({ type, title, ratingKeys, machineId } = {}) {
+		const body = await write('POST', '/playlists', { type, title, smart: 0, uri: libraryUri(machineId, ratingKeys) });
+		const mc = body.MediaContainer;
+		const row = mc && Array.isArray(mc.Metadata) ? mc.Metadata[0] : null;
+		const rk = row ? row.ratingKey : null;
+		if (typeof rk === 'number' && Number.isFinite(rk)) return String(rk);
+		return typeof rk === 'string' && rk !== '' ? rk : null;
+	}
+
+	/** Appends these items to a playlist, in order. */
+	async function addPlaylistItems(id, ratingKeys, machineId) {
+		return write('PUT', `/playlists/${segment(id)}/items`, { uri: libraryUri(machineId, ratingKeys) });
+	}
+
+	/** One playlist's row as Plex sends it (title, playlistType, smart, addedAt), or null for none. */
+	async function playlistOf(id) {
+		let mc;
+		try {
+			mc = await ownerGet(`/playlists/${segment(id)}`);
+		} catch (err) {
+			if (err && err.status === 404) return null;
+			throw err;
+		}
+		return (Array.isArray(mc.Metadata) && mc.Metadata[0]) || null;
+	}
+
+	/**
+	 * A playlist's items in playlist order as [{ratingKey, playlistItemID}], both numbers (PMS sends
+	 * a ratingKey as a string). A row without a positive safe-integer ratingKey is left out.
+	 */
+	async function playlistItemsOf(id) {
+		const out = [];
+		for (const row of await ownerPages(`/playlists/${segment(id)}/items`)) {
+			const raw = row ? row.ratingKey : null;
+			const ratingKey = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
+			if (!Number.isSafeInteger(ratingKey) || ratingKey <= 0) continue;
+			out.push({ ratingKey, playlistItemID: Number(row.playlistItemID) });
+		}
+		return out;
+	}
+
+	async function removePlaylistItem(id, playlistItemID) {
+		return write('DELETE', `/playlists/${segment(id)}/items/${segment(playlistItemID)}`);
+	}
+
+	async function clearPlaylist(id) {
+		return write('DELETE', `/playlists/${segment(id)}/items`);
+	}
+
+	async function deletePlaylist(id) {
+		return write('DELETE', `/playlists/${segment(id)}`);
+	}
+
 	return {
 		get,
+		ownerGet,
 		pages,
+		ownerPages,
 		history,
 		sessions,
 		accounts,
@@ -369,6 +525,15 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 		playlistItems,
 		collections,
 		collectionItems,
+		write,
+		libraryUri,
+		createPlaylist,
+		addPlaylistItems,
+		playlistOf,
+		playlistItemsOf,
+		removePlaylistItem,
+		clearPlaylist,
+		deletePlaylist,
 	};
 }
 

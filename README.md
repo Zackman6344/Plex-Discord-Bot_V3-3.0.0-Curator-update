@@ -1089,7 +1089,8 @@ the channels the bot posts in. Set `PLEXBOT_COMMAND_LOG=0` to disable the comman
 
 Pages of a book are the exception: a read-along DM or private page is logged as
 `[book text not logged]`, and the read-along's bot-log lines carry only ids, error codes, counts
-and timings.
+and timings. So is a Plex Media reply line that shows a waiting-on mark, logged as
+`[waiting-on marks not logged]` (**Waiting-on marks**, under the Plex Media world).
 
 **When the PC loses Discord for a while**, the bot holds its messages, card updates and replies
 for up to about 2 minutes and sends each one within about 15 seconds of the connection coming
@@ -1392,6 +1393,10 @@ it while playing. Finishing a title also sends all of its checkpoints, so a watc
 follow live still pays out; `timesanity_strict: true` turns that off. Strict also wants everything
 before a checkpoint played where the bot can see it, in voice or in a Plex app while the bot runs,
 over any number of sittings, and a checkpoint already earned counts as everything before it heard.
+Only a slot's own checks stand for heard time, with `played` on or off: a checkpoint another
+player's collect checked is just checked, and the checkpoints before it still need their minutes
+heard. What the room had already checked at a slot's first connection with this rule in place, or
+at its first connection after a relink that kept no progress, counts as the slot's own.
 A gap under 30 seconds is forgiven. In a Plex app, which the bot looks at every 15 seconds, so is a
 seam of up to about 50 seconds between two stretches, such as a stop and resume or a Plexamp track
 change. A longer skip has to be played before the checkpoints after it count, and so does a TV
@@ -1461,9 +1466,11 @@ queued: "▶️ Queued 12 of 40 songs from `Road Trip`: the ones that still earn
 list." A song earns while it is a track of an open album or playlist part on one of those lists
 and its own check, or a checkpoint inside it, is not earned yet (an album with every track checked
 can still hold such a checkpoint). Under Timesanity Strict a track not heard yet also earns while
-a checkpoint after it waits. Only a slot connected with its items counts. When none of the songs
-earns, nothing is queued. With no slot linked to you, none that has reported its items yet, or
-Plex Media off, it queues nothing and says which.
+a checkpoint after it waits. With the slot's `played` switch on, a song whose check another
+player's collect made earns too, since playing it counts for the slot, unless the room has
+released the slot (**Collected titles**, below). Only a slot connected with its items
+counts. When none of the songs earns, nothing is queued. With no slot linked to you, none that has
+reported its items yet, or Plex Media off, it queues nothing and says which.
 
 **Items and traps.** A seed made with world 0.3.0 or later deals each list more than its unlocks
 and Wild Tickets. The [game page's Items table](apworld/plex_media/docs/en_Plex%20Media.md#items)
@@ -1657,7 +1664,8 @@ the address. Discord still makes the address itself a link. `/apmedia`
 replies are private except `apworld`'s, while the `!apmedia` forms answer in the channel, as
 `!book` does, so `!apmedia status` there shows which Plex account is linked to you. The account
 list, and the "Did you mean" answer to part of an account name, are the prefix replies that go by
-DM.
+DM. Waiting-on marks, which tell what a slot's locations hold for other players, show only in its
+own player's slash replies (**Waiting-on marks**, below).
 
 **Limits.**
 
@@ -1735,6 +1743,22 @@ DM.
   welcome, the Hinted block, the unlink question with its drop, the Send to the owner button and the
   install note. Keeping and restoring progress, a list sent to the owner, a decline and the ping
   line have no live step yet.
+- Tested offline only, as of 2026-11-26: the collected marks and the `played` switch, the heard
+  floor of a slot's own checks under Timesanity Strict, the waiting-on marks (no `LocationScouts`
+  has gone to a live room yet), the polite exit, and the Plex playlists, the bot's first writes to
+  Plex, where what Plex answers to DELETE `/playlists/{id}/items` and to GET `/playlists/{id}`, and
+  the body of its answer to the POST that makes a playlist, are not verified yet. Phase 20 of
+  [BUGTESTING.md](BUGTESTING.md) checks them, a released slot's missing collected marks and its
+  `played` answer included, though a title another player's collect checked whole shows there only
+  when its seed holds one. A released slot's goal counting every finished title and the minute's
+  check sending it, an unlink that asks nothing of a slot whose only record is which titles another
+  player's collect checked, a playlist update holding the rating key of a title deleted from the
+  library, and the `addedAt` of a playlist whose create the bot lost have no live step. The refusal
+  of `playlists on` while a slot of the same name on another watch has Plex playlists, a relink that
+  leaves the restored switch off then, a failed playlist update with its retries, and a playlist
+  deleted in Plex while an update writes to it have no live step either. A probe of the owner's Plex
+  on 2026-11-26 found that a create or an update holding a rating key Plex does not have answers 200
+  and leaves that title out.
 - `!viewqueue` still lists locked songs: each is skipped when it reaches the head of the queue. A
   song is matched as voice credit matches it, by rating key, then part id, then artist and title,
   so another recording with a locked song's artist and title is skipped as that song.
@@ -1784,7 +1808,8 @@ an `/apmedia retry`: "🟢 `ZackPlex` is connected again.", with "; 2 checks ear
 sent" when the reconnect sent checks that waited, and after a stale slot's retry either "back on
 its own seed with nothing lost" or "on the room's new seed: the old seed's progress does not carry
 over", which ends ", and what was kept from an unlink on this seed came back" when the slot picked
-up a kept record there. Lines go out at most once per `archipelagoBatchSeconds` in each
+up a kept record there. The 🚪 lines of a polite exit and the Plex playlists' ⚠️ line (both below)
+post whatever it says too. Lines go out at most once per `archipelagoBatchSeconds` in each
 channel, every line of the batch however many, and never ping anyone. While no Discord client can
 post them (a `!restart`), up to 200 lines per channel wait for 5 minutes, and the log says how many
 older ones it dropped. A player can silence their own slot with `/apmedia announce off`. The
@@ -1803,8 +1828,9 @@ the items did.
 **Unlinking a slot with progress.** `/apmedia unlink` asks first when the slot holds progress:
 checks not sent yet, banked or held by a trap, what was heard of a title, Wild Tickets, Fast
 Forwards or Remote Controls used, snacks spent, Snack Bar trades, traps waiting to hit, or a trap
-hold not over yet. A slot holding only its switches or its announce setting unlinks at once, and so
-does one that never connected. The question names what the slot holds, as in "`ZackPlex` holds
+hold not over yet. A slot holding only its switches, its announce setting or the record of which
+titles another player's collect checked unlinks at once (**Collected titles**, below), and
+so does one that never connected. The question names what the slot holds, as in "`ZackPlex` holds
 progress an unlink would drop: 1 check banked. An unlink can keep that progress 30 days, for a new
 link of this slot on the same seed, or drop it." When the owner asks about a friend's slot, that
 sentence and the kept reply name the friend: "for <@Ben>'s next link of this slot on the same seed".
@@ -1822,7 +1848,8 @@ the same Discord user (the slot's player, whoever makes the link, also when the 
 through any watch of the room. That link's reply adds "♻️ Progress kept from its unlink 2 days ago
 comes back when it connects." (", if the room is still on that seed" while the watch has not read
 its seed yet), and at its first connect the slot picks up its checks, heard stretches, items spent,
-holds, traps waiting, switches and announce setting, with no second welcome: "♻️ `ZackPlex` picked
+holds, traps waiting, switches, announce setting and which of its titles another player's collect
+checked, with no second welcome: "♻️ `ZackPlex` picked
 up its progress from before its unlink: 3 checks waiting, what was heard of 2 titles, 1 Wild Ticket
 used.", posted under the announce settings. A switch set on the new link before that connect keeps
 its new setting, even when the bot answers that it is already on or off, and so does an
@@ -1831,9 +1858,144 @@ meanwhile act once, and the Plex history watched meanwhile counts, read from whe
 had stopped. A Plexamp play made offline before the unlink and synced after it is left out when
 another slot follows the same Plex account; `/apmedia check` counts it by hand. A stale slot whose
 `/apmedia retry` takes on a seed holding a kept record picks it up the same way, and says so in its
-🟢 line. A record that cannot be saved unlinks nothing: "The
+🟢 line. A record never brings back a polite exit or the Plex playlists (below). A record that
+cannot be saved unlinks nothing: "The
 progress of `ZackPlex` could not be saved, so nothing was unlinked: the bot log has the reason." The
 bot keeps 20 records at most, the oldest dropped first.
+
+**Collected titles.** The room never says who checked a location, so the bot keeps a record of the
+checks each slot earned itself: by playing, with `/apmedia check`, with a Fast Forward, in a polite
+exit or through a trap's hold (**Giving up a slot**, below). The record begins at the slot's first
+connection after this update, after a link that brought back no kept progress, or on a new seed, and
+what the room had checked by then counts as the slot's own. A title whose every watch, track or
+finish location the room has checked, one of them without the slot earning it, was checked by
+another player's collect, and `/apmedia list` says so on its row, "• The Matrix (1999) · 2h16m ·
+collected, 8 checkpoints left", or " · collected" alone with none left, in the **💡 Hinted** block
+too, while the list's first line adds "; 1 checked by another player's collect". A collected title
+with checkpoints left to earn stays open, or locked until its unlock comes, so playing it still
+earns them and a Wild Ticket can open it; one with none left stays under done. `/apmedia status`
+counts those apart ("> 3 of 19 done, 1 of them by another player's collect, goal: finish 15."), and
+while a collected title with checkpoints left counts toward the goal it says how many do ("goal:
+finish 15 (4 so far)"). `/apmedia progress` adds " · collected" to the title's first line and
+"Another player's collect checked it; 8 checkpoints are left to earn." under its checkpoints, and
+`/apmedia check` of a collected title that sends nothing new answers "**The Matrix (1999)** counts
+as this slot's own now: another player's collect had checked it." Rights Expired can take a
+collected title with checkpoints left, since a hold takes them, and never one checked whole.
+
+**The `played` switch** (`/apmedia switch played on`, "Goal counts played titles") makes the goal
+count only the titles the slot earned itself: "The goal of `ZackPlex` now counts only titles it
+earned itself." A title another player's collect checked counts once the slot plays it, since a play
+or a check of it records its checks as the slot's own, and every finished title counts while a
+polite exit runs and once the room has released the slot. With the switch on, a title the collect
+checked whole moves out of done until it is played, `/apmedia status` reads "goal: finish 15 without
+collected titles", and `/playlist play -e` also queues a collected song whose replay counts. A goal
+already sent stays sent, and turning the switch off sends at once a goal the collected titles
+complete. With `played` on, a polite exit counts every finished title toward the goal while it runs,
+collected ones too. Once the room releases the slot and its watch hears the release, every finished
+title counts toward its goal and none shows a collected mark: the minute's check sends that goal,
+and `played` turned on then answers with "The room released it, so the goal still counts every
+finished title." added. A release the bot did not see, announced while it was stopped or while its
+watch was disconnected, stays unknown, and such a slot keeps its collected marks and the `played`
+rule. An unlink asks no keep-or-drop question when all it would drop is which titles another
+player's collect checked, and it forgets that, so after the relink every title the room had checked
+counts as the slot's own: toward its goal with `played` on, and under strict, through its checked
+checkpoints, as heard time.
+
+**Waiting-on marks.** With the slot's `waiting` switch on (`/apmedia switch waiting on`), the bot
+asks the room what the slot's unchecked locations hold, in one `LocationScouts` that makes no hint
+and leaves nothing in the room, and keeps the answer in memory only: once a seed, and again each
+time the bot is started (a `!restart` keeps it). The slot's own player's `/apmedia list`, a private
+reply, then marks each open title whose unearned locations hold another player's key item (a
+progression item): "• The Matrix (1999) · 2h16m · 🔑 2 key items for `Link` and `Zelda`", most key
+items first, three players named and the rest counted, and never which item. Their `/apmedia status`
+adds them up in one line: "> 🔑 Other players wait on 3 of your open titles: 5 key items for `Link`
+and `Zelda`." Players who have goaled or released are left out, and so are locked and done titles.
+Until the room answers, the list says "🔑 What other players wait on in your titles shows once the
+room answers: ask again in a moment.", and while the slot is not connected "🔑 What other players
+wait on shows once `ZackPlex` is connected." **The marks are a peek at what the slot's locations
+hold, so only the slot's own player sees them**: not the owner asking about the slot, not
+`!apmedia list` or `!apmedia status`, whose replies are public, and not the channel, while
+`!ap next`, which never says what a location holds, never uses them. The command log keeps
+`[waiting-on marks not logged]` in place of each line that shows one, and the bot log only says
+`Plex Media: scouted <n> locations of <slot> (kept in memory only).`
+
+**Giving up a slot.** `/apmedia leave slot:<slot>` (`!apmedia leave <slot>`) is the owner's, for any
+slot, their own or a friend's. It asks first, with the open titles counted and how long they take at
+its pace: "🚪 Give up `ZackPlex`? The bot then sends its open titles' checks itself, one title every
+15 minutes: titles somebody hinted first, then the ones other players are waiting on, then the rest.
+…" Its **Give it up** and **Cancel** buttons answer only the person who asked, while they are still
+the owner, for 10 minutes; a `!restart` keeps the question, after a stop and start of the bot a
+press says it has expired, and a press after the slot was unlinked and linked again, or moved to
+another seed, gives nothing up. Given up, the slot's first open title goes out within a minute,
+every check of it at once, Timesanity Strict or not, and then one title every 15 minutes: titles
+with a priority hint, then the other titles the **💡 Hinted** block shows, then the ones holding
+other players' key items (most first, from the room as the waiting-on marks are, and never shown),
+then the rest, each group in list order. It goes on as items open more titles, and ends by itself
+once every location on its list is checked: "🚪 `ZackPlex` has left the seed: every title on its list
+is checked (the bot sent 6 titles)." The room gets one chat line from the slot, "Leaving this seed:
+the bot sends my open titles' checks itself now, one title every 15 minutes, hinted ones first.",
+and the slot's channel a 🚪 line when it starts, once every open title is sent and when it ends,
+whatever the announce settings say. The titles post no ✅ line, and `/apmedia status` keeps naming
+the player's own last credit, with "> 🚪 Started leaving 2 hours ago: 8 titles (64 checks) sent by
+the bot." under its counts. Asked again, `/apmedia leave` says how far it got and when the next
+title goes, with **Stop leaving**: "🚪 `ZackPlex` is staying: the bot stops sending its titles
+itself." A Buffering hold in force pauses it, and the next title goes 15 minutes after the hold
+ends, or at the hold's end when no held check goes out then; a Buffering that waits for the slot's
+next check catches the next title the leave sends and holds its checks for the hold's length. A
+title whose rights are out waits until they are back, and
+nothing goes while the slot is not connected, stale or orphaned. A stop and start of the bot or a
+`!restart` picks it up at its next title's time, with no second chat line. An unlink ends it, its
+reply ending "Its polite exit stops with it.", and so does a retry onto the room's new seed, whose 🟢
+line ends "Its polite exit ended with the old seed."; a relink never resumes one. **It never sends a
+locked title's checks, spends no Wild Ticket and offers no `!release`**, and the checks it sends
+stay sent. While it leaves, the goal counts every finished title, collected ones too, so a goal the
+finished titles reach goes out at once, at its start too, and `played` turned on during it adds
+"While its polite exit runs, the goal still counts every finished title." to its answer. A stale,
+orphaned or duplicate slot cannot start one, nor can one that has not connected yet.
+
+**Plex playlists.** The `playlists` switch keeps two Plex playlists for a slot in the server owner's
+Plex account: `ZackPlex Watch`, the movies and episodes open on its list, and `ZackPlex Listen`,
+every track of an open album or playlist part that still earns, as `/playlist play -e` would queue
+it, each in list order, a title or a track once, at most 1,000 of them. Books stay out. **It is only
+for the bot owner's own slot on the server owner's Plex account (account 1), and only while
+`homeOwnerToken` is set in `config/plex.js`**: the playlists are written with that token alone,
+never with `token`, so they land in the owner's account. `/apmedia switch playlists on` refuses any
+other slot, or a blank token, with the reason, and a slot that later fails either keeps its
+playlists as they are. It also refuses a slot while a slot of the same name, in any case, on another
+watch has them on, "`ZackPlex` on watch #1 has Plex playlists on already, under the same names: turn
+them off there first.", or still has some to delete, "`ZackPlex` on watch #1 still has Plex
+playlists the bot made under the same names, waiting to be deleted: `/apmedia switch playlists off`
+there tries again." A relink that picks up kept progress with the switch on leaves it off then, and
+its ♻️ line, or the 🟢 line of a stale slot's retry that picks up the record, ends "Its Plex
+playlists stay off: `ZackPlex` on watch #1 has Plex playlists on already, under the same names."
+Turned on while the slot is connected with its items, the switch fills them about 10 seconds later;
+after that they follow the list 3 minutes after it changes (a credit, items arriving, a Wild Ticket,
+a check another player's collect made, a hold's end, `played` turned on or off), and steady
+listening still gets one update every 3 minutes. A playlist exists only while it has something in
+it. A title Plex leaves out of a playlist, one deleted from the library (Plex accepts the request
+and drops it) or one it refuses with a 4xx answer, stays out while it is open, with no more requests
+for it. A server error, a timeout or no answer ends that update instead, and the bot tries again 3
+minutes later, until an update works or three in a row have failed; after the third it waits for the
+next change. One renamed in Plex, made smart or given another type becomes the owner's: the bot
+never writes to it or deletes it again, and makes a new one under its own name. One deleted in Plex
+comes back with the next change too, so `/apmedia switch playlists off` is the way to be rid of
+them: it deletes the ones the bot made that still carry their names. A delete Plex refuses leaves
+them marked, and the bot tries again at its next start and at the next
+`/apmedia switch playlists off`; with `homeOwnerToken` blank it deletes nothing and says so. An
+unlink deletes them too ("Its Plex playlists go with it.", or with the token blank "Its Plex
+playlists stay in Plex, since deleting them needs `homeOwnerToken` in config/plex.js."), and a
+relink with the switch on makes new ones, with new rating keys, so a pin of the old pair in Plexamp
+or on the HTPC does not carry over. They are playlists of the owner's account like any other:
+`/apmedia yaml playlist:` suggests them to every builder, and a list made from one takes what it
+held then. `/apmedia status` says how they stand, as in "> Plex playlists: `ZackPlex Watch` (12
+titles) and `ZackPlex Listen` (40 songs), updated 2 minutes ago.", or that they are not made yet,
+that nothing is open, that Plex holds none of a list's open titles or songs ("Plex holds none of the
+2 open titles, so there is no `ZackPlex Watch` right now."), that the last update failed (with its
+code, and whether the bot tries again within 3 minutes or waits for the next change), that Plex did
+not show a new one as the bot's, that they are on hold and why, or that they are off with the ones
+the bot made still in Plex. Three failed updates in a row post "⚠️ `ZackPlex`: the Plex playlists
+could not be updated 3 times in a row (HTTP_503). `/apmedia switch playlists off` deletes them." in
+the channel, whatever the announce settings say.
 
 **Health, logs and files.** `!diag` and the 15-minute health check carry an `ApMedia:` line. It
 warns while `archipelagoEnabled` is off, shows an error for a refused slot, a slot whose watch is
@@ -1847,12 +2009,16 @@ status stays as it was, so the note sends no DM. The command log (`npm run logs 
 `apmedia-goal`, `apmedia-gap`, `apmedia-locked-play`, `apmedia-intro`, `apmedia-switch`,
 `apmedia-restored`, `apmedia-fastforward` and `apmedia-snackbar` lines, an `apmedia-trap` line for
 each trap with its `outcome`: `hit`, `armed` (waiting to hit), `blocked` (by a Remote Control),
-`dodged` or `fizzled`, and a `track-locked` line for each stretch of locked songs skipped in voice.
-Slot links are kept in `data/apmedia_slots.json`, with their unsent and held checks, the item
-cursor, the holds and traps at work, and the items spent and bought. Plex account links and consent
-are in `data/apmedia_accounts.json`, the progress an unlink kept in `data/apmedia_archive.json`
-(with no room address), the Plex history rows already read in `data/apmedia_marks.json`, and each
-slot's slot_data under `data/archipelago/apmedia/`. All of them are gitignored.
+`dodged` or `fizzled`, an `apmedia-leave` line for each step of a polite exit (`start`, `title`,
+`stop` or `done`), an `apmedia-lists` line for each update of the Plex playlists with its `outcome`
+(`synced`, `failed`, `held` or `removed`), and a `track-locked` line for each stretch of locked
+songs skipped in voice. Slot links are kept in `data/apmedia_slots.json`, with their unsent and
+held checks, the item cursor, the holds and traps at work, the items spent and bought, the record
+of the checks each slot earned itself, a polite exit under way and the ids of its Plex playlists.
+Plex account links and consent are in `data/apmedia_accounts.json`, the progress an unlink kept in
+`data/apmedia_archive.json` (with no room address), the Plex history rows already read in
+`data/apmedia_marks.json`, and each slot's slot_data under `data/archipelago/apmedia/`. All of
+them are gitignored.
 
 **Building and testing the world.** `npm run build:apworld` writes `dist/plex_media.apworld`
 (gitignored), the same file `/apmedia apworld` attaches. `npm run test:apworld` runs
@@ -1888,16 +2054,17 @@ unlike `/config`'s first-run bootstrap.
 | `/apmedia progress [title] [slot]` | The bound player, or the owner | Where a title stands and what holds it back. With no title, every title a gap holds back, then up to five titles to watch next. |
 | `/apmedia account [user] [plex] [shared]` | Owner; anyone, for `plex:none` on themselves | No user: the server's Plex accounts. A user alone: who they are linked to. A user and a Plex name (in full) or id: links them, and they get Accept and Decline buttons. An account already linked to someone else needs `shared:True`. `plex:none` unlinks them, and on its own takes back your own link. |
 | `/apmedia link <slot> [user] [watch]` | Anyone, for a slot they hold the `!ap claim` on or nobody holds; the owner, for anyone | Ties a Plex Media slot of a watched room to a Discord user. A link for yourself takes the slot's `!ap claim` when nobody holds it and the room, read already, has the slot, and the reply's 📌 line names the pings the claim starts with and the commands that change them; a link the game then refuses gives the claim back. A player is refused a slot someone else has claimed, naming them and the `!ap unclaim` that frees it, and asked to claim the slot first while its room has not been read. The owner's link for someone else claims nothing. Without `watch:` the room is the one where they claimed the slot, unless another watched room has a slot of that name too, the only room watched, or for a player with no claim the one room that has the slot once every room has been read. A player with no claim is told when no watched room has a Plex Media slot of that name, and gets the `!ap claim` of the one room not read yet when no room read so far has it, or who holds that claim there; anything else is asked back with the watches' ids. The reply says when progress an unlink kept comes back (**Unlinking a slot with progress**, above). |
-| `/apmedia unlink <slot>` | The bound player, or the owner | Drops the link. A slot holding progress is asked about first, with **Unlink, keep 30 days** and **Unlink and drop** for the asker (on `!`, `!apmedia unlink <slot> keep` or `drop`); dropped, its unsent checks go with it, and the reply says how many. See **Unlinking a slot with progress**, above. |
+| `/apmedia unlink <slot>` | The bound player, or the owner | Drops the link. A slot holding progress is asked about first, with **Unlink, keep 30 days** and **Unlink and drop** for the asker (on `!`, `!apmedia unlink <slot> keep` or `drop`); dropped, its unsent checks go with it, and the reply says how many. It also ends a polite exit and deletes the slot's Plex playlists, and the reply says so. See **Unlinking a slot with progress**, above. |
 | `/apmedia retry [slot]` | The bound player, or the owner | Reconnects a refused, stale or orphaned slot. A stale one takes on the seed the room is on when it connects: another seed starts it over, and its own seed picks up where it left off. An orphaned one reconnects only on watch `#0`, once its Archipelago settings in `/config` are complete again, since no other watch number comes back. |
-| `/apmedia status [slot] [user]` | Anyone, for their own slots; the owner, for anyone's, and for every slot when nothing is named | Per slot: titles done, the goal, ready and locked counts, checks waiting or banked, Wild Tickets, Fast Forwards and Remote Controls on hand, the snacks and the Snack Bar's trades left, a Buffering or Rights Expired hold with the checks it holds, a trap at work, traps waiting to hit, the connection, the Plex account, how far the last Plex session got, and the last credit. A 🚧 line counts the titles whose checkpoints a gap holds back (`/apmedia progress` lists them), and a `Switches on:` line names the slot's switches that are on, `(from the YAML)` for one the seed turned on. |
-| `/apmedia list [show] [slot]` | The bound player, or the owner | `ready` (the default), `locked` or `done` titles, grouped by show, album, playlist and kind, each with its runtime. A playlist part's row names its first three songs and counts the rest: "• Road Trip Part 2 (Song D, Song E and Song F) · 9m". A locked title names the item that opens it, and which copy when it is not the first ("opened by Road Trip: Next 3 Songs (the 2nd)"), 💡 marks one somebody hinted, and ⛔ one whose rights Rights Expired took, until when. While Buffering runs, every page has a ⏳ line under the counts with the checks it holds. The ready and locked views open with a **💡 Hinted** block of every title somebody hinted (**Hints**, above). A long list gets ◀ ▶ buttons that only the asker can use, for 30 minutes after their last use. |
+| `/apmedia status [slot] [user]` | Anyone, for their own slots; the owner, for anyone's, and for every slot when nothing is named | Per slot: titles done, the goal, ready and locked counts, checks waiting or banked, Wild Tickets, Fast Forwards and Remote Controls on hand, the snacks and the Snack Bar's trades left, a Buffering or Rights Expired hold with the checks it holds, a trap at work, traps waiting to hit, the connection, the Plex account, how far the last Plex session got, and the last credit. The counts line says how many done titles another player's collect checked ("3 of 19 done, 1 of them by another player's collect") and reads the goal as the game counts it: "goal: finish 15 (4 so far)" while a collected title with checkpoints left counts toward it, "goal: finish 15 without collected titles" under the `played` switch (**Collected titles**, above). A 🚪 line says how far a polite exit got (**Giving up a slot**, above), and for the slot's own player, in a slash reply, a 🔑 line adds up what other players wait on in its open titles (**Waiting-on marks**, above). A 🚧 line counts the titles whose checkpoints a gap holds back (`/apmedia progress` lists them), a `Plex playlists:` line after the Plex account says how the slot's Plex playlists stand (**Plex playlists**, above), and a `Switches on:` line names the slot's switches that are on, `(from the YAML)` for one the seed turned on. |
+| `/apmedia list [show] [slot]` | The bound player, or the owner | `ready` (the default), `locked` or `done` titles, grouped by show, album, playlist and kind, each with its runtime. A playlist part's row names its first three songs and counts the rest: "• Road Trip Part 2 (Song D, Song E and Song F) · 9m". A locked title names the item that opens it, and which copy when it is not the first ("opened by Road Trip: Next 3 Songs (the 2nd)"), 💡 marks one somebody hinted, and ⛔ one whose rights Rights Expired took, until when. A title another player's collect checked ends " · collected, 8 checkpoints left", or " · collected" with none left, in the **💡 Hinted** block too, and the first line counts them (**Collected titles**, above). With the slot's `waiting` switch on, its own player's slash list marks each open title holding other players' key items, " · 🔑 2 key items for `Link` and `Zelda`", which no `!apmedia list` reply and nobody else's list shows (**Waiting-on marks**, above). While Buffering runs, every page has a ⏳ line under the counts with the checks it holds. The ready and locked views open with a **💡 Hinted** block of every title somebody hinted (**Hints**, above). A long list gets ◀ ▶ buttons that only the asker can use, for 30 minutes after their last use. |
 | `/apmedia check <title> [at] [slot]` | The bound player, or the owner | Counts a title by hand: finished, or with `at:` (`45m`, `1h30m`, `1:30:00`) its checkpoints up to that time. |
 | `/apmedia redeem <title> [slot]` | The bound player | Spends a Wild Ticket on a locked title. On a show it opens the episodes of that title's step, and on a playlist that one part, while its unlock's copies go on counting from part 1. |
 | `/apmedia ff <title> [slot]` | The bound player | Spends a Fast Forward on a title: its first checkpoint not earned yet, at any distance, or under `timesanity_strict` the next 10 minutes counted as heard. Never a watch, a track or a finish. |
 | `/apmedia snackbar [buy] [slot]` | The bound player | The slot's snacks, the Snack Bar's price and the trades left; with `buy:`, one trade for a Fast Forward or a Remote Control. A Remote Control bought while a trap is at work goes straight to it. |
 | `/apmedia announce <on\|off> [slot]` | The bound player | Turns the slot's lines in the channel on or off. Refusals and other problems are posted either way. |
-| `/apmedia switch [name] [on] [slot]` | The bound player | The slot's opt-ins. With no name it lists each switch and what it does, with a name alone it shows that one, and with `on:` (prefix: `on`, `off`, `yes`, `no`, `true`, `false`, `1` or `0`) it sets it. The one switch so far is `intro` (also `skip intro`), **Skip Intro as heard** (**Timesanity**, above). `name:` is suggested as you type, with each switch's state. |
+| `/apmedia switch [name] [on] [slot]` | The bound player | The slot's opt-ins. With no name it lists each switch and what it does, with a name alone it shows that one, and with `on:` (prefix: `on`, `off`, `yes`, `no`, `true`, `false`, `1` or `0`) it sets it. The switches are `intro` (also `skip intro`), **Skip Intro as heard** (**Timesanity**, above); `played` (also `played only`), the goal counts only titles the slot earned itself (**Collected titles**, above); `waiting` (also `waiting for`), waiting-on marks in the player's private list and status (**Waiting-on marks**, above); and `playlists` (also `plex playlists`), the two Plex playlists, for the bot owner's own slot only (**Plex playlists**, above). `name:` is suggested as you type, with each switch's state. |
+| `/apmedia leave <slot>` | Owner | Gives up a slot in its seed, the owner's own or a friend's. It asks first, with **Give it up** and **Cancel**; given up, the bot sends the slot's open titles' checks itself, one title every 15 minutes in the question's order (hinted titles first, then the ones other players are waiting on, then the rest), as items open more. The room gets one chat line, and the slot's channel a line when it starts, when every open title is sent and when it ends. Asked again, it says how far it got, with **Stop leaving**. Buffering pauses it, a title whose rights are out waits, and nothing goes while the slot is not connected; an unlink or a retry onto a new seed ends it. It offers no `!release` and spends no Wild Ticket. See **Giving up a slot**, above. |
 | `/apmedia help` | Anyone | The sub-help that `!apmedia ?` shows, privately. |
 
 Where the slot is optional, leaving it out picks your only linked slot; `status` then shows all of
@@ -1928,6 +2095,7 @@ not (a trap's own pause counts as not listening).
 !apmedia ff <title> [slot=x]
 !apmedia snackbar [buy fast-forward | buy remote-control] [slot]
 !apmedia announce on|off [slot]
+!apmedia leave <slot>
 !apmedia account [@user <name|id|none>] [shared=yes]
 !apmedia account none
 ```

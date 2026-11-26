@@ -2725,6 +2725,41 @@ function describeSlot(watchId, name) {
 }
 
 /**
+ * Whether one slot of a watch's room goaled or released, for the Plex Media game: a released slot's
+ * checks all count as its own. Read straight off the client, never through resolveSlot, which
+ * answers a finished slot with no slot id. A release announced while the bot was down, or while
+ * this watch was disconnected, stays unknown (restoreReleases).
+ * @returns {{goaled: boolean, released: boolean}|null} null without a client, or for a slot the
+ *   room does not name
+ */
+function slotFinished(watchId, slotName) {
+    const state = states.get(Number(watchId));
+    const client = state ? state.client : null;
+    if (!client) return null;
+    const slotId = client.slotIdFor(client.canonicalSlotName(slotName));
+    if (slotId === null || slotId === undefined) return null;
+    return { goaled: client.hasGoaled(slotId), released: client.hasReleased(slotId) };
+}
+
+/**
+ * The slot numbers nothing can help any more, for the Plex Media waiting-on marks: every slot that
+ * goaled or released, and every item-link group all of whose members did, the rule hints use
+ * (goesNowhere). finishedSlots also counts fully checked slots, which may still wait on an item.
+ * @returns {Set<number>|null} null without a client
+ */
+function doneSlots(watchId) {
+    const state = states.get(Number(watchId));
+    const client = state ? state.client : null;
+    if (!client) return null;
+    const done = goaledOrReleased(client);
+    const out = new Set(done);
+    for (const group of (client.slotGroups || new Map()).keys()) {
+        if (goesNowhere(client, group, done)) out.add(group);
+    }
+    return out;
+}
+
+/**
  * Hear about watches being added, removed, restarted, re-pointed at another room, or dropped by
  * turning archipelagoEnabled off. Called after the change, so getWatch already answers for the
  * new state.
@@ -2816,6 +2851,8 @@ module.exports = {
     listWatches,
     getWatch,
     describeSlot,
+    slotFinished,
+    doneSlots,
     onWatchChange,
     getStatus,
     describeTarget,

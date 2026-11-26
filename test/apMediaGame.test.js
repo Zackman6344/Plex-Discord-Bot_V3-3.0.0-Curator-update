@@ -1890,7 +1890,7 @@ test('list groups the titles, marks outstanding hints, and status reports the la
 	]);
 	const ready = h.game.list(key, 'ready');
 	assert.ok(ready.ok, ready.message);
-	assert.deepStrictEqual(ready.totals, { ready: 3, locked: 16, done: 0, total: 19 });
+	assert.deepStrictEqual(ready.totals, { ready: 3, locked: 16, done: 0, total: 19, collected: 0 });
 	assert.deepStrictEqual(ready.groups.map((g) => g.name), ['Movies']);
 	const matrix = ready.groups[0].rows.find((r) => r.title === 'The Matrix (1999)');
 	assert.deepStrictEqual([matrix.hinted, matrix.hintedFor, matrix.runtime], [true, ['Bob'], '2h16m']);
@@ -2561,6 +2561,38 @@ test('a Rights Expired with no title open to lose says so and takes no burst pla
 	assert.deepStrictEqual(h.events.filter((e) => e.kind === 'apmedia-trap').map((e) => [e.trap, e.outcome]), [
 		['rights_expired', 'fizzled'], ['rewind', 'blocked'], ['intermission', 'armed'],
 	]);
+});
+
+// I24: a title another player's collect checked with checkpoints left has credit a hold can take,
+// and one checked whole has none, whatever the played switch says.
+test('a Rights Expired can take a collected title with checkpoints left, never one checked whole', async (t) => {
+	const h = await trapSetup(t);
+	const key = await linkSlot(h);
+	h.server.checkFromElsewhere(1, [loc(47)]);
+	await waitFor(() => runtime(h, key).checked.has(loc(47)), 'the Matrix\'s watch id checked elsewhere');
+	for (const rk of [2002, 2003]) await h.game._internal.handleEvent(historyEvent(rk));
+	await h.game._internal.idle();
+	await trapPosts(h);
+	await sendItems(h, key, [TRAP('rights_expired')]);
+	assert.deepStrictEqual(binding(h, key).expired, { [MATRIX_KEY]: h.clock + 45 * MIN_MS });
+	assert.deepStrictEqual(await trapPosts(h), [
+		`${E.expired} \`ZackPlex\` got Rights Expired from \`Watcher\`: the checks of **The Matrix (1999)** wait until ${stampOf(h.clock + 45 * MIN_MS)}.`,
+	]);
+});
+
+test('a Rights Expired with only titles checked whole by another player\'s collect open under played finds none to lose', async (t) => {
+	const h = await trapSetup(t);
+	const key = await linkSlot(h);
+	assert.ok((await h.game.setSwitch(key, 'played', 'on')).ok);
+	h.server.checkFromElsewhere(1, MATRIX.ids);
+	await waitFor(() => MATRIX.ids.every((id) => runtime(h, key).checked.has(id)), 'the Matrix checked elsewhere');
+	for (const rk of [2002, 2003]) await h.game._internal.handleEvent(historyEvent(rk));
+	await h.game._internal.idle();
+	assert.strictEqual(row(h, key).ready, 1, 'the Matrix reads open under played');
+	await trapPosts(h);
+	await sendItems(h, key, [TRAP('rights_expired')]);
+	assert.deepStrictEqual(binding(h, key).expired, {});
+	assert.deepStrictEqual(await trapPosts(h), [`${E.expired} \`ZackPlex\` got Rights Expired from \`Watcher\`, but none of its titles is open to lose.`]);
 });
 
 test('a voice trap with 20 traps waiting already fizzles before the burst count and a kept Remote Control, and its batch makes and takes room as it goes', async (t) => {

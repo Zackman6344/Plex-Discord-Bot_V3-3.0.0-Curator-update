@@ -90,14 +90,17 @@ const ICON = Object.freeze({
 	connected: '\u{1F7E2}',
 	restored: '\u267B\uFE0F',
 	open: '\u25B6\uFE0F',
+	key: '\u{1F511}',
+	leave: '\u{1F6AA}',
 });
 const ELLIPSIS = '\u2026';
 // What an unlink with keep hands to the slot's next link on the same seed. speedRestore is left
-// out: the unlink put the speed back.
+// out: the unlink put the speed back. So are a polite exit and the Plex playlists: a relink makes
+// new playlists, and never resumes a leave.
 const KEPT_FIELDS = Object.freeze([
 	'pending', 'banked', 'held', 'redeemed', 'wildUsed', 'goalSent', 'welcomed', 'lastCredit', 'backfillSeed', 'heard',
 	'itemsSeen', 'holdUntil', 'holdMs', 'expired', 'armed', 'ffUsed', 'rcUsed', 'snackSpent', 'bought', 'trades', 'told',
-	'announce', 'switches',
+	'announce', 'switches', 'own', 'ownNoted', 'ownSeed', 'ownAt',
 ]);
 // AP's HintStatus, as helpers/archipelagoMonitor.js names it: the receiver does not want the item
 // (avoid), or wants it first (priority).
@@ -140,6 +143,15 @@ const TICK_MS = MINUTE_MS;
 const TRACK_START_MS = 3000;
 const SENDERS_SHOWN = 5;
 const BUY = Object.freeze({ fastForward: 'Fast Forward', remoteControl: 'Remote Control' });
+// A polite exit (I31) sends one whole title this often, whatever the slot's list holds (D26).
+const LEAVE_EVERY_MS = 15 * MINUTE_MS;
+// The room's one chat line for it. ApMediaClient.say refuses a line MultiServer would run as a command.
+const LEAVE_SAY = 'Leaving this seed: the bot sends my open titles\' checks itself now, one title every 15 minutes, hinted ones first.';
+// The Plex playlists (I18) follow a change this long after the first one, and the switch turned on,
+// or a playlist found gone, this soon.
+const LISTS_WAIT_MS = 3 * MINUTE_MS;
+const LISTS_SOON_MS = 10000;
+const LISTS_FAILURES_NOTICE = 3;
 
 function errText(err) {
 	return (err && err.message) || String(err);
@@ -478,6 +490,9 @@ function namesLocation(entry, name) {
  * @param {object} [options.bookmarks] helpers/bookmarks.js
  * @param {object} [options.catalogStore] helpers/bookCatalogStore.js
  * @param {object} [options.apworld] helpers/apworldBuild.js: installedApworldPath, checkInstalled
+ * @param {object} [options.plexLists] helpers/apMediaPlexLists.js createPlexLists(): titles, sync,
+ *   remove; made over the game's PMS reader on first use otherwise
+ * @param {object} [options.plexConfig] config/plex.js, read per call for homeOwnerToken
  * @param {{setTimeout: Function, clearTimeout: Function}} [options.timers] announcement batching
  * @param {object|Function} [options.trapRunner] helpers/apMediaTraps.js createTrapRunner(): listening,
  *   apply, end, restore, stop; or a function that makes one from createTrapRunner's options, onEnd
@@ -511,6 +526,8 @@ function createGame(options = {}) {
 	const bookmarks = () => dep('bookmarks', () => require('./bookmarks.js'));
 	const catalogStore = () => dep('catalogStore', () => require('./bookCatalogStore.js'));
 	const apworld = () => dep('apworld', () => require('./apworldBuild.js'));
+	// One per process: the sync module keeps per-instance state (the machine id, the per-item path).
+	const plexLists = () => dep('plexLists', () => require('./apMediaPlexLists.js').createPlexLists({ pms: pms(), logger: log() }));
 	const timers = () => dep('timers', () => ({ setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h) }));
 	const trapTimers = () => dep('trapTimers', () => ({
 		setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -559,6 +576,8 @@ function createGame(options = {}) {
 	const flying = new Map();
 	// Effects started outside the queue (a Remote Control ending a pause, a speed put back).
 	const trapWork = new Set();
+	// Every Plex playlists run (plan, sync, its answer) and removal in flight; awaited by _internal.listsIdle.
+	const listsWork = new Set();
 	// Binding key -> the speed record apMediaEnabled off handed to the runner, until the runner says
 	// that speed is back. A restore it had to put off (the book's session still starting) dies with
 	// its stop() unsaid, and that record waits for the next start.
@@ -602,6 +621,16 @@ function createGame(options = {}) {
 		for (let round = 0; round < 100; round++) {
 			await idle();
 			const busy = [...trying.values(), ...trapWork];
+			if (!busy.length) return;
+			await Promise.all(busy);
+		}
+	}
+
+	/** Tests: until the queue and every Plex playlists run and removal started outside it are done. */
+	async function listsIdle() {
+		for (let round = 0; round < 100; round++) {
+			await idle();
+			const busy = [...listsWork];
 			if (!busy.length) return;
 			await Promise.all(busy);
 		}
@@ -722,6 +751,17 @@ function createGame(options = {}) {
 				heardTimer: null,
 				holdTimer: null,
 				speedTimer: null,
+				// b.own decoded, and the text it was decoded from (I24).
+				own: null,
+				ownText: null,
+				// The seed's one LocationScouts answer, and the scout in flight (I26): memory only.
+				scout: null,
+				scouting: null,
+				// The Plex playlists' throttled sync {handle, at, retry: a failed sync's retry}, the run in
+				// flight and the last removal (I18).
+				listsTimer: null,
+				listsBusy: null,
+				listsRemoving: null,
 				// The trap the runner is playing for this slot's player, until it says the trap ended: a
 				// pause {kind, until, id}, or a commercial clip {kind, until: null, clip: true, id}; id is
 				// the runner's for the effect, null when it gave none.
@@ -768,6 +808,8 @@ function createGame(options = {}) {
 		rt.checkedSeed = null;
 		rt.counts = null;
 		rt.notes = [];
+		rt.scout = null;
+		rt.scouting = null;
 		forgetHeard(rt);
 	}
 
@@ -977,7 +1019,8 @@ function createGame(options = {}) {
 		}
 		if (room && tell && TELL_SOURCES.has(event.source)) {
 			const gap = credit.firstGap(r.heard, { floorMs });
-			// earnedFloor lifts the reach to the furthest earned checkpoint, so every one past it is unearned.
+			// A checkpoint past the slot's own floor can be checked already (another player's collect):
+			// tellGaps' standing leaves those out of its held-back list.
 			const heldBack = gap ? credit.entryLocations(hit.entry).checkpoints.filter((cp) => cp.atMs > gap.reachMs && cp.atMs <= gap.furthestMs) : [];
 			if (heldBack.length) rt.gapsToTell.set(entryKey, { entry: hit.entry, gap, prevSeen: hit.prevSeen });
 		}
@@ -991,25 +1034,135 @@ function createGame(options = {}) {
 		return !!rt.counts && credit.isUnlocked(entry, rt.counts, b.redeemed);
 	}
 
-	// An earned checkpoint stands for everything before it heard, so progress from before this rule,
-	// ranges lost with a crash, and a time credited by hand all carry on from its mark.
-	function earnedFloor(b, rt, entry, earned = earnedIds(b, rt)) {
-		let floor = 0;
+	// A checkpoint the slot earned itself stands for everything before it heard, so progress from
+	// before this rule, ranges lost with a crash, and a time credited by hand all carry on from its
+	// mark. One another player's collect checked stands for nothing heard.
+	function earnedFloor(b, rt, entry, floor = floorIds(b, rt)) {
+		let reach = 0;
 		for (const cp of credit.entryLocations(entry).checkpoints) {
-			if (cp.atMs > floor && earned.has(cp.id)) floor = cp.atMs;
+			if (cp.atMs > reach && floor.has(cp.id)) reach = cp.atMs;
 		}
-		return floor;
+		return reach;
 	}
 
-	/** Every location the slot has earned: checked by the room, waiting to send, banked or held by a trap. */
+	/**
+	 * Every location the slot has earned: checked by the room, another player's collect included,
+	 * waiting to send, banked or held by a trap. floorIds holds the slot's own.
+	 */
 	function earnedIds(b, rt) {
 		return union(rt && rt.checked, b.pending, b.banked, b.held);
 	}
 
+	/** A credit's time as the store keeps it in lastCredit.at, 0 for none. */
+	function creditTime(at) {
+		const n = at === null || at === undefined || at === '' ? NaN : Number(at);
+		return Number.isFinite(n) && n >= 0 ? n : 0;
+	}
+
+	function lastCreditAt(b) {
+		return creditTime(b && b.lastCredit ? b.lastCredit.at : null);
+	}
+
+	/**
+	 * Own that the next Connected seeds again: own from another seed than `seed`, or one whose ownAt no
+	 * longer matches lastCredit.at, which only code that keeps no own (a rollback to an older version)
+	 * leaves behind. An own with no tag reads as before.
+	 */
+	function ownBehind(b, seed = b.seedName) {
+		if (typeof b.own !== 'string') return false;
+		if (b.ownSeed && seed && b.ownSeed !== seed) return true;
+		// Not only a later time: a history row that code's poll read late carries an older one.
+		return typeof b.ownAt === 'number' && lastCreditAt(b) !== b.ownAt;
+	}
+
+	/**
+	 * The tags a patch that writes own writes beside it: own's seed, and the lastCredit.at the patch
+	 * leaves. An own behind keeps the ones it has, so the next Connected still finds it out of date.
+	 */
+	function ownTags(b, at) {
+		return ownBehind(b) ? {} : { ownSeed: b.seedName, ownAt: at };
+	}
+
+	/**
+	 * Whether own is known (I24): a stored text, unless it is tagged with another seed than the
+	 * binding's. A rollback can carry the old seed's own onto a new one, and the slot credits through
+	 * the cached slot_data before the Connected that seeds own again.
+	 */
+	function ownKnown(b) {
+		return typeof b.own === 'string' && !(b.ownSeed && b.seedName && b.ownSeed !== b.seedName);
+	}
+
+	/** The location ids the slot earned itself (I24), decoded once per stored text; null while own is unknown. */
+	function ownSet(b, rt) {
+		if (!ownKnown(b)) return null;
+		if (rt && rt.own && rt.ownText === b.own) return rt.own;
+		const own = credit.unpackIds(b.own);
+		if (rt) {
+			rt.own = own;
+			rt.ownText = b.own;
+		}
+		return own;
+	}
+
+	/**
+	 * The slot's own checks with what waits to send, is banked or held; while own is unknown every
+	 * earned id, as before own was recorded.
+	 */
+	function floorIds(b, rt) {
+		const own = ownSet(b, rt);
+		return own ? union(own, b.pending, b.banked, b.held) : earnedIds(b, rt);
+	}
+
+	/**
+	 * Whether the room released the slot, as its watch heard it. A missing accessor, a throw or no
+	 * answer reads false, and so does a slot that only goaled: a release the bot did not see stays
+	 * unknown.
+	 */
+	function releasedOf(b) {
+		try {
+			const mon = monitor();
+			const f = typeof mon.slotFinished === 'function' ? mon.slotFinished(b.watchId, b.slot) : null;
+			return !!f && f.released === true;
+		} catch (_) {
+			return false;
+		}
+	}
+
 	// Each set copies every id the room checked, and a seed late in its run holds thousands: a caller
-	// that reads many titles' standing builds them once and hands them to each.
+	// that reads many titles' standing builds them once and hands them to each. floor reads no checked
+	// id while own is known, so building them walks rt.checked twice either way.
 	function slotSets(b, rt) {
-		return { checked: union(rt && rt.checked, b.pending), earned: earnedIds(b, rt) };
+		const earned = earnedIds(b, rt);
+		const own = ownSet(b, rt);
+		return { checked: union(rt && rt.checked, b.pending), earned, own, floor: own ? floorIds(b, rt) : earned, released: releasedOf(b) };
+	}
+
+	/**
+	 * A title another player's collect checked: every main location checked by the room while the
+	 * slot's own record lacks one of them. Never while own is unknown or once the room released the
+	 * slot, whose checks then all read as its own.
+	 */
+	function isCollected(b, entry, sets) {
+		if (!sets || !(sets.own instanceof Set) || sets.released) return false;
+		const main = credit.entryLocations(entry).main;
+		return main.length > 0 && main.every((id) => sets.checked.has(id)) && main.some((id) => !sets.own.has(id));
+	}
+
+	function collectedLeft(entry, sets) {
+		return credit.entryLocations(entry).checkpoints.filter((cp) => !sets.earned.has(cp.id)).length;
+	}
+
+	/**
+	 * One title's status as every reader of it shows it (I24): a collected title credit.entryStatus
+	 * reads done is open or locked again while it has checkpoints left to earn, or with `played` on.
+	 * @returns {{status: 'ready'|'locked'|'done', collected: boolean, left: number}}
+	 */
+	function classify(b, entry, counts, sets, index = indexFor(b)) {
+		const raw = credit.entryStatus(entry, counts, b.redeemed, sets.checked);
+		if (raw !== 'done' || !isCollected(b, entry, sets)) return { status: raw, collected: false, left: 0 };
+		const left = collectedLeft(entry, sets);
+		if (left === 0 && !switchOn(b, 'played', index)) return { status: 'done', collected: true, left };
+		return { status: credit.isUnlocked(entry, counts, b.redeemed) ? 'ready' : 'locked', collected: true, left };
 	}
 
 	// --- lines for a title that is not earning ---------------------------------------------------
@@ -1118,7 +1271,8 @@ function createGame(options = {}) {
 		// An untold reach (toldAt 0, from keepLockedReach) is no line told.
 		if (pair && pair[1] > 0 && sameSitting(pair[1], prevSeen)) return;
 		const s = standing(b, hit.entry);
-		// A title the room has checked (another player's collect) reads done everywhere, and redeem refuses it.
+		// A title another player's collect checked reads done only while it has no checkpoint left to
+		// earn and `played` is off, and redeem refuses only that one.
 		if (!s || s.status !== 'locked' || !s.text.opener) return;
 		const line = lockedLine(b, s);
 		if (!allowLine(b, rt, key, line)) return;
@@ -1339,7 +1493,8 @@ function createGame(options = {}) {
 	/**
 	 * Where a slot stands with one title, read without a Plex call, a patch or a runtime heard copy.
 	 * @param {Map|null} hints hintedEntries(b, index), read once by a caller that asks for many titles
-	 * @param {{checked: Set<number>, earned: Set<number>}|null} sets slotSets(b, rt), the same way
+	 * @param {object|null} sets slotSets(b, rt), the same way: never one built by hand, since the
+	 *   status reads its own and released, and the heard floor its floor
 	 * @param {boolean} commands false: s.text leaves its commands out (standingText)
 	 * @returns {object|null} null without an index or for an entry outside it
 	 */
@@ -1358,12 +1513,13 @@ function createGame(options = {}) {
 		if (!positions.has(entry)) return null;
 		const rt = runtimes.get(b.key) || null;
 		const { counts, known } = countsFor(rt, index);
-		const { checked, earned } = sets || slotSets(b, rt);
+		const read = sets || slotSets(b, rt);
+		const { checked, earned } = read;
 		const entryKey = contracts.entryKey(entry);
 		const ref = refOf(entry, positions);
 		const where = credit.entryLocations(entry);
 		const cps = where.checkpoints;
-		const status = credit.entryStatus(entry, counts, b.redeemed, checked);
+		const { status, collected, left } = classify(b, entry, counts, read, index);
 		const point = (cp) => ({ minute: cp.minute, atMs: cp.atMs, id: cp.id });
 		const nextCp = cps.find((cp) => !earned.has(cp.id)) || null;
 		let opener = null;
@@ -1378,7 +1534,7 @@ function createGame(options = {}) {
 		}
 		let tracks = null;
 		if (entry.k === 'album' || entry.k === 'mix') tracks = { done: where.main.filter((id) => checked.has(id)).length, total: where.main.length };
-		const floorMs = earnedFloor(b, rt, entry, earned);
+		const floorMs = earnedFloor(b, rt, entry, read.floor);
 		let heard = null;
 		let fix = null;
 		if (index.strict) {
@@ -1420,8 +1576,8 @@ function createGame(options = {}) {
 			runtimeMs: where.durationMs,
 			status,
 			known,
-			collected: false,
-			collectedLeft: null,
+			collected,
+			collectedLeft: collected ? left : null,
 			opener,
 			checkpoints: { total: cps.length, earned: cps.filter((cp) => earned.has(cp.id)).length, next: nextCp ? point(nextCp) : null },
 			tracks,
@@ -1484,24 +1640,40 @@ function createGame(options = {}) {
 	/**
 	 * Location ids earned by one binding: new ones go out (unlocked), wait for a trap's hold to end
 	 * (Buffering, or the title's Rights Expired), wait in the bank (locked, or the inventory is not
-	 * known yet) or are dropped (locked under 'ignore').
-	 * @returns {{sent: number, held: number, banked: number, dropped: number, provisional: boolean,
-	 *   entries: string[], until: number|null}} until: when the last of the held ones goes out
+	 * known yet) or are dropped (locked under 'ignore'). What it sends, holds and banks joins the
+	 * slot's own record (I24), and so do replayed ids: ones the room had checked already (another
+	 * player's collect) that own lacks, with the inventory known only those of an open title. While
+	 * the inventory is unknown, what it adds to own is noted in ownNoted for the next items to settle.
+	 * @param {{quiet?: boolean}} [opts] quiet: no line per title, and lastCredit stays the player's own
+	 *   (a polite exit)
+	 * @returns {{sent: number, held: number, banked: number, dropped: number, replayed: number,
+	 *   provisional: boolean, entries: string[], until: number|null}} until: when the last of the held
+	 *   ones goes out; replayed: the ids recorded in own that the room had checked
 	 */
-	function creditIds(b, index, ids, at, source) {
+	function creditIds(b, index, ids, at, source, { quiet = false } = {}) {
 		const rt = runtimeOf(b.key);
 		const pending = new Set(b.pending);
 		const banked = new Set(b.banked);
 		const held = new Set(b.held);
+		const known = !!rt.counts;
+		const own = ownSet(b, rt);
 		const fresh = [];
+		const replayed = [];
 		for (const raw of ids) {
 			const id = Number(raw);
-			if (!Number.isSafeInteger(id) || id <= 0 || rt.checked.has(id) || pending.has(id) || banked.has(id) || held.has(id) || fresh.includes(id)) continue;
+			if (!Number.isSafeInteger(id) || id <= 0) continue;
+			if (rt.checked.has(id)) {
+				if (own && !own.has(id) && !replayed.includes(id) && (!known || openAt(b, rt, index, id))) replayed.push(id);
+				continue;
+			}
+			if (pending.has(id) || banked.has(id) || held.has(id) || fresh.includes(id)) continue;
 			fresh.push(id);
 		}
-		const known = !!rt.counts;
-		const out = { sent: 0, held: 0, banked: 0, dropped: 0, provisional: !known, entries: [], until: null };
-		if (!fresh.length) return out;
+		const out = { sent: 0, held: 0, banked: 0, dropped: 0, replayed: replayed.length, provisional: !known, entries: [], until: null };
+		if (!fresh.length) {
+			if (replayed.length) keepReplayed(b, rt, index, own, replayed);
+			return out;
+		}
 		const t = now();
 		const groups = byEntry(index, fresh);
 		const sendable = [];
@@ -1520,10 +1692,21 @@ function createGame(options = {}) {
 		out.held = hold.length;
 		out.banked = bank.length;
 		out.dropped = dropped;
-		if (!send.length && !bank.length && !hold.length) return out;
+		if (!send.length && !bank.length && !hold.length) {
+			if (replayed.length) keepReplayed(b, rt, index, own, replayed);
+			return out;
+		}
 		const title = out.entries[0];
-		Object.assign(fields, { pending: [...b.pending, ...send], banked: [...b.banked, ...bank], lastCredit: { at, title } });
+		Object.assign(fields, { pending: [...b.pending, ...send], banked: [...b.banked, ...bank] });
+		if (!quiet) fields.lastCredit = { at, title };
 		if (hold.length) fields.held = [...b.held, ...hold];
+		if (own) {
+			const added = [...send, ...hold, ...bank, ...replayed].filter((id) => !own.has(id));
+			if (added.length) fields.own = credit.packIds(union(own, added));
+			if (added.length && !known) fields.ownNoted = [...b.ownNoted, ...added];
+			// Every patch of lastCredit here moves ownAt too, so only code that keeps no own leaves it behind.
+			Object.assign(fields, ownTags(b, fields.lastCredit ? creditTime(at) : lastCreditAt(b)));
+		}
 		if (rt.heardDirty) {
 			fields.heard = rt.heard || {};
 			rt.heardDirty = false;
@@ -1534,12 +1717,13 @@ function createGame(options = {}) {
 		}
 		if ((fields.heard || fields.told) && !rt.toldDirty) disarmHeardFlush(rt);
 		const next = store().bindings.patch(b.key, fields);
+		listsChanged(b.key, { binding: next });
 		if (send.length && rt.client) rt.client.sendChecks(send);
 		record('apmedia-credit', { slot: b.slot, source, title, sent: send.length, held: hold.length, banked: bank.length });
 		if (!known) {
 			for (const [entry, list] of groups) rt.notes.push({ seed: rt.indexSeed, entryKey: contracts.entryKey(entry), ids: list });
 			if (rt.notes.length > MAX_NOTES) rt.notes.splice(0, rt.notes.length - MAX_NOTES);
-		} else {
+		} else if (!quiet) {
 			const sentSet = new Set(send);
 			const bankSet = new Set(bank);
 			const holdSet = new Set(hold);
@@ -1551,9 +1735,27 @@ function createGame(options = {}) {
 				}));
 			}
 		}
-		if (send.length) maybeGoal(next, rt, index, false);
+		if (send.length || (replayed.length && goalPlayed(next, index))) maybeGoal(next, rt, index, false);
 		if (hold.length) armHolds(next);
 		return out;
+	}
+
+	function openAt(b, rt, index, id) {
+		const entry = index.byLocation.get(id);
+		return !!entry && credit.isUnlocked(entry, rt.counts, b.redeemed);
+	}
+
+	/**
+	 * A credit that brought nothing new to send, hold or bank still records the ids another player's
+	 * collect had checked, which the slot has now played itself.
+	 */
+	function keepReplayed(b, rt, index, own, replayed) {
+		const fields = { own: credit.packIds(union(own, replayed)), ...ownTags(b, lastCreditAt(b)) };
+		if (!rt.counts) fields.ownNoted = [...b.ownNoted, ...replayed];
+		const next = store().bindings.patch(b.key, fields);
+		// A title that stops reading collected can leave Watch.
+		listsChanged(b.key, { binding: next });
+		if (goalPlayed(next, index)) maybeGoal(next, rt, index, false);
 	}
 
 	/**
@@ -1624,20 +1826,39 @@ function createGame(options = {}) {
 		return null;
 	}
 
-	// Sent on every Connected once reached (the server keeps a goal, so a repeat is harmless and a
-	// goal lost to a dropped socket is sent again), elsewhere only until it went once. Never
-	// announced: the relay posts the room's own Goal line.
+	// Once sent, a goal goes again at every Connected before any count (the server keeps a goal, so a
+	// repeat is harmless and one lost to a dropped socket is sent again), so goalIds decides only the
+	// first send. Never announced: the relay posts the room's own Goal line.
 	function maybeGoal(b, rt, index, always) {
 		const client = rt.client;
 		if (!b || !index || !client || !client.isReady) return;
-		if (b.goalSent && !always) return;
-		const { done, goalCount } = credit.progress(index, union(rt.checked, b.pending));
+		if (b.goalSent) {
+			if (always) client.sendGoal();
+			return;
+		}
+		const ids = goalIds(b, rt, index);
+		if (!ids) return;
+		const { done, goalCount } = credit.progress(index, ids);
 		if (done < goalCount) return;
 		if (!client.sendGoal()) return;
-		if (b.goalSent) return;
 		store().bindings.patch(b.key, { goalSent: true });
 		log().info(`Plex Media: ${b.slot} reached its goal (${done} of ${index.entries.length} finished, ${goalCount} needed).`);
 		record('apmedia-goal', { slot: b.slot, done, goal: goalCount });
+	}
+
+	/**
+	 * The ids the goal counts, which maybeGoal, statusRow and a polite exit's done check all take
+	 * credit.progress over: every checked id, or under goalPlayed only those the slot's own record
+	 * holds, and then none at all (null) while the inventory is unknown, since the next items can take
+	 * ids back out of own.
+	 */
+	function goalIds(b, rt, index, checked = union(rt && rt.checked, b.pending), played = goalPlayed(b, index)) {
+		if (!played) return checked;
+		if (!rt || !rt.counts) return null;
+		const own = ownSet(b, rt);
+		const out = new Set();
+		for (const id of checked) if (own.has(id)) out.add(id);
+		return out;
 	}
 
 	// --- the game clients ------------------------------------------------------------------
@@ -1691,6 +1912,7 @@ function createGame(options = {}) {
 		client.on('connected', (info) => queue(() => onConnected(rt, client, info), `${b.slot}'s connection`));
 		client.on('items', (info) => queue(() => onItems(rt, client, info), `${b.slot}'s items`));
 		client.on('checked', (info) => queue(() => onChecked(rt, client, info), `${b.slot}'s checks`));
+		client.on('scouted', (info) => queue(() => onScouted(rt, client, info), `${b.slot}'s scout`));
 		client.on('fatal', (info) => queue(() => onFatal(rt, client, info), `${b.slot}'s refusal`));
 		client.on('orphaned', () => queue(() => onOrphaned(rt, client), `${b.slot}'s lost watch`));
 		client.on('stale', (info) => queue(() => onAnotherSeed(rt, client, info), `${b.slot}'s new seed`));
@@ -1776,15 +1998,18 @@ function createGame(options = {}) {
 		// above, and the old seed's progress stays whole for a room that goes back to it.
 		const wasRefused = b.state === 'refused';
 		const back = rt.rejoin;
+		const leaveEnded = adopting && !!b.leave;
 		if (adopting) b = startOver(b, rt);
 		rt.adopt = false;
 		// startOver leaves seedName null too, so an adopting retry picks up what an unlink kept on the
 		// seed it takes on. The rest of this Connected then runs on the kept lists.
 		let restored = false;
+		let keptTwin = null;
 		if (!b.seedName) {
 			const kept = restoreKept(b, rt, seed);
 			if (kept) {
-				b = kept;
+				b = kept.binding;
+				keptTwin = kept.listsTwin;
 				restored = true;
 			}
 		}
@@ -1808,6 +2033,17 @@ function createGame(options = {}) {
 			fields.heard = {};
 			forgetHeard(rt);
 		}
+		// The room never says who checked a location, so what it had checked by the first Connected
+		// that records own (a binding from before own, a new seed, a relink that kept nothing) counts
+		// as the slot's own. A credit while own was null left its ids in the lists this reads. An own a
+		// rollback left behind (another seed's, or out of step with lastCredit) is unknown, and seeded the same way.
+		if (typeof b.own !== 'string' || ownBehind(b, seed)) {
+			Object.assign(fields, { own: credit.packIds(union(rt.checked, b.pending, b.banked, b.held)), ownSeed: seed, ownAt: lastCreditAt(b) });
+			if (b.ownNoted.length) fields.ownNoted = [];
+		}
+		// A leave a rollback carried onto this seed was the old seed's.
+		const leaveGone = !!b.leave && !!b.leave.seed && b.leave.seed !== seed;
+		if (leaveGone) fields.leave = null;
 		if (b.state !== 'active') {
 			fields.state = 'active';
 			fields.stateDetail = null;
@@ -1823,16 +2059,22 @@ function createGame(options = {}) {
 			rt.rejoin = null;
 			const seedNote = back && back.from === 'stale' ? (adopting ? 'new' : 'own') : null;
 			toldRestore = restored && seedNote === 'new';
-			notice(next, backLine(next, { sent: sentNow, seed: seedNote, restored: toldRestore }));
+			notice(next, backLine(next, { sent: sentNow, seed: seedNote, restored: toldRestore, leaveEnded, listsTwin: keptTwin }));
 			record('apmedia-reconnected', { slot: next.slot, watchId: next.watchId, from: back ? back.from : 'refused', sent: sentNow });
 		}
+		if (leaveEnded) record('apmedia-leave', { slot: next.slot, step: 'stop' });
+		if (leaveGone) endLeave(next, b.leave, ' Its polite exit ended with the old seed.');
 		if (restored) {
-			if (!toldRestore) announce(next, restoredLine(next));
+			if (!toldRestore) announce(next, restoredLine(next, keptTwin));
 			record('apmedia-restored', { slot: next.slot, pending: next.pending.length, banked: next.banked.length, held: next.held.length, heard: Object.keys(next.heard).length });
 		}
 		maybeGoal(next, rt, index, true);
 		maybeBackfill(next);
 		holdsDue(next.key);
+		// A scout sent on an earlier connection gets no answer on this one.
+		if (rt.scouting && !scoutInFlight(rt)) rt.scouting = null;
+		maybeScout(next, rt);
+		sayLeaving(next, rt);
 	}
 
 	function onItems(rt, client, info) {
@@ -1848,6 +2090,7 @@ function createGame(options = {}) {
 		for (const line of settled.lines) announce(next, line);
 		if (!next.welcomed) welcome(next, rt, index);
 		maybeGoal(next, rt, index, false);
+		listsChanged(next.key);
 		takeItems(next.key, rt, index, client, items);
 	}
 
@@ -1860,11 +2103,16 @@ function createGame(options = {}) {
 		for (const note of rt.notes) if (note.seed === rt.indexSeed) for (const id of note.ids) provisional.add(id);
 		const unlocked = [];
 		const keep = [];
+		const dropped = [];
 		for (const [entry, ids] of byEntry(index, b.banked)) {
 			if (credit.isUnlocked(entry, rt.counts, b.redeemed)) unlocked.push([entry, ids]);
 			else if (index.lockedPolicy !== 'ignore') keep.push(...ids);
+			else dropped.push(...ids);
 		}
-		if (!unlocked.length && keep.length === b.banked.length) return { next: b, lines: [] };
+		const ownFields = settleOwn(b, rt, index, keep, dropped);
+		if (!unlocked.length && keep.length === b.banked.length) {
+			return { next: ownFields ? store().bindings.patch(b.key, ownFields) : b, lines: [] };
+		}
 		const split = holdsFor(b, unlocked, now(), (id) => provisional.has(id));
 		const sent = new Set(split.send);
 		const onHold = new Set(split.hold);
@@ -1881,12 +2129,34 @@ function createGame(options = {}) {
 				lines.push(creditLine(b, entry, [], [], rt.checked, b.pending, keep, { paused, until: split.untilOf.get(entry) || null, pausedBefore: b.held }));
 			}
 		}
-		const fields = { ...split.fields, pending: [...b.pending, ...split.send], banked: keep };
+		const fields = { ...split.fields, ...ownFields, pending: [...b.pending, ...split.send], banked: keep };
 		if (split.hold.length) fields.held = [...b.held, ...split.hold];
 		const next = store().bindings.patch(b.key, fields);
 		if (split.send.length && rt.client) rt.client.sendChecks(split.send);
 		if (split.hold.length) armHolds(next);
 		return { next, lines };
+	}
+
+	/**
+	 * What the items take out of own (I24): the banked ids they drop, and every id a credit noted while
+	 * the inventory was unknown (ownNoted) whose title they find locked and that the bank does not
+	 * keep, which a known inventory would never have given own. ownNoted empties in the same patch,
+	 * so a restart in between loses none of them. Null when neither changes.
+	 */
+	function settleOwn(b, rt, index, keep, dropped) {
+		const own = ownSet(b, rt);
+		const fields = {};
+		if (own) {
+			const kept = new Set(keep);
+			const out = new Set(dropped);
+			for (const id of b.ownNoted) {
+				const entry = index.byLocation.get(id);
+				if (!kept.has(id) && !(entry && credit.isUnlocked(entry, rt.counts, b.redeemed))) out.add(id);
+			}
+			if ([...out].some((id) => own.has(id))) Object.assign(fields, { own: credit.packIds([...own].filter((id) => !out.has(id))), ...ownTags(b, lastCreditAt(b)) });
+		}
+		if (b.ownNoted.length) fields.ownNoted = [];
+		return Object.keys(fields).length ? fields : null;
 	}
 
 	// Credit that came while the inventory was unknown: announced now, against what the room
@@ -1922,7 +2192,14 @@ function createGame(options = {}) {
 
 	function onChecked(rt, client, info) {
 		if (rt.client !== client) return;
-		for (const id of (info && info.ids) || []) rt.checked.add(Number(id));
+		// Taken before they are added: a real collect or release follows its new ids with a RoomUpdate
+		// of every checked id of the world, which holds nothing new.
+		const fresh = [];
+		for (const raw of (info && info.ids) || []) {
+			const id = Number(raw);
+			if (!rt.checked.has(id)) fresh.push(id);
+			rt.checked.add(id);
+		}
 		const b = store().bindings.get(rt.key);
 		if (!b || !CREDITED.has(b.state)) return;
 		const pending = b.pending.filter((id) => !rt.checked.has(id));
@@ -1932,6 +2209,105 @@ function createGame(options = {}) {
 			? store().bindings.patch(b.key, { pending, banked, held })
 			: b;
 		maybeGoal(next, rt, rt.index, false);
+		// Another player's collect, the room's auto-collect or a release: ids the slot never sent.
+		if (fresh.some((id) => !b.pending.includes(id))) listsChanged(next.key, { binding: next });
+	}
+
+	// --- waiting-on marks: what the slot's locations hold (I26) ----------------------------------
+	//
+	// One LocationScouts with create_as_hint 0 per seed per process, of exactly the locations the
+	// client's last Connected named missing: the room keeps nothing of it, and MultiServer ends the
+	// connection on an id outside the slot's world. The answer stays in memory, is never posted, logged
+	// beyond its count or handed to the monitor or a describer, and only the slot's own player's private
+	// list and status show what it says, as counts and receivers' names.
+
+	/** One asked for on a connection that still lasts. */
+	function scoutInFlight(rt) {
+		const s = rt.scouting;
+		return !!s && s.client === rt.client && s.connection === s.client.connection && !!s.client.connected;
+	}
+
+	/** The seed's scout, for the `waiting` switch or a polite exit, when none is held or in flight. */
+	function maybeScout(b, rt) {
+		if (!b || !rt || !b.seedName || !(switchOn(b, 'waiting') || b.leave)) return;
+		const client = rt.client;
+		if (!client || !client.isReady || typeof client.scout !== 'function') return;
+		if ((rt.scout && rt.scout.seed === b.seedName) || scoutInFlight(rt)) return;
+		const missing = [...client.missingLocations];
+		if (!missing.length) {
+			rt.scout = { seed: b.seedName, slotId: client.slotId, team: client.team, items: new Map(), names: new Map(), at: now() };
+			rt.scouting = null;
+			return;
+		}
+		if (client.scout(missing)) rt.scouting = { client, connection: client.connection, seed: b.seedName, at: now() };
+	}
+
+	function onScouted(rt, client, info) {
+		if (rt.client !== client) return;
+		const b = store().bindings.get(rt.key);
+		if (!b) return;
+		const tables = typeof client.lookupTables === 'function' ? client.lookupTables() : null;
+		const items = new Map();
+		const names = new Map();
+		for (const found of (info && Array.isArray(info.locations)) ? info.locations : []) {
+			const id = Number(found && found.location);
+			const player = Number(found && found.player);
+			if (!Number.isSafeInteger(id) || !Number.isSafeInteger(player)) continue;
+			items.set(id, { player, flags: Number(found.flags) || 0 });
+			if (!names.has(player)) names.set(player, (tables && tables.playerName(player)) || `Player ${player}`);
+		}
+		const seed = rt.scouting && rt.scouting.client === client ? rt.scouting.seed : b.seedName;
+		rt.scout = { seed, slotId: client.slotId, team: client.team, items, names, at: now() };
+		rt.scouting = null;
+		log().info(`Plex Media: scouted ${items.size} locations of ${b.slot} (kept in memory only).`);
+	}
+
+	/**
+	 * Per title handed in, its unearned locations whose item the seed's scout shows as a key item
+	 * (flags & 1) of another player who has not goaled or released.
+	 * @param {Set<number>} earned earnedIds(b, rt), which every caller holds already
+	 * @returns {Map<object, Map<number, number>>} entry -> receiver's slot id -> key items; marked titles only
+	 */
+	function waitingOf(b, rt, index, entries, earned) {
+		const out = new Map();
+		const scout = rt && rt.scout && rt.scout.seed === b.seedName ? rt.scout : null;
+		if (!scout) return out;
+		let done = null;
+		try {
+			const mon = monitor();
+			done = typeof mon.doneSlots === 'function' ? mon.doneSlots(b.watchId) : null;
+		} catch (_) {
+			done = null;
+		}
+		const finished = new Set(done instanceof Set || Array.isArray(done) ? [...done].map(Number) : []);
+		for (const entry of entries) {
+			const where = credit.entryLocations(entry);
+			let by = null;
+			for (const id of [...where.main, ...where.checkpoints.map((cp) => cp.id)]) {
+				const item = earned.has(id) ? null : scout.items.get(id);
+				if (!item || !(item.flags & 1) || item.player === scout.slotId || finished.has(item.player)) continue;
+				if (!by) by = new Map();
+				by.set(item.player, (by.get(item.player) || 0) + 1);
+			}
+			if (by) out.set(entry, by);
+		}
+		return out;
+	}
+
+	/** The receivers' names, most key items first, then in slot order. */
+	function waitingNames(rt, by) {
+		return [...by].sort((x, y) => y[1] - x[1] || x[0] - y[0]).map(([player]) => rt.scout.names.get(player) || `Player ${player}`);
+	}
+
+	function keyItems(by) {
+		let n = 0;
+		for (const count of by.values()) n += count;
+		return n;
+	}
+
+	/** The marks go only to the slot's own player, with the switch on. */
+	function marksFor(b, waitingFor, index) {
+		return waitingFor !== null && waitingFor !== undefined && discordIdOf(b.userId) === discordIdOf(waitingFor) && switchOn(b, 'waiting', index);
 	}
 
 	function onFatal(rt, client, info) {
@@ -2042,13 +2418,17 @@ function createGame(options = {}) {
 		forgetTraps(rt);
 		forgetSeed(rt);
 		flying.delete(b.key);
-		return store().bindings.patch(b.key, {
+		const next = store().bindings.patch(b.key, {
 			seedName: null, pending: [], banked: [], redeemed: [], wildUsed: 0,
 			goalSent: false, welcomed: false, lastCredit: null, backfillSeed: null, gapFromS: null, heard: {},
 			itemsSeen: null, held: [], holdUntil: null, holdMs: 0, expired: {}, armed: [], speedRestore: null,
 			ffUsed: 0, rcUsed: 0, snackSpent: 0, bought: { fastForward: 0, remoteControl: 0 }, trades: 0,
-			told: { titles: {}, songsAt: null, episodesAt: null },
+			told: { titles: {}, songsAt: null, episodesAt: null }, own: null, ownNoted: [], ownSeed: null, ownAt: null, leave: null,
+			// The playlists' ids stay, so the next sync refills them with the new seed's titles.
+			plexLists: b.plexLists ? { ...b.plexLists, skip: [] } : null,
 		});
+		listsChanged(b.key, { binding: next });
+		return next;
 	}
 
 	function goStale(b, rt, seed) {
@@ -2075,7 +2455,8 @@ function createGame(options = {}) {
 	 * that read instead), and a record no history had reached clears backfillSeed, so maybeBackfill
 	 * reads the seed's whole history as for a new link. Credited history is never read twice: under
 	 * locked_watches ignore that would credit plays that earned nothing when they were made.
-	 * @returns {object|null} the binding as patched; null when nothing was kept for it
+	 * @returns {{binding: object, listsTwin: object|null}|null} the binding as patched, and the binding
+	 *   whose Plex playlists kept the restored playlists switch off; null when nothing was kept for it
 	 */
 	function restoreKept(b, rt, seed) {
 		let rec = null;
@@ -2091,6 +2472,10 @@ function createGame(options = {}) {
 		// adopting retry, is the newer choice. setSwitch stores a switch set with no seed yet even when
 		// it is the default, and setAnnounce marks an announce it set, since an on reads as the default.
 		fields.switches = { ...rec.binding.switches, ...b.switches };
+		// A kept record is no binding, so setSwitch let a slot of the same name on another watch turn
+		// its playlists on meanwhile.
+		const listsTwinOf = fields.switches.playlists === true ? listsTwin(b) : null;
+		if (listsTwinOf) fields.switches = { ...fields.switches, playlists: false };
 		if (b.announce === false || b.announceChosen === true) fields.announce = b.announce;
 		if (typeof rec.creditedToS !== 'number') fields.backfillSeed = null;
 		else if (fields.backfillSeed === seed) fields.gapFromS = rec.creditedToS + 1;
@@ -2104,25 +2489,36 @@ function createGame(options = {}) {
 			log().warn(`Plex Media: could not drop the progress kept for ${b.slot}:`, errText(err));
 		}
 		log().info(`Plex Media: ${next.slot} picked up the progress kept from its unlink.`);
-		return next;
+		return { binding: next, listsTwin: listsTwinOf };
 	}
 
-	function restoredLine(b) {
+	/** The sentence a restore that kept the playlists switch off ends with, '' without a twin. */
+	function keptListsOff(twin) {
+		return twin ? ` Its Plex playlists stay off: ${twinClause(twin)}.` : '';
+	}
+
+	function restoredLine(b, listsTwinOf = null) {
 		const parts = [];
 		const waiting = b.pending.length + b.banked.length + b.held.length;
 		const titles = Object.keys(b.heard).length;
 		if (waiting) parts.push(`${plural(waiting, 'check')} waiting`);
 		if (titles) parts.push(`what was heard of ${plural(titles, 'title')}`);
 		if (b.wildUsed) parts.push(`${plural(b.wildUsed, 'Wild Ticket')} used`);
-		return `${ICON.restored} ${code(b.slot)} picked up its progress from before its unlink${parts.length ? `: ${parts.join(', ')}` : ''}.`;
+		return `${ICON.restored} ${code(b.slot)} picked up its progress from before its unlink${parts.length ? `: ${parts.join(', ')}` : ''}.${keptListsOff(listsTwinOf)}`;
 	}
 
-	/** The line of a slot back in its room after a refusal or a retry. */
-	function backLine(b, { sent = 0, seed = null, restored = false } = {}) {
+	/**
+	 * The line of a slot back in its room after a refusal or a retry.
+	 * @param {{leaveEnded?: boolean, listsTwin?: object|null}} [opts] leaveEnded: a polite exit ended
+	 *   with the old seed, which this line says instead of the stop line; listsTwin: the binding whose
+	 *   Plex playlists kept a restored playlists switch off
+	 */
+	function backLine(b, { sent = 0, seed = null, restored = false, leaveEnded = false, listsTwin: listsTwinOf = null } = {}) {
 		const earned = sent ? `; ${sent} ${sent === 1 ? 'check' : 'checks'} earned meanwhile ${sent === 1 ? 'was' : 'were'} sent` : '';
 		if (seed === 'new') {
 			const kept = restored ? ', and what was kept from an unlink on this seed came back' : '';
-			return `${ICON.connected} ${code(b.slot)} is connected again, on the room's new seed: the old seed's progress does not carry over${kept}.`;
+			const leaving = leaveEnded ? ' Its polite exit ended with the old seed.' : '';
+			return `${ICON.connected} ${code(b.slot)} is connected again, on the room's new seed: the old seed's progress does not carry over${kept}.${leaving}${keptListsOff(listsTwinOf)}`;
 		}
 		if (seed === 'own') return `${ICON.connected} ${code(b.slot)} is connected again, back on its own seed with nothing lost${earned}.`;
 		return `${ICON.connected} ${code(b.slot)} is connected again${earned}.`;
@@ -2506,11 +2902,19 @@ function createGame(options = {}) {
 	/**
 	 * The title Rights Expired takes: the one the slot's player has playing now (a Plex session of the
 	 * consented account, their book session, or a list track the bot plays in voice for them), else
-	 * the first ready title in list order not under a hold already. Only a ready title has credit to hold.
+	 * the first ready title in list order not under a hold already. Only a ready title, or an open one
+	 * another player's collect checked that still has checkpoints to earn, has credit to hold; one
+	 * checked whole has none, whatever `played` says.
 	 */
 	function expiryPick(b, rt, index, expired, t) {
 		const checked = union(rt.checked, b.pending, b.held);
-		const ready = (entry) => !!entry && credit.entryStatus(entry, rt.counts, b.redeemed, checked) === 'ready';
+		const sets = slotSets(b, rt);
+		const ready = (entry) => {
+			if (!entry) return false;
+			const status = credit.entryStatus(entry, rt.counts, b.redeemed, checked);
+			return status === 'ready' || (status === 'done' && isCollected(b, entry, sets) && collectedLeft(entry, sets) > 0
+				&& credit.isUnlocked(entry, rt.counts, b.redeemed));
+		};
 		const playing = playingNow(b, index).find(ready);
 		if (playing) return playing;
 		const open = index.entries.filter(ready);
@@ -2612,11 +3016,15 @@ function createGame(options = {}) {
 		if (go.length) {
 			fields.held = stay;
 			fields.pending = [...b.pending, ...go];
+			// A polite exit's held title and its next never go out together, whatever the hold's length.
+			if (b.leave) fields.leave = { ...b.leave, next: t + LEAVE_EVERY_MS };
 		}
 		if (!Object.keys(fields).length) return { next: b, sent: 0, byTitle, bufferingOver, titlesOver };
 		const next = store().bindings.patch(b.key, fields);
 		if (go.length && rt.client) rt.client.sendChecks(go);
 		if (go.length) maybeGoal(next, rt, index, false);
+		// Held ids count as earned but not as checked: a title finished under a hold turns done only now.
+		if (go.length) listsChanged(next.key, { binding: next });
 		return { next, sent: go.length, byTitle, bufferingOver, titlesOver };
 	}
 
@@ -3121,6 +3529,9 @@ function createGame(options = {}) {
 			if (tickTimer !== handle) return;
 			tickTimer = null;
 			queue(() => sweepTraps(), 'the trap check');
+			// After the trap check, so a hold that is due has ended before a leave reads it.
+			queue(() => stepLeaves(), 'the polite exits');
+			queue(() => releasedGoals(), 'the goals of released slots');
 			armTick();
 		}, TICK_MS);
 		if (handle && typeof handle.unref === 'function') handle.unref();
@@ -3156,6 +3567,21 @@ function createGame(options = {}) {
 			if (cur && cur.armed.length) fizzleArmed(cur);
 		}
 		nudgeArmed();
+	}
+
+	/**
+	 * A slot the room released counts every finished title toward its goal. The release's checks can
+	 * reach onChecked before the monitor has heard the release, and a released slot has every location
+	 * checked, so no check and no item may come after it: the minute's tick sends that goal.
+	 */
+	function releasedGoals() {
+		if (!running) return;
+		for (const b of bindings()) {
+			if (!CREDITED.has(b.state) || b.goalSent) continue;
+			const rt = runtimes.get(b.key);
+			if (!rt || !rt.client || !rt.client.isReady || !rt.counts || !releasedOf(b)) continue;
+			maybeGoal(b, rt, indexFor(b), false);
+		}
 	}
 
 	// A track starting in voice, or a book session changing, is a listen an armed trap can try.
@@ -3223,6 +3649,7 @@ function createGame(options = {}) {
 			dropClient(rt);
 			forgetHeard(rt);
 			forgetTraps(rt);
+			forgetLists(rt);
 			runtimes.delete(key);
 		}
 		for (const b of bindings()) maybeBackfill(b);
@@ -3679,6 +4106,10 @@ function createGame(options = {}) {
 		queue(() => reconcile({ retry: true }), 'start');
 		// Holds that ran out while the bot was down end now, and the rest get their timers back.
 		queue(() => sweepTraps({ start: true }), 'the traps after a start');
+		// A removal of Plex playlists that failed runs again, whatever the binding's state: it needs no room.
+		queue(() => {
+			for (const b of bindings()) if (b.plexLists && b.plexLists.removing) removeLists(b);
+		}, 'the Plex playlists after a start');
 		armTick();
 		releaseHeld();
 		warmPlaylists();
@@ -3727,6 +4158,7 @@ function createGame(options = {}) {
 			writeHeard(rt);
 			dropClient(rt);
 			forgetTraps(rt);
+			forgetLists(rt);
 			for (const name of ['songsTimer', 'episodesTimer']) {
 				if (rt[name]) trapTimers().clearTimeout(rt[name]);
 				rt[name] = null;
@@ -3830,25 +4262,43 @@ function createGame(options = {}) {
 		return !!listeningOf(runner(), b.userId);
 	}
 
-	function statusRow(b) {
+	/**
+	 * One binding's row for /apmedia status. done, ready and locked follow I24's reclassification and
+	 * add up to total; goalDone is the count maybeGoal compares (null while it counts nothing).
+	 * @param {{waitingFor?: string|null}} [opts] waitingFor: the asker's Discord id; the waiting-on
+	 *   summary (I26) goes only to the slot's own player
+	 */
+	function statusRow(b, { waitingFor = null } = {}) {
 		const rt = runtimes.get(b.key) || null;
 		const index = indexFor(b);
-		const checked = union(rt && rt.checked, b.pending);
+		const sets = slotSets(b, rt);
 		const { counts, known } = countsFor(rt, index);
-		let progress = null;
-		let ready = null;
-		let locked = null;
+		const tally = index ? { total: index.entries.length, ready: 0, locked: 0, collected: 0, collectedDone: 0, doneOwn: 0 } : null;
+		const open = [];
 		if (index) {
-			progress = credit.progress(index, checked);
-			ready = 0;
-			locked = 0;
 			for (const entry of index.entries) {
-				const s = credit.entryStatus(entry, counts, b.redeemed, checked);
-				if (s === 'ready') ready += 1;
-				else if (s === 'locked') locked += 1;
+				const c = classify(b, entry, counts, sets, index);
+				if (c.collected) tally.collected += 1;
+				if (c.status === 'ready') {
+					tally.ready += 1;
+					open.push(entry);
+				} else if (c.status === 'locked') tally.locked += 1;
+				else if (c.collected) tally.collectedDone += 1;
+				else tally.doneOwn += 1;
 			}
 		}
-		const heldBack = index && index.strict ? heldTitles(b, index, { checked, earned: earnedIds(b, rt) }).length : 0;
+		let waiting = null;
+		if (index && marksFor(b, waitingFor, index)) {
+			const marks = waitingOf(b, rt, index, open, sets.earned);
+			const by = new Map();
+			for (const per of marks.values()) for (const [player, n] of per) by.set(player, (by.get(player) || 0) + n);
+			if (marks.size) waiting = { titles: marks.size, items: keyItems(by), players: waitingNames(rt, by) };
+		}
+		const goalOwn = goalPlayed(b, index, sets.released);
+		const counted = index ? goalIds(b, rt, index, sets.checked, goalOwn) : null;
+		const goalDone = counted ? credit.progress(index, counted).done : null;
+		const goalCount = index ? index.goalCount : null;
+		const heldBack = index && index.strict ? heldTitles(b, index, sets).length : 0;
 		const account = accountOf(b.userId);
 		const received = known ? counts.wild : null;
 		const detail = b.stateDetail && typeof b.stateDetail === 'object' ? { ...b.stateDetail } : null;
@@ -3867,14 +4317,23 @@ function createGame(options = {}) {
 			inventoryKnown: known,
 			heldBack,
 			switches: switchRows(b, index),
-			done: progress ? progress.done : null,
-			total: progress ? progress.total : null,
-			goalCount: index ? index.goalCount : null,
+			done: tally ? tally.doneOwn + tally.collectedDone : null,
+			total: tally ? tally.total : null,
+			goalCount,
 			goalPercent: index ? index.goalPercent : null,
-			goalReached: !!progress && progress.done >= progress.goalCount,
+			// With an index the goal count is at least 1, so a goalDone that counts nothing leaves goalSent to decide.
+			goalReached: !!index && (b.goalSent || goalDone >= goalCount),
 			goalSent: b.goalSent,
-			ready,
-			locked,
+			goalDone,
+			goalOwn,
+			ready: tally ? tally.ready : null,
+			locked: tally ? tally.locked : null,
+			collected: tally ? tally.collected : null,
+			collectedDone: tally ? tally.collectedDone : null,
+			doneOwn: tally ? tally.doneOwn : null,
+			waiting,
+			leave: b.leave ? { since: b.leave.at, titles: b.leave.titles, checks: b.leave.checks, next: b.leave.next } : null,
+			plexLists: listsRow(b, rt, index, sets),
 			pending: b.pending.length,
 			banked: b.banked.length,
 			wildTickets: { received, used: b.wildUsed, available: received === null ? null : Math.max(0, received - b.wildUsed) },
@@ -3937,10 +4396,12 @@ function createGame(options = {}) {
 
 	/**
 	 * Per-binding status. target: a binding key, a Discord user id (their bindings), or nothing (all).
+	 * @param {{waitingFor?: string|null}} [opts] waitingFor: the asker's Discord id, for the waiting-on
+	 *   summary of their own slots
 	 * @returns {{ok: true, message: string, reason: string|null, bindings: object[]}} reason says why
 	 *   no slot can connect (rows with connection 'off' or 'waiting') and ends message too; else null
 	 */
-	function status(target) {
+	function status(target, { waitingFor = null } = {}) {
 		let list = bindings();
 		if (typeof target === 'string' && target.includes('::')) {
 			list = list.filter((b) => b.key === target);
@@ -3948,7 +4409,7 @@ function createGame(options = {}) {
 			const user = discordIdOf(target);
 			list = list.filter((b) => b.userId === user);
 		}
-		const rows = list.map(statusRow);
+		const rows = list.map((b) => statusRow(b, { waitingFor }));
 		const reason = stoppedReason();
 		let message = rows.length ? plural(rows.length, 'Plex Media slot') : 'No Plex Media slot is linked.';
 		if (reason) message = `${message.replace(/\.$/, '')}. ${reason}`;
@@ -4005,8 +4466,8 @@ function createGame(options = {}) {
 	/**
 	 * The titles of a strict slot whose checkpoints a gap holds back, in list order: status counts
 	 * them and progress lists them, so the two always agree. A locked title is left out, as its
-	 * checkpoints wait for its unlock first.
-	 * @param {{checked: Set<number>, earned: Set<number>}} sets slotSets(b, rt)
+	 * checkpoints wait for its unlock first, a collected one that reads locked included.
+	 * @param {object} sets slotSets(b, rt), the object both callers build
 	 * @returns {object[]} their standings
 	 */
 	function heldTitles(b, index, sets) {
@@ -4047,7 +4508,8 @@ function createGame(options = {}) {
 		const { counts } = countsFor(rt, index);
 		const open = [];
 		index.entries.forEach((entry, position) => {
-			if (credit.entryStatus(entry, counts, b.redeemed, read.sets.checked) !== 'ready') return;
+			const raw = credit.entryStatus(entry, counts, b.redeemed, read.sets.checked);
+			if (raw !== 'ready' && !(raw === 'done' && isCollected(b, entry, read.sets))) return;
 			const s = standing(b, entry, read);
 			if (s && s.status === 'ready') open.push({ s, position, tier: pickTier(s, ranges) });
 		});
@@ -4190,9 +4652,11 @@ function createGame(options = {}) {
 
 	/**
 	 * One slot's list, grouped (movies, each show, albums, each playlist, books).
+	 * @param {{waitingFor?: string|null}} [opts] waitingFor: the asker's Discord id; the ready view
+	 *   carries waiting-on marks (I26) only for the slot's own player
 	 * @returns {object} see apiNotes
 	 */
-	function list(key, which = 'ready') {
+	function list(key, which = 'ready', { waitingFor = null } = {}) {
 		const b = bindingByKey(key);
 		if (!b) return { ok: false, message: 'There is no such Plex Media slot.' };
 		const state = String(which || 'ready').toLowerCase();
@@ -4200,17 +4664,20 @@ function createGame(options = {}) {
 		const index = indexFor(b);
 		if (!index) return { ok: false, message: `${code(b.slot)} has not connected yet, so its list is not known.` };
 		const rt = runtimes.get(b.key) || null;
-		const checked = union(rt && rt.checked, b.pending);
+		const sets = slotSets(b, rt);
+		const checked = sets.checked;
 		const { counts, known } = countsFor(rt, index);
 		const hinted = hintedEntries(b, index);
 		const positions = positionsOf(index);
 		const groups = new Map();
-		const totals = { ready: 0, locked: 0, done: 0, total: index.entries.length };
+		const totals = { ready: 0, locked: 0, done: 0, total: index.entries.length, collected: 0 };
 		const hintedFound = state === 'done' ? null : [];
+		const readyRows = [];
 		const t = now();
 		for (const entry of index.entries) {
-			const status = credit.entryStatus(entry, counts, b.redeemed, checked);
+			const { status, collected, left } = classify(b, entry, counts, sets, index);
 			totals[status] += 1;
+			if (collected) totals.collected += 1;
 			const g = groupOf(entry, index);
 			let group = groups.get(g.key);
 			if (!group) {
@@ -4221,7 +4688,7 @@ function createGame(options = {}) {
 			group[status] += 1;
 			if (status === 'ready' && group.next === null) group.next = entryLabel(entry);
 			const entryKey = contracts.entryKey(entry);
-			if (hintedFound && hinted.has(entryKey)) hintedFound.push({ entry, entryKey, status });
+			if (hintedFound && hinted.has(entryKey)) hintedFound.push({ entry, entryKey, status, collected, left });
 			if (status !== state) continue;
 			const unit = index.units.get(Number(entry.u));
 			const row = {
@@ -4237,6 +4704,10 @@ function createGame(options = {}) {
 				unit: unit ? unit.name : null,
 				step: Number(entry.s) || 1,
 			};
+			if (collected) {
+				row.collected = true;
+				row.left = left;
+			}
 			if (b.expired[entryKey] > t) row.expiredUntil = b.expired[entryKey];
 			if (entry.k === 'album' || entry.k === 'mix') {
 				const main = credit.entryLocations(entry).main;
@@ -4244,13 +4715,15 @@ function createGame(options = {}) {
 			}
 			if (entry.k === 'mix') row.songs = songsOf(entry);
 			group.rows.push(row);
+			if (status === 'ready') readyRows.push({ entry, row });
 		}
 		const shown = [...groups.values()].filter((g) => g.rows.length);
 		const note = known ? '' : ' (its items are not reported yet, so this shows what was open at the start)';
 		const holds = holdsOf(b, index);
+		const collectedTail = totals.collected ? `; ${totals.collected} checked by another player's collect` : '';
 		const out = {
 			ok: true,
-			message: `${code(b.slot)}: ${totals.ready} ready, ${totals.locked} locked, ${totals.done} done of ${totals.total}${note}.`,
+			message: `${code(b.slot)}: ${totals.ready} ready, ${totals.locked} locked, ${totals.done} done of ${totals.total}${collectedTail}${note}.`,
 			key: b.key,
 			slot: b.slot,
 			which: state,
@@ -4259,19 +4732,33 @@ function createGame(options = {}) {
 			groups: shown,
 			buffering: holds.buffering,
 		};
-		if (hintedFound) out.hinted = hintedBlock(b, rt, hinted, hintedFound, positions);
+		if (hintedFound) out.hinted = hintedBlock(b, rt, hinted, hintedFound, positions, sets);
+		if (state === 'ready' && marksFor(b, waitingFor, index)) {
+			const ready = !!(rt && rt.client && rt.client.isReady);
+			if (ready) maybeScout(b, rt);
+			if (rt && rt.scout && rt.scout.seed === b.seedName) {
+				const marks = waitingOf(b, rt, index, readyRows.map((r) => r.entry), sets.earned);
+				for (const { entry, row } of readyRows) {
+					const by = marks.get(entry);
+					if (by) row.waiting = { items: keyItems(by), players: waitingNames(rt, by) };
+				}
+				out.waitingNote = null;
+			} else {
+				out.waitingNote = ready ? 'pending' : 'offline';
+			}
+		}
 		return out;
 	}
 
 	/**
 	 * list()'s Hinted block: every hinted title whatever its status, priority first, then in list
-	 * order. The slot's sets are built once: list() answers every autocomplete keystroke.
+	 * order. It reads the sets list() built: list() answers every autocomplete keystroke.
 	 */
-	function hintedBlock(b, rt, hinted, found, positions) {
+	function hintedBlock(b, rt, hinted, found, positions, sets) {
 		if (!found.length) return [];
 		const index = indexFor(b);
-		const read = { hints: hinted, sets: slotSets(b, rt) };
-		const rows = found.map(({ entry, entryKey, status }) => {
+		const read = { hints: hinted, sets };
+		const rows = found.map(({ entry, entryKey, status, collected, left }) => {
 			const unit = index.units.get(Number(entry.u));
 			const s = standing(b, entry, read);
 			return {
@@ -4282,7 +4769,8 @@ function createGame(options = {}) {
 				status,
 				unit: unit ? unit.name : null,
 				step: Number(entry.s) || 1,
-				collected: false,
+				collected,
+				...(collected ? { left } : {}),
 				hints: (hinted.get(entryKey) || []).map(({ receiver, item, priority }) => ({ receiver, item, priority })),
 				tag: s ? s.text.tag : null,
 			};
@@ -4412,14 +4900,16 @@ function createGame(options = {}) {
 			for (const b of mine) {
 				const rt = runtimes.get(b.key);
 				const index = rt && rt.client && rt.client.isReady && rt.counts ? indexFor(b) : null;
-				if (index) ready.push({ b, rt, index, earned: earnedIds(b, rt), checked: union(rt.checked, b.pending) });
+				if (index) {
+					ready.push({ b, rt, index, earned: earnedIds(b, rt), checked: union(rt.checked, b.pending), floor: floorIds(b, rt), released: releasedOf(b) });
+				}
 			}
 			if (!ready.length) return { ok: false, reason: 'unknown', slots: mine.map((b) => b.slot) };
 			const earns = (entry) => {
 				try {
 					const ident = voiceModule().identify(entry);
-					return ready.some(({ b, rt, index, earned, checked }) => credit.hitsFor(index, ident)
-						.some((hit) => songEarns(b, rt, index, hit, earned, checked)));
+					return ready.some(({ b, rt, index, earned, checked, floor, released }) => credit.hitsFor(index, ident)
+						.some((hit) => songEarns(b, rt, index, hit, earned, checked, floor, released)));
 				} catch (err) {
 					warnEarning(err);
 					return false;
@@ -4441,24 +4931,33 @@ function createGame(options = {}) {
 	// A track of an open album or playlist part earns while playing it again can earn: its own
 	// location, a checkpoint inside its own span (as credit.locationsFor counts a completion), or under
 	// strict, a checkpoint at or after it while the track is not heard yet. 'done' counts only the
-	// tracks' own locations, so a done entry can still hold such a checkpoint.
-	function songEarns(b, rt, index, hit, earned, checked) {
+	// tracks' own locations, so a done entry can still hold such a checkpoint. A title another
+	// player's collect checked is open only as credit.isUnlocked says, and under `played` its track
+	// whose own location that collect checked earns again, since its replay counts, unless the room
+	// released the slot.
+	function songEarns(b, rt, index, hit, earned, checked, floor = earned, released = false) {
 		if (hit.role !== 'track' || (hit.entry.k !== 'album' && hit.entry.k !== 'mix')) return false;
-		if (credit.entryStatus(hit.entry, rt.counts, b.redeemed, checked) === 'locked') return false;
-		const own = trackLocation(hit);
-		if (own !== null && !earned.has(own)) return true;
+		if (!credit.isUnlocked(hit.entry, rt.counts, b.redeemed)) return false;
+		const track = trackLocation(hit);
+		if (track !== null && !earned.has(track)) return true;
+		if (track !== null && !released && checked.has(track) && switchOn(b, 'played', index)) {
+			const own = ownSet(b, rt);
+			if (own && !own.has(track)) return true;
+		}
 		const checkpoints = credit.entryLocations(hit.entry).checkpoints;
 		const waiting = checkpoints.filter((cp) => !earned.has(cp.id));
 		const inside = (atMs) => (hit.index === 1 ? atMs >= 0 : atMs > hit.startMs) && atMs <= hit.endMs;
 		if (waiting.some((cp) => inside(cp.atMs))) return true;
 		if (!index.strict || !waiting.some((cp) => cp.atMs > hit.startMs)) return false;
-		return !trackHeard(b, rt, hit, checkpoints, earned);
+		return !trackHeard(b, rt, hit, checkpoints, floor);
 	}
 
-	function trackHeard(b, rt, hit, checkpoints, earned) {
+	// floor: the slot's own checks (floorIds), since a checkpoint another player's collect checked
+	// stands for nothing heard.
+	function trackHeard(b, rt, hit, checkpoints, floor) {
 		const ranges = ((rt && rt.heard) || b.heard || {})[contracts.entryKey(hit.entry)] || [];
 		let floorMs = 0;
-		for (const cp of checkpoints) if (earned.has(cp.id)) floorMs = Math.max(floorMs, cp.atMs);
+		for (const cp of checkpoints) if (floor.has(cp.id)) floorMs = Math.max(floorMs, cp.atMs);
 		if (Math.max(floorMs, credit.heardThrough(ranges, credit.HEARD_GAP_MS, floorMs)) >= hit.endMs) return true;
 		return credit.cleanRanges(ranges).some(([lo, hi]) => lo <= hit.startMs && hi >= hit.endMs);
 	}
@@ -4802,15 +5301,28 @@ function createGame(options = {}) {
 				dropClient(rt);
 				forgetHeard(rt);
 				forgetTraps(rt);
+				forgetLists(rt);
 				runtimes.delete(b.key);
 			}
 			flying.delete(b.key);
 			speedBackNow(cur);
 			store().bindings.remove(b.key);
+			const lists = cur.plexLists;
+			removeLists({ key: cur.key, slot: cur.slot, boundAt: cur.boundAt, plexLists: lists }, rt || null);
 			const unsent = cur.pending.length + cur.banked.length + cur.held.length;
 			log().info(`Plex Media: unlinked ${cur.slot} on watch #${cur.watchId}${by ? ` (by ${discordIdOf(by) || 'someone'})` : ''}${keptUntil ? ', its progress kept for its next link' : ''}.`);
 			let message = `Unlinked ${code(cur.slot)}.${unsent ? ` Its ${plural(unsent, 'unsent check')} went with it.` : ''}`;
 			if (keptUntil) message = `Unlinked ${code(cur.slot)}. Its progress is kept until ${stamp(keptUntil, 'D')}: ${keptFor(cur, by)} picks it up.`;
+			// The slot's own player may unlink it, and the channel line tells the owner who started the leave.
+			if (cur.leave) {
+				message += ' Its polite exit stops with it.';
+				endLeave(cur, cur.leave);
+			}
+			if (lists && [lists.watch, lists.listen].some((l) => !!l && !!l.id)) {
+				message += ownerTokenSet()
+					? ' Its Plex playlists go with it.'
+					: ' Its Plex playlists stay in Plex, since deleting them needs `homeOwnerToken` in config/plex.js.';
+			}
 			return { ok: true, message, binding: summary(cur) };
 		});
 	}
@@ -4895,6 +5407,7 @@ function createGame(options = {}) {
 			else if (out.banked) message = `${ICON.locked} ${title} is locked: ${plural(out.banked, 'check')} waiting for its unlock.`;
 			else if (out.dropped) message = `${title} is locked, and this slot ignores locked titles, so nothing counted.`;
 			else if (!ids.length) message = `${title} has no check ${event.type === 'span' ? 'up to that point' : 'left'} to earn.`;
+			else if (out.replayed) message = `${title} counts as this slot's own now: another player's collect had checked it.`;
 			else message = `Nothing new: ${title}'s checks up to there were counted already.`;
 			const own = by === null || by === undefined || discordIdOf(by) === b.userId;
 			if (index.strict) message += manualTail(b, rt, entry, event, out, own);
@@ -4927,7 +5440,8 @@ function createGame(options = {}) {
 	/**
 	 * Spend a Fast Forward on a title. It earns the title's next checkpoint (the first in time order
 	 * not earned yet), however far along it is. Under timesanity_strict the 10 minutes from where
-	 * everything before is heard (heardThrough, from the furthest checkpoint earned) count as heard
+	 * everything before is heard (heardThrough, from the furthest checkpoint this slot earned itself,
+	 * floorIds) count as heard
 	 * instead, and the checkpoints that completes are earned; it is spent even when that completes none. It never earns
 	 * a main location, so finishing a title still takes watching it. A locked title banks under
 	 * locked_watches bank and is refused under ignore. A refusal spends nothing: a title with no
@@ -5094,6 +5608,15 @@ function createGame(options = {}) {
 		return !!sw && switchRegistry.effective(sw, b && b.switches, index).on;
 	}
 
+	/**
+	 * Whether the goal counts only the titles the slot earned itself (D26): `played` on with own known,
+	 * while no polite exit runs and the room has not released the slot. The goal reads `played` only
+	 * through this; every other reader of it calls switchOn.
+	 */
+	function goalPlayed(b, index = indexFor(b), released = releasedOf(b)) {
+		return switchOn(b, 'played', index) && ownKnown(b) && !b.leave && !released;
+	}
+
 	function switchRows(b, index) {
 		return switchRegistry.SWITCHES.map((sw) => {
 			const { on, from } = switchRegistry.effective(sw, b.switches, index);
@@ -5113,8 +5636,29 @@ function createGame(options = {}) {
 		return sw ? sw.name : null;
 	}
 
-	/** The one place a switch's side effect starts, given (next, name, on); `intro` has none. */
-	function afterSwitch() {}
+	/** The one place a switch's side effect starts; `intro` has none. */
+	function afterSwitch(next, name, on) {
+		const rt = runtimes.get(next.key) || null;
+		if (name === 'played') {
+			const index = indexFor(next);
+			// Off: a goal the collected titles complete goes out at once.
+			if (!on && index && rt && rt.client && rt.client.isReady && rt.counts) maybeGoal(next, rt, index, false);
+			// Fully collected titles move into or out of ready, and collected tracks into or out of Listen.
+			listsChanged(next.key, { binding: next });
+		} else if (name === 'waiting' && on) {
+			maybeScout(next, rt);
+		} else if (name === 'playlists' && on) {
+			const lists = next.plexLists;
+			const clear = (l) => (l ? { ...l, ownCheck: false } : null);
+			const cleared = lists ? store().bindings.patch(next.key, { plexLists: { ...lists, removing: false, watch: clear(lists.watch), listen: clear(lists.listen) } }) : next;
+			listsChanged(next.key, { soonMs: LISTS_SOON_MS, binding: cleared });
+		} else if (name === 'playlists') {
+			// No sync runs with the switch off, so a failed sync's retry goes with it.
+			if (rt && rt.listsTimer && rt.listsTimer.retry) forgetLists(rt);
+			if (holdsList(next.plexLists)) removeLists(store().bindings.patch(next.key, { plexLists: { ...next.plexLists, removing: true } }));
+			else if (next.plexLists) store().bindings.patch(next.key, { plexLists: null });
+		}
+	}
 
 	function setSwitch(key, word, on, { by = null } = {}) {
 		return api('switch', () => {
@@ -5124,17 +5668,39 @@ function createGame(options = {}) {
 			if (!sw) return { ok: false, message: `There is no switch called ${code(word)}. The switches: ${switchRegistry.names().join(', ')}.` };
 			const value = switchOf(on);
 			if (value === null) return { ok: false, message: `Say \`on\` or \`off\`: \`${cfg().commandPrefix || '!'}apmedia switch ${sw.name} on|off [slot]\`.` };
+			// An on only: a stored switch whose need fails later can still be turned off.
+			if (value && sw.needs) {
+				for (const need of ['ownerAccount', 'ownerToken']) {
+					if (sw.needs[need] && !needMet(b, need)) return { ok: false, message: sw.gate[need] };
+				}
+			}
+			if (value && sw.name === 'playlists') {
+				const twin = listsTwin(b);
+				// The already-off answer there tries a delete Plex refused again.
+				if (twin) return { ok: false, message: `${twinClause(twin)}: ${switchOn(twin, 'playlists') ? 'turn them off there first' : '`/apmedia switch playlists off` there tries again'}.` };
+			}
 			const index = indexFor(b);
 			if (switchRegistry.effective(sw, b.switches, index).on === value) {
 				// A link with no seed yet has no index to judge the default by, and the record of an
 				// unlink that its first Connected may pick up keeps the switch unless this one is stored.
 				if (!b.seedName && b.switches[sw.name] !== value) store().bindings.patch(b.key, { switches: { ...b.switches, [sw.name]: value } });
+				// One of the two retries of a removal Plex refused; the other is begin().
+				if (sw.name === 'playlists' && !value && b.plexLists && b.plexLists.removing) removeLists(b);
 				return { ok: true, message: `${code(sw.name)} is already ${value ? 'on' : 'off'} for ${code(b.slot)}.`, name: sw.name, on: value };
 			}
+			const madeLists = !!b.plexLists && [b.plexLists.watch, b.plexLists.listen].some((l) => !!l && (!!l.id || !!l.triedAt));
 			const next = store().bindings.patch(b.key, { switches: { ...b.switches, [sw.name]: value } }) || b;
 			afterSwitch(next, sw.name, value);
 			record('apmedia-switch', { slot: b.slot, name: sw.name, on: value, by });
-			const text = value ? sw.onText(b.slot) : sw.offText(b.slot);
+			let text = value ? sw.onText(b.slot) : sw.offText(b.slot);
+			// onText sees only the slot, and the goal's rule while a leave runs or after a release does not
+			// follow the switch (goalPlayed).
+			if (sw.name === 'played' && value && next.leave) text += ' While its polite exit runs, the goal still counts every finished title.';
+			else if (sw.name === 'played' && value && releasedOf(next)) text += ' The room released it, so the goal still counts every finished title.';
+			// removeLists deletes nothing without the token, so the off text would promise a delete.
+			if (sw.name === 'playlists' && !value && madeLists && !ownerTokenSet()) {
+				text = `Plex playlists are off for ${code(b.slot)}. The ones the bot made stay in Plex until \`homeOwnerToken\` is set in config/plex.js and the bot is started again.`;
+			}
 			const warn = typeof sw.warn === 'function' ? sw.warn(index, cfg(), b.slot) : null;
 			return { ok: true, message: warn ? `${text} ${warn}` : text, name: sw.name, on: value };
 		});
@@ -5153,7 +5719,10 @@ function createGame(options = {}) {
 			const found = findEntry(key, entryRef);
 			if (!found.ok) return found;
 			const entry = found.entry;
-			if (credit.entryDone(entry, union(rt.checked, b.pending))) return { ok: false, message: `${bold(found.title)} is done already.` };
+			const sets = slotSets(b, rt);
+			// A collected title listed as open or locked (I24) takes a ticket; one listed as done does not.
+			const reopened = isCollected(b, entry, sets) && (collectedLeft(entry, sets) > 0 || switchOn(b, 'played', index));
+			if (credit.entryDone(entry, sets.checked) && !reopened) return { ok: false, message: `${bold(found.title)} is done already.` };
 			const keys = credit.redeemKeys(index, entry, rt.counts, b.redeemed);
 			if (!keys.length) return { ok: false, message: `${bold(found.title)} is open already.` };
 			const available = rt.counts.wild - b.wildUsed;
@@ -5164,6 +5733,7 @@ function createGame(options = {}) {
 			const settled = settleBank(next, rt, index);
 			for (const line of settled.lines) announce(settled.next, line);
 			maybeGoal(settled.next, rt, index, false);
+			listsChanged(settled.next.key, { binding: settled.next });
 			const opened = keys.map((k) => entryLabel(index.byKey.get(k)));
 			const released = settled.next.pending.length - next.pending.length;
 			const others = opened.length > 1 ? ` (with ${plural(opened.length - 1, 'more episode')} of that step)` : '';
@@ -5176,6 +5746,689 @@ function createGame(options = {}) {
 				ticketsLeft: available - 1,
 			};
 		});
+	}
+
+	// --- a polite exit (I31) ------------------------------------------------------------------
+	//
+	// The owner gives a slot up: the minute's tick sends its open titles' checks itself, one whole
+	// title every LEAVE_EVERY_MS, strict bypassed, quietly, until every location of its list is checked
+	// or sent. A Buffering in force pauses it, a title whose rights are out waits, and a held check keeps
+	// it running until it goes. While it runs the goal counts every finished title (goalPlayed).
+
+	/** Why a start is refused: a slot that sends nothing (stale, orphaned, a duplicate), with its stored fix. */
+	function leaveRefusal(b) {
+		if (CREDITED.has(b.state) && !isDuplicate(b)) return null;
+		const fix = b.stateDetail && typeof b.stateDetail.fix === 'string' && b.stateDetail.fix ? ` ${b.stateDetail.fix}` : '';
+		return `${code(b.slot)} is ${b.state}${isDuplicate(b) ? ` (${code('duplicate')})` : ''}, so the bot can send nothing for it.${fix}`;
+	}
+
+	/** The done check's test, which leaveStatus shares: every location of the list checked or sent. */
+	function everyLocationSent(b, rt, index) {
+		const pending = new Set(b.pending);
+		for (const id of index.byLocation.keys()) if (!rt.checked.has(id) && !pending.has(id)) return false;
+		return true;
+	}
+
+	/**
+	 * Each open title holding an unearned id, done ones with checkpoints left included: {entry, ids,
+	 * until}, until the end of its Rights Expired, 0 while its rights are in.
+	 */
+	function leaveTitles(b, rt, index, t = now()) {
+		const earned = earnedIds(b, rt);
+		const out = [];
+		for (const entry of index.entries) {
+			if (!credit.isUnlocked(entry, rt.counts, b.redeemed)) continue;
+			const where = credit.entryLocations(entry);
+			const ids = [...where.main, ...where.checkpoints.map((cp) => cp.id)].filter((id) => !earned.has(id));
+			if (!ids.length) continue;
+			const until = b.expired[contracts.entryKey(entry)];
+			out.push({ entry, ids, until: until > t ? until : 0 });
+		}
+		return out;
+	}
+
+	/**
+	 * The titles a polite exit sends now, in its order: a priority hint, any other hint (hintedEntries'
+	 * rows: avoid and done ones left out), another player's key item by the scout (most first), then the
+	 * rest; each tier in list order. A title whose rights are out waits.
+	 */
+	function leaveOrder(b, rt, index) {
+		const titles = leaveTitles(b, rt, index).filter((x) => !x.until);
+		const hinted = hintedEntries(b, index);
+		const marks = waitingOf(b, rt, index, titles.map((x) => x.entry), earnedIds(b, rt));
+		const ranked = titles.map((x, position) => {
+			const rows = hinted.get(contracts.entryKey(x.entry)) || [];
+			const items = marks.has(x.entry) ? keyItems(marks.get(x.entry)) : 0;
+			let tier = 4;
+			if (rows.some((row) => row.priority)) tier = 1;
+			else if (rows.length) tier = 2;
+			else if (items > 0) tier = 3;
+			return { ...x, position, tier, items };
+		});
+		return ranked.sort((x, y) => x.tier - y.tier || (x.tier === 3 ? y.items - x.items : 0) || x.position - y.position);
+	}
+
+	/** The room's one chat line: now when connected, else at the next Connected. */
+	function sayLeaving(b, rt) {
+		// Read again: the caller's copy can predate a held release that moved leave.next in the same Connected.
+		const cur = b ? store().bindings.get(b.key) : null;
+		if (!cur || !cur.leave || cur.leave.said) return cur || b;
+		const client = rt && rt.client;
+		if (!client || !client.isReady || typeof client.say !== 'function' || !client.say(LEAVE_SAY)) return cur;
+		return store().bindings.patch(cur.key, { leave: { ...cur.leave, said: true } }) || cur;
+	}
+
+	function endLeave(b, was, tail = '') {
+		notice(b, `${ICON.leave} ${code(b.slot)} stopped leaving after ${plural(was.titles, 'title')} (${plural(was.checks, 'check')}).${tail}`);
+		record('apmedia-leave', { slot: b.slot, step: 'stop' });
+	}
+
+	/** The binding's polite exit, or null: a leave a rollback carried over from another seed is none. */
+	function leaveOn(b) {
+		return b.leave && (!b.leave.seed || b.leave.seed === b.seedName) ? b.leave : null;
+	}
+
+	/** A Buffering that waits for the slot's next credit, as it holds a leave's first title: 0 while one is in force. */
+	function waitingHold(b, t) {
+		return b.holdMs > 0 && !(b.holdUntil > t) ? b.holdMs : 0;
+	}
+
+	/**
+	 * Whether the end of the Buffering in force lets a held check go, as releaseHolds reads it then: a
+	 * check whose title's Rights Expired outlasts the hold stays held. False with no hold in force.
+	 */
+	function holdReleases(b, index, t = now()) {
+		if (!(b.holdUntil > t)) return false;
+		return b.held.some((id) => {
+			const entry = index ? index.byLocation.get(id) : null;
+			return !(entry && b.expired[contracts.entryKey(entry)] > b.holdUntil);
+		});
+	}
+
+	/** The start reply's state, first that holds, as the status line words it in commands/apmedia.js/leave.js. */
+	function leaveStartLine(b, rt, index) {
+		const head = `${ICON.leave} ${code(b.slot)} is leaving:`;
+		const t = now();
+		if (!rt || !rt.client || !rt.client.isReady || !rt.counts) return `${head} the first title goes out once it is connected again.`;
+		if (everyLocationSent(b, rt, index)) return `${head} every title on its list is checked already, so it leaves the seed within a minute.`;
+		const titles = leaveTitles(b, rt, index, t);
+		if (!titles.length) return `${head} none of its titles is open now, so the first goes out once an item opens one.`;
+		const rightsUntil = titles.every((x) => x.until) ? Math.min(...titles.map((x) => x.until)) : null;
+		if (b.holdUntil > t) {
+			// releaseHolds moves the next title 15 minutes past a hold whose end lets held checks go, so a
+			// held title and the next never go together; rights back later than that name their own time.
+			const releases = holdReleases(b, index, t);
+			if (!(rightsUntil > b.holdUntil + (releases ? LEAVE_EVERY_MS : 0))) {
+				const which = titles.length === 1 ? 'its one open title' : 'its first title';
+				return releases
+					? `${head} Buffering holds its checks until ${stamp(b.holdUntil)}, and ${which} goes out 15 minutes after that.`
+					: `${head} Buffering pauses it until ${stamp(b.holdUntil)}, and ${which} goes out then.`;
+			}
+		}
+		if (rightsUntil) {
+			const back = stamp(rightsUntil, 'R');
+			return titles.length === 1 ? `${head} its one open title waits for its rights, back ${back}.` : `${head} every title open now waits for its rights, the first back ${back}.`;
+		}
+		const holdMs = waitingHold(b, t);
+		if (holdMs) return `${head} Buffering holds ${titles.length === 1 ? 'its one open title\'s' : 'the first title\'s'} checks for ${plural(Math.round(holdMs / MINUTE_MS), 'minute')}, so they reach the room about ${stamp(t + MINUTE_MS + holdMs)}.`;
+		return `${head} the first title goes out within a minute.`;
+	}
+
+	/**
+	 * Start or stop a polite exit (the owner's /apmedia leave and its buttons). A start says the room
+	 * line, scouts once (the order's third tier), and sends a goal the finished titles complete already.
+	 * @param {{by?: string|null, stop?: boolean}} [opts] by: the owner's Discord id
+	 * @returns {Promise<{ok: boolean, message: string}>}
+	 */
+	function leave(key, { by = null, stop = false } = {}) {
+		return api('leave', () => {
+			const b = bindingByKey(key);
+			if (!b) return { ok: false, message: 'There is no such Plex Media slot.' };
+			// leaveOn, as leaveStatus reads it: the question it shows and this answer agree.
+			if (stop) {
+				if (!leaveOn(b)) return { ok: true, message: `${code(b.slot)} is not leaving, so nothing changed.` };
+				const next = store().bindings.patch(b.key, { leave: null }) || b;
+				endLeave(next, b.leave);
+				return { ok: true, message: `${ICON.leave} ${code(b.slot)} is staying: the bot stops sending its titles itself.` };
+			}
+			if (leaveOn(b)) return { ok: true, message: `${ICON.leave} ${code(b.slot)} is leaving already: \`/apmedia leave\` shows how far it got.` };
+			const refused = leaveRefusal(b);
+			if (refused) return { ok: false, message: refused };
+			const index = indexFor(b);
+			if (!index) return { ok: false, message: `${code(b.slot)} has not connected yet, so its list is not known.` };
+			const t = now();
+			const rt = runtimeOf(b.key);
+			let next = store().bindings.patch(b.key, { leave: { at: t, by: discordIdOf(by), next: t, titles: 0, checks: 0, said: false, idle: false, seed: b.seedName } });
+			next = sayLeaving(next, rt);
+			notice(next, `${ICON.leave} ${code(next.slot)} is leaving the seed: the bot sends its open titles' checks, one title every 15 minutes, hinted ones first, until nothing on its list is left to check.`);
+			record('apmedia-leave', { slot: next.slot, step: 'start' });
+			maybeScout(next, rt);
+			maybeGoal(next, rt, index, false);
+			const cur = store().bindings.get(b.key) || next;
+			return { ok: true, message: `${leaveStartLine(cur, rt, index)}${cur.goalSent ? ' Its goal has gone out.' : ''}` };
+		});
+	}
+
+	/**
+	 * What /apmedia leave shows, read and written nowhere: ok false for no binding, and for one a start
+	 * would refuse while it is not leaving; a leaving binding answers in any state, so Stop leaving
+	 * stays within reach. userId, boundAt and seedName are the stored binding's, for the buttons.
+	 * pausedReleases: the end of the Buffering in force (pausedUntil) lets a held check go, and so
+	 * moves the next title 15 minutes past it.
+	 */
+	function leaveStatus(key) {
+		const b = bindingByKey(key);
+		if (!b) return { ok: false, message: 'There is no such Plex Media slot.' };
+		const index = indexFor(b);
+		const was = leaveOn(b);
+		if (!was) {
+			const refused = leaveRefusal(b);
+			if (refused) return { ok: false, message: refused };
+			if (!index) return { ok: false, message: `${code(b.slot)} has not connected yet, so its list is not known.` };
+		}
+		const rt = runtimes.get(b.key) || null;
+		const known = !!(rt && rt.counts && index);
+		const t = now();
+		let open = null;
+		let openChecks = null;
+		let allChecked = null;
+		let rightsUntil = null;
+		if (known) {
+			const titles = leaveTitles(b, rt, index, t);
+			open = titles.length;
+			openChecks = titles.reduce((n, x) => n + x.ids.length, 0);
+			allChecked = everyLocationSent(b, rt, index);
+			if (titles.length && titles.every((x) => x.until)) rightsUntil = Math.min(...titles.map((x) => x.until));
+		}
+		return {
+			ok: true,
+			slot: b.slot,
+			userId: b.userId,
+			boundAt: b.boundAt,
+			seedName: b.seedName,
+			state: b.state,
+			leaving: !!was,
+			connected: !!(rt && rt.client && rt.client.isReady),
+			known,
+			open,
+			openChecks,
+			allChecked,
+			since: was ? was.at : null,
+			titles: was ? was.titles : 0,
+			checks: was ? was.checks : 0,
+			next: was ? was.next : null,
+			pausedUntil: b.holdUntil > t ? b.holdUntil : null,
+			pausedReleases: holdReleases(b, index, t),
+			holdMs: waitingHold(b, t),
+			rightsUntil,
+			goalSent: b.goalSent,
+			played: switchOn(b, 'played', index),
+			channelId: channelFor(b),
+		};
+	}
+
+	/** The minute's tick: each leaving binding with a ready client and a known inventory takes its step. */
+	function stepLeaves() {
+		if (!running) return;
+		for (const b of bindings()) {
+			if (!leaveOn(b) || !CREDITED.has(b.state) || isDuplicate(b)) continue;
+			const rt = runtimes.get(b.key);
+			const index = indexFor(b);
+			if (!rt || !index || !rt.client || !rt.client.isReady || !rt.counts) continue;
+			stepLeave(b, rt, index);
+		}
+	}
+
+	function stepLeave(b, rt, index) {
+		const t = now();
+		// At every tick, whatever leave.next reads: a release or a collect can check the rest at once.
+		if (everyLocationSent(b, rt, index)) {
+			maybeGoal(b, rt, index, false);
+			const cur = store().bindings.get(b.key);
+			const ids = goalIds(cur, rt, index);
+			// A goal whose send failed goes again at the next tick, so no goal the leave rule reached
+			// waits for a count under `played`.
+			if (!cur.goalSent && !(ids && credit.progress(index, ids).done < index.goalCount)) return;
+			const next = store().bindings.patch(b.key, { leave: null });
+			notice(next, `${ICON.leave} ${code(next.slot)} has left the seed: every title on its list is checked (the bot sent ${plural(cur.leave.titles, 'title')}).`);
+			record('apmedia-leave', { slot: next.slot, step: 'done' });
+			return;
+		}
+		if (b.leave.next > t || b.holdUntil > t) return;
+		const [title] = leaveOrder(b, rt, index);
+		if (title) {
+			sendLeaveTitle(b, rt, index, title, t);
+			return;
+		}
+		// Every open title sent: a held check or a title waiting for its rights is not, and a banked
+		// one waits for an unlock the leave cannot make.
+		if (!b.leave.idle && !b.held.length && !leaveTitles(b, rt, index, t).length) {
+			const next = store().bindings.patch(b.key, { leave: { ...b.leave, idle: true } });
+			notice(next, `${ICON.leave} ${code(next.slot)} has sent every open title; the rest go out as items open them.`);
+		}
+	}
+
+	// leave.next moves first: creditIds patches and sends before its goal and holds, and a throw after
+	// its patch, which queue() only logs, must not let a title a minute through.
+	function sendLeaveTitle(b, rt, index, title, t) {
+		const moved = store().bindings.patch(b.key, { leave: { ...b.leave, next: t + LEAVE_EVERY_MS } });
+		const heard = heardOf(moved, rt);
+		const entryKey = contracts.entryKey(title.entry);
+		if (heard[entryKey]) {
+			delete heard[entryKey];
+			rt.heardDirty = true;
+		}
+		const out = creditIds(moved, index, title.ids, t, 'leave', { quiet: true });
+		if (rt.heardDirty) armHeardFlush(rt);
+		const cur = store().bindings.get(b.key);
+		if (cur && cur.leave) {
+			store().bindings.patch(b.key, { leave: { ...cur.leave, titles: cur.leave.titles + 1, checks: cur.leave.checks + out.sent + out.held } });
+		}
+		record('apmedia-leave', { slot: b.slot, step: 'title', title: entryLabel(title.entry), sent: out.sent, held: out.held });
+	}
+
+	// --- the Plex playlists (I18) --------------------------------------------------------------
+	//
+	// `<slot> Watch` and `<slot> Listen` in the owner's Plex account, written with homeOwnerToken alone
+	// through helpers/apMediaPlexLists.js, follow the list a while after it changes. A sync is planned
+	// and its answer applied in the queue, and runs outside it, one at a time per slot; a removal is
+	// applied against the binding's boundAt, so an unlink and a new link of the same key, or a switch
+	// turned on again meanwhile, keep what the later one made.
+
+	/** The one reading of homeOwnerToken: blank, spaces, or anything but a string (false, 0) is none. */
+	function ownerTokenSet() {
+		let token;
+		try {
+			const plex = deps.plexConfig && typeof deps.plexConfig === 'object' ? deps.plexConfig : require('../config/plex.js');
+			token = plex ? plex.homeOwnerToken : undefined;
+		} catch (_) {
+			return false;
+		}
+		return (typeof token === 'string' ? token.trim() : '') !== '';
+	}
+
+	/** The bot owner's own binding, on the server owner's Plex account: a friend linked to account 1 as shared never is. */
+	function ownerAccountOf(b) {
+		const owner = discordIdOf(cfg().ownerId);
+		return !!owner && discordIdOf(b.userId) === owner && consentedAccount(b.userId) === OWNER_ACCOUNT;
+	}
+
+	function needMet(b, need) {
+		if (need === 'ownerAccount') return ownerAccountOf(b);
+		if (need === 'ownerToken') return ownerTokenSet();
+		return true;
+	}
+
+	function listsAllowed(b) {
+		return ownerAccountOf(b) && ownerTokenSet();
+	}
+
+	function holdsList(lists) {
+		return !!lists && [lists.watch, lists.listen].some((l) => !!l);
+	}
+
+	/**
+	 * A binding on another watch whose slot has b's name in any case and has the playlists on or still
+	 * holds some, or null. The playlists carry the slot's name alone, so the two would share them.
+	 */
+	function listsTwin(b) {
+		const name = b.slot.toLowerCase();
+		return bindings().find((o) => o.key !== b.key && o.slot.toLowerCase() === name && (switchOn(o, 'playlists') || !!o.plexLists)) || null;
+	}
+
+	/** What the twin has, for the refusal of an on and for a restore that keeps the switch off. */
+	function twinClause(twin) {
+		const where = `${code(twin.slot)} on watch #${twin.watchId}`;
+		return switchOn(twin, 'playlists')
+			? `${where} has Plex playlists on already, under the same names`
+			: `${where} still has Plex playlists the bot made under the same names, waiting to be deleted`;
+	}
+
+	/**
+	 * What the two playlists hold, each ratingKey once at its first place in list order: Watch the
+	 * movies and episodes the list shows open (classify), Listen every track of an album or a playlist
+	 * part that songEarns keeps, as /playlist play -e does.
+	 * @param {object} [sets] slotSets(b, rt), from a caller that holds them already
+	 */
+	function listsPlan(b, rt, index, sets = slotSets(b, rt)) {
+		const out = { watch: [], listen: [] };
+		const seen = { watch: new Set(), listen: new Set() };
+		const add = (list, raw) => {
+			const rk = Number(raw);
+			if (!Number.isSafeInteger(rk) || rk <= 0 || seen[list].has(rk)) return;
+			seen[list].add(rk);
+			out[list].push(rk);
+		};
+		for (const entry of index.entries) {
+			if (entry.k === 'movie' || entry.k === 'episode') {
+				if (classify(b, entry, rt.counts, sets, index).status === 'ready') add('watch', entry.rk);
+			} else if (entry.k === 'album' || entry.k === 'mix') {
+				for (const hit of credit.trackHits(entry)) {
+					if (songEarns(b, rt, index, hit, sets.earned, sets.checked, sets.floor, sets.released)) add('listen', entry.tr[hit.index - 1][0]);
+				}
+			}
+		}
+		return out;
+	}
+
+	/**
+	 * A change the playlists follow: they sync LISTS_WAIT_MS after the first one, steady credit
+	 * included, and soonMs moves a waiting sync earlier, never later.
+	 * @param {{soonMs?: number|null, binding?: object|null}} [opts] binding: the caller's fresh copy
+	 */
+	function listsChanged(key, { soonMs = null, binding = null } = {}) {
+		const b = binding || store().bindings.get(key);
+		if (!b || !switchOn(b, 'playlists')) return;
+		const rt = runtimeOf(key);
+		const delay = soonMs === null ? LISTS_WAIT_MS : soonMs;
+		if (rt.listsTimer) {
+			if (soonMs === null || rt.listsTimer.at <= now() + delay) return;
+			trapTimers().clearTimeout(rt.listsTimer.handle);
+			rt.listsTimer = null;
+		}
+		armLists(key, rt, delay);
+	}
+
+	function armLists(key, rt, delay) {
+		const timer = { at: now() + delay, handle: null, retry: false };
+		timer.handle = trapTimers().setTimeout(() => {
+			if (rt.listsTimer !== timer) return;
+			rt.listsTimer = null;
+			runLists(key);
+		}, delay);
+		if (timer.handle && typeof timer.handle.unref === 'function') timer.handle.unref();
+		rt.listsTimer = timer;
+	}
+
+	/**
+	 * A failed sync's retry: the change timer armed again, or the one a change armed meanwhile, marked
+	 * so that the switch off drops it. None while a removal runs for the slot, which no sync runs beside.
+	 */
+	function retryLists(key, b) {
+		const rt = runtimes.get(key);
+		if (!rt || rt.listsRemoving) return;
+		listsChanged(key, { binding: b });
+		if (rt.listsTimer) rt.listsTimer.retry = true;
+	}
+
+	function forgetLists(rt) {
+		if (rt.listsTimer) trapTimers().clearTimeout(rt.listsTimer.handle);
+		rt.listsTimer = null;
+	}
+
+	/** One run: the plan in the queue, the sync outside it, its answer in the queue. One at a time per slot, never beside a removal. */
+	function runLists(key) {
+		const rt = runtimes.get(key);
+		if (!rt) return;
+		if (rt.listsBusy || rt.listsRemoving) {
+			if (!rt.listsTimer) armLists(key, rt, LISTS_WAIT_MS);
+			return;
+		}
+		const run = (async () => {
+			const planned = await serial(() => planLists(key, rt));
+			if (!planned) return;
+			let result = null;
+			let failure = null;
+			try {
+				result = await plexLists().sync(planned.request);
+			} catch (err) {
+				failure = err;
+			}
+			await serial(() => listsDone(key, planned, result, failure, rt));
+		})().catch((err) => log().warn(`Plex Media: a Plex playlists update of ${key} failed:`, errText(err)));
+		rt.listsBusy = run;
+		listsWork.add(run);
+		run.then(() => {
+			listsWork.delete(run);
+			if (rt.listsBusy === run) rt.listsBusy = null;
+		});
+	}
+
+	/**
+	 * In the queue: what the sync is handed, or null to skip it (never a delete). A list with nothing
+	 * stored that will be made gets its triedAt first, so a create lost before its answer is adopted
+	 * by the next sync rather than made twice.
+	 */
+	function planLists(key, rt) {
+		const b = store().bindings.get(key);
+		if (!running || !b || isDuplicate(b) || !rt.counts || b.state === 'stale' || b.state === 'orphaned') return null;
+		if (!switchOn(b, 'playlists') || !listsAllowed(b)) return null;
+		const index = indexFor(b);
+		if (!index) return null;
+		const plan = listsPlan(b, rt, index);
+		const stored = b.plexLists || { watch: null, listen: null, skip: [], at: null, error: null, failures: 0, removing: false };
+		const lists = { watch: stored.watch, listen: stored.listen };
+		// The sync leaves the skipped keys out, so a list with only those makes nothing.
+		const skipped = new Set(stored.skip || []);
+		let tried = false;
+		for (const list of ['watch', 'listen']) {
+			if (plan[list].some((rk) => !skipped.has(rk)) && !lists[list]) {
+				lists[list] = { id: null, count: 0, title: null, triedAt: now(), ownCheck: false };
+				tried = true;
+			}
+		}
+		const next = tried ? store().bindings.patch(key, { plexLists: { ...stored, ...lists } }) : b;
+		const handed = next.plexLists || stored;
+		return {
+			boundAt: b.boundAt,
+			slot: b.slot,
+			request: {
+				slot: b.slot,
+				watch: plan.watch,
+				listen: plan.listen,
+				have: { watch: handed.watch, listen: handed.listen },
+				skip: handed.skip || [],
+				others: otherLists(key, b.boundAt),
+			},
+		};
+	}
+
+	/** The playlist ids every other binding stores: a sync or a removal never adopts or deletes one of them by its name. */
+	function otherLists(key, boundAt) {
+		const out = [];
+		for (const o of bindings()) {
+			if (o.key === key && o.boundAt === boundAt) continue;
+			for (const l of o.plexLists ? [o.plexLists.watch, o.plexLists.listen] : []) if (l && l.id && !out.includes(l.id)) out.push(l.id);
+		}
+		return out;
+	}
+
+	/** One list's sync result as the binding keeps it: triedAt cleared once an id is stored. */
+	function storedList(r) {
+		if (!r || !(r.id || r.triedAt || r.ownCheck)) return null;
+		return { id: r.id || null, count: r.id ? r.count : 0, title: r.id ? r.title : null, triedAt: r.id ? null : r.triedAt, ownCheck: r.ownCheck === true };
+	}
+
+	function listsAnswer(planned, result, failure) {
+		const one = (list) => {
+			const have = planned.request.have[list];
+			const r = !failure && result && typeof result === 'object' ? result[list] : null;
+			if (!r || typeof r !== 'object') {
+				return { id: have ? have.id : null, count: have ? have.count : 0, title: have ? have.title : null, triedAt: have ? have.triedAt : null, ownCheck: !!(have && have.ownCheck), error: 'ERROR' };
+			}
+			return {
+				id: r.id === null || r.id === undefined || r.id === '' ? null : String(r.id),
+				count: Number(r.count) || 0,
+				title: typeof r.title === 'string' ? r.title : null,
+				triedAt: Number.isFinite(r.triedAt) ? r.triedAt : null,
+				ownCheck: r.ownCheck === true,
+				error: r.error ? String(r.error) : null,
+			};
+		};
+		const skip = !failure && result && Array.isArray(result.skip) ? result.skip : planned.request.skip;
+		return { watch: one('watch'), listen: one('listen'), skip };
+	}
+
+	/**
+	 * In the queue: a sync's answer, against what the binding is now.
+	 * @param {object|null} [rt] the runtime that ran it, whose removals a removal from here waits for
+	 */
+	function listsDone(key, planned, result, failure, rt = null) {
+		if (failure) log().warn(`Plex Media: the Plex playlists of ${planned.slot} could not be updated:`, errText(failure));
+		const answer = listsAnswer(planned, result, failure);
+		const lists = { watch: storedList(answer.watch), listen: storedList(answer.listen) };
+		const error = answer.watch.error || answer.listen.error || null;
+		const b = store().bindings.get(key);
+		let outcome;
+		if (!b || b.boundAt !== planned.boundAt) {
+			// Unlinked while it ran, or linked again under the same key: what it made goes.
+			removeLists({ key, slot: planned.slot, boundAt: planned.boundAt, plexLists: { ...lists, removing: true } }, rt);
+			outcome = 'removed';
+		} else if (!switchOn(b, 'playlists')) {
+			const merged = { ...(b.plexLists || {}), ...lists };
+			// With nothing left to delete, a removal mark would have status say playlists stay in Plex.
+			if (!holdsList(merged)) store().bindings.patch(key, { plexLists: null });
+			else removeLists(store().bindings.patch(key, { plexLists: { ...merged, removing: true } }), rt);
+			outcome = 'removed';
+		} else if (!listsAllowed(b)) {
+			store().bindings.patch(key, { plexLists: { ...(b.plexLists || {}), ...lists, skip: answer.skip, error } });
+			outcome = 'held';
+		} else {
+			const was = b.plexLists || {};
+			const failures = error ? (Number(was.failures) || 0) + 1 : 0;
+			const next = store().bindings.patch(key, {
+				plexLists: { ...was, ...lists, skip: answer.skip, at: error ? (was.at ?? null) : now(), error, failures },
+			});
+			if (failures === LISTS_FAILURES_NOTICE) {
+				notice(next, `${ICON.orphaned} ${code(next.slot)}: the Plex playlists could not be updated ${LISTS_FAILURES_NOTICE} times in a row (${error}). \`/apmedia switch playlists off\` deletes them.`);
+			}
+			// Made again soon, its triedAt stored first: a stored id that is gone (a 404) or the owner's
+			// now, and a playlist deleted in Plex during the sync that made or adopted it (a create that
+			// failed keeps its triedAt). The sync deletes a list whose keys are all skipped, and would make
+			// nothing for it.
+			const skipped = new Set(answer.skip);
+			const forgot = ['watch', 'listen'].some((list) => {
+				const had = planned.request.have[list];
+				const got = answer[list];
+				return !!(had && (had.id || had.triedAt)) && !got.id && !got.triedAt && !got.ownCheck && planned.request[list].some((rk) => !skipped.has(rk));
+			});
+			if (forgot) listsChanged(key, { soonMs: LISTS_SOON_MS, binding: next });
+			// Until the notice has posted; after it the slot's next change syncs again.
+			if (error && failures < LISTS_FAILURES_NOTICE) retryLists(key, next);
+			outcome = error ? 'failed' : 'synced';
+		}
+		record('apmedia-lists', {
+			slot: planned.slot,
+			watch: answer.watch.id ? answer.watch.count : null,
+			listen: answer.listen.id ? answer.listen.count : null,
+			outcome,
+			code: error,
+		});
+	}
+
+	/**
+	 * Delete what the bot made for a binding, or for one an unlink has just removed, outside the queue,
+	 * once the binding's sync in flight and its removal before this one are done, so a removal and a
+	 * sync never overlap. A binding still linked is read again then: its lists as they are now go, and
+	 * none once the switch came back on. Nothing while homeOwnerToken is not set: the lists stay marked,
+	 * for the next start. A mark that holds no list is cleared.
+	 * @param {{key: string, slot: string, boundAt: number, plexLists: object|null}} b
+	 * @param {object|null} [rt] the binding's runtime; an unlink hands the one it took out
+	 */
+	function removeLists(b, rt = b ? runtimes.get(b.key) || null : null) {
+		if (!b) return;
+		if (!holdsList(b.plexLists)) {
+			const cur = store().bindings.get(b.key);
+			if (cur && cur.boundAt === b.boundAt && cur.plexLists && cur.plexLists.removing && !holdsList(cur.plexLists)) store().bindings.patch(b.key, { plexLists: null });
+			return;
+		}
+		if (!ownerTokenSet()) return;
+		const { key, slot, boundAt } = b;
+		const handed = b.plexLists;
+		const before = rt ? [rt.listsBusy, rt.listsRemoving].filter(Boolean) : [];
+		const work = (async () => {
+			await Promise.all(before);
+			const cur = store().bindings.get(key);
+			const linked = !!cur && cur.boundAt === boundAt;
+			const lists = linked ? cur.plexLists : handed;
+			if (!holdsList(lists) || (linked && !lists.removing)) return;
+			const have = { watch: lists.watch ? { ...lists.watch } : null, listen: lists.listen ? { ...lists.listen } : null };
+			const answer = await plexLists().remove({ slot, have, others: otherLists(key, boundAt) });
+			await serial(() => removalDone(key, slot, boundAt, have, answer));
+		})().catch((err) => log().warn(`Plex Media: could not delete the Plex playlists of ${slot} (${(err && err.code) || 'ERROR'}).`));
+		if (rt) rt.listsRemoving = work;
+		listsWork.add(work);
+		work.then(() => {
+			listsWork.delete(work);
+			if (rt && rt.listsRemoving === work) rt.listsRemoving = null;
+		});
+	}
+
+	// The stored list still holds what the removal was handed: that id, with none that triedAt, with
+	// neither an OWN_CHECK list that still holds neither. A list a later sync made is left alone.
+	function sameList(stored, handed) {
+		if (!stored || !handed) return false;
+		if (handed.id) return stored.id === handed.id;
+		if (handed.triedAt) return !stored.id && stored.triedAt === handed.triedAt;
+		return !stored.id && !stored.triedAt;
+	}
+
+	function removalDone(key, slot, boundAt, have, answer) {
+		const a = answer && typeof answer === 'object' ? answer : {};
+		const cur = store().bindings.get(key);
+		if (!cur || cur.boundAt !== boundAt) {
+			for (const list of ['watch', 'listen']) {
+				if (!have[list] || a[list] !== 'kept') continue;
+				const title = have[list].title || `${slot} ${list === 'watch' ? 'Watch' : 'Listen'}`;
+				log().warn(`Plex Media: ${title} of ${slot} could not be deleted; it stays in Plex.`);
+			}
+			return;
+		}
+		const stored = cur.plexLists;
+		if (!stored) return;
+		const lists = { watch: stored.watch, listen: stored.listen };
+		for (const list of ['watch', 'listen']) {
+			if ((a[list] === 'deleted' || a[list] === 'forgotten') && sameList(stored[list], have[list])) lists[list] = null;
+		}
+		// With the switch on again, only the drops: neither the next sync nor a start acts on a late answer.
+		const off = !switchOn(cur, 'playlists');
+		if (off && !lists.watch && !lists.listen) {
+			store().bindings.patch(key, { plexLists: null });
+			return;
+		}
+		if (lists.watch !== stored.watch || lists.listen !== stored.listen) {
+			store().bindings.patch(key, { plexLists: { ...stored, ...lists, removing: off ? true : stored.removing } });
+		}
+	}
+
+	/**
+	 * status: the playlists while the switch is on or the lists are marked for removal, else null.
+	 * refused: per list, its open titles (Watch) or songs (Listen) while Plex holds none of them (every
+	 * key in skip, so the sync deleted the playlist and makes none), else 0. retrying: the last sync
+	 * failed, fewer than 3 times in a row, and a sync is armed or running for the slot (the retry, or a
+	 * change's or the switch's sync), so the bot tries again with no change; false once a sync works and
+	 * after the third failure's notice.
+	 */
+	function listsRow(b, rt = runtimes.get(b.key) || null, index = indexFor(b), sets = null) {
+		const on = switchOn(b, 'playlists');
+		const lists = b.plexLists;
+		if (!on && !(lists && lists.removing)) return null;
+		let held = null;
+		if (on) held = !ownerAccountOf(b) ? 'ownerAccount' : (!ownerTokenSet() ? 'ownerToken' : null);
+		else if (!ownerTokenSet()) held = 'ownerToken';
+		const show = (l) => (l ? (l.id ? { title: l.title, count: l.count } : { title: null, count: 0 }) : null);
+		const refused = { watch: 0, listen: 0 };
+		if (on && lists && lists.skip.length && rt && rt.counts && index) {
+			const skip = new Set(lists.skip);
+			let plan = null;
+			for (const list of ['watch', 'listen']) {
+				if (lists[list] && lists[list].id) continue;
+				plan = plan || listsPlan(b, rt, index, sets || slotSets(b, rt));
+				if (plan[list].length && plan[list].every((rk) => skip.has(rk))) refused[list] = plan[list].length;
+			}
+		}
+		return {
+			on,
+			held,
+			watch: show(lists && lists.watch),
+			listen: show(lists && lists.listen),
+			at: lists ? lists.at : null,
+			error: lists ? lists.error : null,
+			ownCheck: !!lists && [lists.watch, lists.listen].some((l) => !!l && l.ownCheck),
+			removing: !!(lists && lists.removing),
+			refused,
+			retrying: !!(on && lists && lists.error && (Number(lists.failures) || 0) < LISTS_FAILURES_NOTICE && rt && (rt.listsTimer || rt.listsBusy)),
+		};
 	}
 
 	/**
@@ -5338,6 +6591,8 @@ function createGame(options = {}) {
 		redeem,
 		fastForward,
 		snackBar,
+		leave,
+		leaveStatus,
 		setAnnounce,
 		linkAccount,
 		grantConsent,
@@ -5357,6 +6612,7 @@ function createGame(options = {}) {
 			idle,
 			flushAll,
 			trapsIdle,
+			listsIdle,
 			sweepTraps: () => serial(() => sweepTraps()),
 			runtime: (key) => runtimes.get(key) || null,
 			watcher: () => watcher,

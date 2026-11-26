@@ -17,6 +17,12 @@
 //    ones, after any ReceivedItems they caused.
 //  - Join and Part reach every authenticated client that did not ask for NoText, worded as the
 //    server words them. Part has no tags field: in 0.6.8 the tag list is only in its text.
+//  - LocationScouts answers one LocationInfo to the asker alone. An id outside the slot's world
+//    raises in MultiServer, which closes the socket normally and handles nothing after it in that
+//    frame.
+//  - Say goes to the room as a Chat line from the slot's aliased name, to every authenticated client
+//    but the NoText ones, unless it starts with `!admin`; one whose first word starts with `!` runs
+//    as a command as well (marked in `said`, never acted on).
 //
 // RoomInfo carries no data package checksums and a GetDataPackage is answered with no games, so an
 // observer connected here never writes to the data package cache. Get is never answered.
@@ -28,6 +34,7 @@ const { WebSocketServer, WebSocket } = require('ws');
 // MultiServer._non_game_messages, in its dict order: the first tag found picks the verb.
 const NON_GAME = [['HintGame', 'hinting'], ['Tracker', 'tracking'], ['TextOnly', 'viewing']];
 const CLIENT_GOAL = 30;
+const DROP_FRAME = Symbol('drop the rest of the frame');
 const TUTORIAL = 'Now that you are connected, you can use !help to list commands to run via the server. ' +
 	'If your client supports it, you may have additional local commands you can list with /help.';
 
@@ -78,6 +85,8 @@ function networkItem(item, location, player, flags = 0) {
  * @param {object} [options.startInventory]  slot number -> [{item, flags}] precollected
  * @param {object} [options.received]        slot number -> [{item, location, player, flags}] already received
  * @param {object} [options.placements]      location id -> {item, player, flags}: what checking it sends
+ * @param {'answer'|'close'|'ignore'} [options.scouts]  a LocationScouts of the slot's own locations is
+ *   answered, closes the socket instead, or goes unanswered
  * @returns {Promise<object>} see the object built at the bottom
  */
 function startApMediaServer(options = {}) {
@@ -91,6 +100,7 @@ function startApMediaServer(options = {}) {
 		startInventory = {},
 		received = {},
 		placements = {},
+		scouts = 'answer',
 	} = options;
 
 	const team = 0;
@@ -111,6 +121,7 @@ function startApMediaServer(options = {}) {
 	const statuses = new Map();
 	const clients = new Set();
 	const log = { received: [], frames: [] };
+	const said = [];
 	let opened = 0;
 
 	const wss = new WebSocketServer({ port: 0 });
@@ -248,12 +259,47 @@ function startApMediaServer(options = {}) {
 		if (!client.noText) send(client, [{ cmd: 'PrintJSON', type: 'Tutorial', data: [{ text: TUTORIAL }] }]);
 	}
 
+	// MultiServer reads ctx.locations[slot][id] with no membership test, so an id outside the slot's
+	// world raises: the server logs it and closes the socket, and the rest of that frame is dropped.
+	function handleScouts(client, packet) {
+		const own = locationsOf(client.slot);
+		const ids = (Array.isArray(packet.locations) ? packet.locations : []).map(Number);
+		if (ids.some(id => !own.has(id)) || scouts === 'close') {
+			client.socket.close(1000);
+			return DROP_FRAME;
+		}
+		if (scouts === 'ignore') return undefined;
+		send(client, [{
+			cmd: 'LocationInfo',
+			locations: ids.map((id) => {
+				const placed = placements[id];
+				return placed ? networkItem(placed.item, id, placed.player, placed.flags) : networkItem(0, id, client.slot, 0);
+			}),
+		}]);
+		return undefined;
+	}
+
+	// ClientMessageProcessor: chat to the room unless it starts with `!admin`, then shlex's first word
+	// decides whether it also runs as a command (shlex drops leading spaces, quotes and backslashes).
+	function handleSay(client, packet) {
+		const text = typeof packet.text === 'string' ? packet.text : '';
+		said.push({ slot: client.slot, text, command: /^[\s"'\\]*!/.test(text) });
+		if (!text.startsWith('!admin')) {
+			broadcastText(`${aliasOf(client.slot)}: ${text}`, { type: 'Chat', team, slot: client.slot, message: text });
+		}
+	}
+
 	function handle(client, packet) {
-		if (!packet || typeof packet.cmd !== 'string') return;
+		if (!packet || typeof packet.cmd !== 'string') return undefined;
 		if (packet.cmd === 'Connect') return handleConnect(client, packet);
 		if (packet.cmd === 'GetDataPackage') return send(client, [{ cmd: 'DataPackage', data: { games: {} } }]);
-		if (!client.auth) return;
+		if (!client.auth) return undefined;
 		switch (packet.cmd) {
+			case 'LocationScouts':
+				return handleScouts(client, packet);
+			case 'Say':
+				handleSay(client, packet);
+				return undefined;
 			case 'Sync': {
 				const full = itemsFor(client);
 				if (full.length > 0 && !client.noItems) {
@@ -301,9 +347,10 @@ function startApMediaServer(options = {}) {
 			} catch (_) {
 				return;
 			}
+			let dropped = false;
 			for (const packet of Array.isArray(packets) ? packets : [packets]) {
 				log.received.push(packet);
-				handle(client, packet);
+				if (!dropped && handle(client, packet) === DROP_FRAME) dropped = true;
 			}
 		});
 		socket.on('close', () => {
@@ -328,6 +375,8 @@ function startApMediaServer(options = {}) {
 			frames: log.frames,
 			/** slot number -> the last client status reported (30 = goal) */
 			statuses,
+			/** Every Say: {slot, text, command}, command true for a text MultiServer would also run as one. */
+			said,
 			get connectionsOpened() { return opened; },
 			clientsOn: (slot) => [...clients].filter(client => client.auth && client.slot === slot),
 			checkedOf: (slot) => new Set(checkedBy.get(slot)),

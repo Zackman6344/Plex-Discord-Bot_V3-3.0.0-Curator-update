@@ -1,12 +1,14 @@
-// helpers/apMediaPlex.js: read-only Plex access for the Plex Media world: URL and header building,
-// the owner token, paging, history and the other reads, metadata caching, and error text.
+// helpers/apMediaPlex.js: Plex access for the Plex Media world: URL and header building, the owner
+// token, paging, history and the other reads, metadata caching, error text, and the owner-token
+// writes of the Plex Media playlists.
 //
 // The token this module sends is the server owner's. A token in a URL, a log line or an error
 // message reaches log files and Discord replies, so every failure path here is checked for the
 // token string, including a fetch whose own error message carries it.
 //
 // Harness: createPms with an injected loadConfig and a recording fake fetch answering with real
-// Response objects. Nothing touches the network.
+// Response objects. Nothing touches the network. The owner-token tests point createPms at
+// pms.test, and their fetch throws for any other host.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -342,4 +344,250 @@ test('a failed marker re-read leaves the cached item and waits the hour', async 
 	assert.deepStrictEqual(await pms.metadata(8), { ratingKey: '8' });
 	assert.deepStrictEqual(await pms.markers(8), []);
 	assert.strictEqual(fetch.calls.length, 2);
+});
+
+const OWNER_TEST = 'OWNER-TOKEN-test-0001';
+const BOT_TEST = 'BOT-TOKEN-test-0001';
+
+function ownerConfig(over = {}) {
+	return () => ({ hostname: 'pms.test', port: 32400, token: BOT_TEST, homeOwnerToken: OWNER_TEST, ...over });
+}
+
+// Every request is recorded, and any host but pms.test throws, so nothing reaches a network. A GET
+// without a route answers an empty MediaContainer, any other method an empty 200.
+function recordingFetch(route = () => null) {
+	const calls = [];
+	const fn = async (url, init = {}) => {
+		const u = new URL(String(url));
+		const method = init.method || 'GET';
+		calls.push({ method, url: String(url), path: u.pathname, query: u.searchParams, headers: { ...(init.headers || {}) }, signal: init.signal });
+		if (u.hostname !== 'pms.test') throw new Error(`no network in tests: ${u.hostname}`);
+		const answer = await route(u, init, calls.length);
+		if (answer) return answer;
+		return method === 'GET' ? json({ MediaContainer: {} }) : new Response(null, { status: 200 });
+	};
+	fn.calls = calls;
+	return fn;
+}
+
+function noTestToken(err) {
+	for (const text of [err.message, String(err.stack), JSON.stringify(err)]) {
+		assert.ok(!text.includes(OWNER_TEST) && !text.includes(BOT_TEST), `a token leaked into: ${text}`);
+	}
+}
+
+test('a write sends homeOwnerToken alone with the client headers, and no token in the URL', async () => {
+	const fetch = recordingFetch(() => json({ MediaContainer: { size: 1, Metadata: [{ ratingKey: '9001' }] } }));
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	assert.deepStrictEqual(await pms.write('POST', '/playlists', { type: 'video', title: 'ZackPlex Watch' }), { MediaContainer: { size: 1, Metadata: [{ ratingKey: '9001' }] } });
+	assert.strictEqual(fetch.calls.length, 1);
+	const [call] = fetch.calls;
+	assert.strictEqual(call.method, 'POST');
+	assert.strictEqual(call.url, 'http://pms.test:32400/playlists?type=video&title=ZackPlex%20Watch');
+	assert.deepStrictEqual(call.headers, {
+		Accept: 'application/json',
+		'X-Plex-Token': OWNER_TEST,
+		'X-Plex-Client-Identifier': 'plex-discord-bot-apmedia',
+		'X-Plex-Product': 'Plex Discord Bot',
+	});
+	assert.ok(call.signal instanceof AbortSignal);
+});
+
+test('a write maps a thrown fetch to TIMEOUT or UNREACHABLE and an error status to HTTP_<status>, with no token in the text', async () => {
+	const cases = [
+		{
+			answer: () => { throw Object.assign(new Error(`timed out while sending ${OWNER_TEST}`), { name: 'TimeoutError' }); },
+			code: 'TIMEOUT',
+			status: null,
+			message: 'Plex at pms.test:32400 could not be reached for /playlists/9001: no answer within 10 s.',
+		},
+		{
+			answer: () => { throw Object.assign(new Error(`connect ECONNREFUSED with X-Plex-Token ${OWNER_TEST}`), { cause: { code: 'ECONNREFUSED', message: OWNER_TEST } }); },
+			code: 'UNREACHABLE',
+			status: null,
+			message: 'Plex at pms.test:32400 could not be reached for /playlists/9001: ECONNREFUSED.',
+		},
+		{ answer: () => new Response(`boom ${OWNER_TEST}`, { status: 500 }), code: 'HTTP_500', status: 500, message: 'Plex answered HTTP 500 for /playlists/9001.' },
+		{ answer: () => new Response(null, { status: 401 }), code: 'HTTP_401', status: 401, message: 'Plex answered HTTP 401 for /playlists/9001.' },
+	];
+	for (const c of cases) {
+		const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: recordingFetch(c.answer) });
+		const err = await pms.write('DELETE', '/playlists/9001').then(() => null, (e) => e);
+		assert.ok(err instanceof PmsError, c.code);
+		assert.deepStrictEqual([err.code, err.status, err.message], [c.code, c.status, c.message]);
+		noTestToken(err);
+	}
+});
+
+test('a write reads an empty, a non-JSON or a non-object 2xx body as {}', async () => {
+	const answers = [
+		() => new Response(null, { status: 200 }),
+		() => new Response(null, { status: 204 }),
+		() => new Response('OK', { status: 200, headers: { 'content-type': 'text/plain' } }),
+		() => json(null),
+		() => json(5),
+	];
+	for (const answer of answers) {
+		const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: recordingFetch(answer) });
+		assert.deepStrictEqual(await pms.write('PUT', '/playlists/9001/items', { uri: 'server://machine-test/x' }), {});
+	}
+});
+
+test('a 2xx whose body stalls past the timeout fails TIMEOUT, and one that breaks off otherwise reads as {}', async () => {
+	const stalled = recordingFetch((u, init) => new Response(new ReadableStream({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode('{"MediaContainer":'));
+			init.signal.addEventListener('abort', () => controller.error(init.signal.reason));
+		},
+	}), { status: 200 }));
+	const slow = createPms({ loadConfig: ownerConfig(), fetchImpl: stalled, timeoutMs: 40 });
+	const err = await slow.write('POST', '/playlists', { type: 'video' }).then(() => null, (e) => e);
+	assert.ok(err instanceof PmsError);
+	assert.deepStrictEqual([err.code, err.status], ['TIMEOUT', 200]);
+	assert.match(err.message, /^Plex at pms\.test:32400 sent an unusable reply for \/playlists: no answer within/);
+	noTestToken(err);
+
+	const broken = recordingFetch(() => new Response(new ReadableStream({
+		start(controller) {
+			controller.error(new TypeError('terminated'));
+		},
+	}), { status: 200 }));
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: broken });
+	assert.deepStrictEqual(await pms.write('DELETE', '/playlists/9001'), {});
+});
+
+test('without homeOwnerToken every owner call fails NO_OWNER_TOKEN before any request, with token set', async () => {
+	for (const homeOwnerToken of ['', '   ', false, 0, null, undefined]) {
+		const fetch = recordingFetch();
+		const pms = createPms({ loadConfig: ownerConfig({ homeOwnerToken }), fetchImpl: fetch });
+		const calls = [
+			() => pms.write('DELETE', '/playlists/9001'),
+			() => pms.ownerGet('/identity'),
+			() => pms.ownerPages('/playlists', { playlistType: 'video' }),
+			() => pms.createPlaylist({ type: 'video', title: 'ZackPlex Watch', ratingKeys: [2001], machineId: 'machine-test' }),
+			() => pms.addPlaylistItems('9001', [2001], 'machine-test'),
+			() => pms.playlistOf('9001'),
+			() => pms.playlistItemsOf('9001'),
+			() => pms.removePlaylistItem('9001', 1),
+			() => pms.clearPlaylist('9001'),
+			() => pms.deletePlaylist('9001'),
+		];
+		for (const call of calls) {
+			const err = await call().then(() => null, (e) => e);
+			assert.ok(err instanceof PmsError, `${JSON.stringify(homeOwnerToken)}: ${call}`);
+			assert.deepStrictEqual([err.code, err.message], ['NO_OWNER_TOKEN', 'Plex playlists and Plex control need homeOwnerToken in config/plex.js.']);
+		}
+		assert.strictEqual(fetch.calls.length, 0, `requests went out with homeOwnerToken ${JSON.stringify(homeOwnerToken)}`);
+	}
+});
+
+test('a homeOwnerToken of spaces, false or 0 leaves the reads on token', async () => {
+	for (const homeOwnerToken of ['   ', false, 0]) {
+		const fetch = recordingFetch();
+		const pms = createPms({ loadConfig: ownerConfig({ homeOwnerToken }), fetchImpl: fetch });
+		await pms.get('/identity');
+		await pms.sessions();
+		assert.deepStrictEqual(fetch.calls.map((c) => c.headers['X-Plex-Token']), [BOT_TEST, BOT_TEST], JSON.stringify(homeOwnerToken));
+	}
+});
+
+test('ownerGet and ownerPages read with homeOwnerToken, paging as pages does', async () => {
+	const fetch = recordingFetch((u) => (u.pathname === '/identity'
+		? json({ MediaContainer: { machineIdentifier: 'machine-test' } })
+		: json({ MediaContainer: { totalSize: 2, Metadata: [{ ratingKey: '1' }, { ratingKey: '2' }] } })));
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	assert.strictEqual((await pms.ownerGet('/identity')).machineIdentifier, 'machine-test');
+	assert.deepStrictEqual((await pms.ownerPages('/playlists', { playlistType: 'audio' })).map((r) => r.ratingKey), ['1', '2']);
+	assert.deepStrictEqual(fetch.calls.map((c) => [c.method, c.path, c.headers['X-Plex-Token']]), [['GET', '/identity', OWNER_TEST], ['GET', '/playlists', OWNER_TEST]]);
+	assert.deepStrictEqual(Object.fromEntries(fetch.calls[1].query), { playlistType: 'audio', 'X-Plex-Container-Start': '0', 'X-Plex-Container-Size': '300' });
+});
+
+test('createPlaylist posts type, title, smart=0 and the library uri as one query value, and answers the new ratingKey as a string', async () => {
+	const answers = [
+		json({ MediaContainer: { size: 1, Metadata: [{ ratingKey: '9001', title: 'ZackPlex Watch' }] } }),
+		json({ MediaContainer: { size: 1, Metadata: [{ ratingKey: 9002 }] } }),
+		json({ MediaContainer: { size: 0 } }),
+		json({ MediaContainer: { size: 1, Metadata: [{ ratingKey: '' }] } }),
+		new Response(null, { status: 200 }),
+	];
+	const fetch = recordingFetch((u, init, n) => answers[n - 1]);
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	const uri = 'server://machine-test/com.plexapp.plugins.library/library/metadata/2001,2002';
+	assert.strictEqual(pms.libraryUri('machine-test', [2001, 2002]), uri);
+	const args = { type: 'video', title: 'ZackPlex Watch', ratingKeys: [2001, 2002], machineId: 'machine-test' };
+	const ids = [];
+	for (let i = 0; i < answers.length; i++) ids.push(await pms.createPlaylist(args));
+	assert.deepStrictEqual(ids, ['9001', '9002', null, null, null]);
+	const [call] = fetch.calls;
+	assert.deepStrictEqual([call.method, call.path, call.headers['X-Plex-Token']], ['POST', '/playlists', OWNER_TEST]);
+	assert.deepStrictEqual([...call.query.entries()], [['type', 'video'], ['title', 'ZackPlex Watch'], ['smart', '0'], ['uri', uri]]);
+	assert.ok(call.url.endsWith('&uri=server%3A%2F%2Fmachine-test%2Fcom.plexapp.plugins.library%2Flibrary%2Fmetadata%2F2001%2C2002'), call.url);
+});
+
+test('addPlaylistItems puts the library uri to the playlist items', async () => {
+	const fetch = recordingFetch();
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	assert.deepStrictEqual(await pms.addPlaylistItems('9001', [2003, 2004], 'machine-test'), {});
+	const [call] = fetch.calls;
+	assert.deepStrictEqual([call.method, call.path, call.headers['X-Plex-Token']], ['PUT', '/playlists/9001/items', OWNER_TEST]);
+	assert.deepStrictEqual([...call.query.entries()], [['uri', 'server://machine-test/com.plexapp.plugins.library/library/metadata/2003,2004']]);
+});
+
+test('playlistOf reads one playlist with homeOwnerToken, null on a 404, and passes any other failure on', async () => {
+	const row = { ratingKey: '9001', title: 'ZackPlex Watch', playlistType: 'video', smart: false, addedAt: 1764000000 };
+	const fetch = recordingFetch((u) => {
+		if (u.pathname === '/playlists/9001') return json({ MediaContainer: { size: 1, Metadata: [row] } });
+		if (u.pathname === '/playlists/404') return new Response(null, { status: 404 });
+		if (u.pathname === '/playlists/500') return new Response(null, { status: 500 });
+		return null;
+	});
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	assert.deepStrictEqual(await pms.playlistOf('9001'), row);
+	assert.strictEqual(await pms.playlistOf('404'), null);
+	assert.strictEqual(await pms.playlistOf('7'), null, 'an answer without Metadata is no playlist');
+	await assert.rejects(pms.playlistOf('500'), (err) => err instanceof PmsError && err.code === 'HTTP_500');
+	assert.deepStrictEqual(fetch.calls.map((c) => [c.method, c.path, c.headers['X-Plex-Token']]), [
+		['GET', '/playlists/9001', OWNER_TEST], ['GET', '/playlists/404', OWNER_TEST], ['GET', '/playlists/7', OWNER_TEST], ['GET', '/playlists/500', OWNER_TEST],
+	]);
+});
+
+test('playlistItemsOf pages the items with homeOwnerToken and answers numbers, leaving out a row without a positive safe ratingKey', async () => {
+	const rows = [
+		{ ratingKey: '2001', playlistItemID: 11 },
+		{ ratingKey: '', playlistItemID: 12 },
+		{ ratingKey: '2002', playlistItemID: '13' },
+		{ ratingKey: '-4', playlistItemID: 14 },
+		{ ratingKey: 'abc', playlistItemID: 15 },
+		{ ratingKey: '2.5', playlistItemID: 16 },
+		{ playlistItemID: 17 },
+		{ ratingKey: '9007199254740993', playlistItemID: 18 },
+		{ ratingKey: '2003', playlistItemID: 19 },
+	];
+	const fetch = recordingFetch((u) => {
+		const start = Number(u.searchParams.get('X-Plex-Container-Start'));
+		const size = Number(u.searchParams.get('X-Plex-Container-Size'));
+		return json({ MediaContainer: { totalSize: rows.length, Metadata: rows.slice(start, start + Math.min(size, 4)) } });
+	});
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	assert.deepStrictEqual(await pms.playlistItemsOf('9001'), [
+		{ ratingKey: 2001, playlistItemID: 11 },
+		{ ratingKey: 2002, playlistItemID: 13 },
+		{ ratingKey: 2003, playlistItemID: 19 },
+	]);
+	assert.deepStrictEqual(fetch.calls.map((c) => [c.path, c.query.get('X-Plex-Container-Start'), c.headers['X-Plex-Token']]), [
+		['/playlists/9001/items', '0', OWNER_TEST], ['/playlists/9001/items', '4', OWNER_TEST], ['/playlists/9001/items', '8', OWNER_TEST],
+	]);
+});
+
+test('removePlaylistItem, clearPlaylist and deletePlaylist send DELETE to their paths with homeOwnerToken', async () => {
+	const fetch = recordingFetch();
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	await pms.removePlaylistItem('9001', 17);
+	await pms.clearPlaylist('9001');
+	await pms.deletePlaylist('9001');
+	assert.deepStrictEqual(fetch.calls.map((c) => [c.method, c.url, c.headers['X-Plex-Token']]), [
+		['DELETE', 'http://pms.test:32400/playlists/9001/items/17', OWNER_TEST],
+		['DELETE', 'http://pms.test:32400/playlists/9001/items', OWNER_TEST],
+		['DELETE', 'http://pms.test:32400/playlists/9001', OWNER_TEST],
+	]);
 });

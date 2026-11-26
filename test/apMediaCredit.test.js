@@ -667,3 +667,50 @@ test('under strict a checkpoint already earned counts as everything before it he
 	assert.strictEqual(credit.heardThrough([[20 * MIN, 25 * MIN]], credit.HEARD_GAP_MS, 15 * MIN), 15 * MIN);
 	assert.deepStrictEqual(credit.strictLocations(whole, span(0, 1000), [], { floorMs: 120 * MIN }).heard, [], 'the last checkpoint earned: nothing to keep');
 });
+
+// I24 (spec 6.1 item 1): the slot's own checks as a bitset. Id BASE_ID + j sets bit (j - 1) mod 8,
+// counted from the least significant bit, of byte floor((j - 1) / 8).
+test('packIds and unpackIds round-trip the live slot\'s 2,884 locations and keep the bit order', () => {
+	const ids = Array.from({ length: 2884 }, (_, i) => BASE + 1 + i);
+	const text = credit.packIds(ids);
+	assert.deepStrictEqual([...credit.unpackIds(text)].sort((a, b) => a - b), ids);
+	assert.ok(text.length <= 484, `${text.length} characters`);
+	assert.strictEqual(credit.packIds([BASE + 1]), 'AQ==');
+	assert.strictEqual(credit.packIds([BASE + 8]), 'gA==');
+	assert.strictEqual(credit.packIds([BASE + 9]), 'AAE=');
+	assert.strictEqual(credit.packIds([]), '');
+	assert.strictEqual(credit.packIds(new Set([BASE + 1, String(BASE + 8)])), 'gQ==');
+	assert.deepStrictEqual([...credit.unpackIds('')], []);
+	assert.deepStrictEqual([...credit.unpackIds('AQ==')], [BASE + 1]);
+});
+
+test('packIds leaves out ids outside the band, and 60,000 ids pack to at most 10,000 characters', () => {
+	assert.strictEqual(credit.packIds([BASE, BASE + contracts.MAX_CHECKS + 1, BASE - 1, -5, 'x', null, 1.5]), credit.packIds([]));
+	assert.strictEqual(credit.packIds([BASE + 1, BASE, BASE + contracts.MAX_CHECKS + 8]), credit.packIds([BASE + 1]));
+	const all = Array.from({ length: contracts.MAX_CHECKS }, (_, i) => BASE + 1 + i);
+	const text = credit.packIds(all);
+	assert.ok(text.length <= 10000, `${text.length} characters`);
+	assert.strictEqual(credit.unpackIds(text).size, contracts.MAX_CHECKS);
+	assert.ok(credit.unpackIds(text).has(BASE + contracts.MAX_CHECKS));
+	assert.strictEqual(credit.packIds([BASE + 16, BASE + 1]), 'AYA=', 'trailing zero bytes trimmed, none in the middle');
+});
+
+test('unpackIds reads only base64: anything else is the empty set', () => {
+	assert.deepStrictEqual([...credit.unpackIds('not base64!')], []);
+	for (const value of [null, undefined, 42, {}, 'A=B=', '====', 'AQ=\n=']) assert.deepStrictEqual([...credit.unpackIds(value)], [], String(value));
+	assert.strictEqual(credit.unpackIds(Buffer.alloc(7501, 0xff).toString('base64')).size, contracts.MAX_CHECKS, 'a hand-made text past the band reads the band alone');
+});
+
+// I18 (spec 6.4): one hit per track, as Listen reads them, in tr order.
+test('trackHits gives Discovery\'s four hits in tr order, a new array each call', () => {
+	const hits = credit.trackHits(ALBUM);
+	assert.deepStrictEqual(hits.map((h) => [h.role, h.index, h.startMs, h.endMs]), [
+		['track', 1, 0, 320000], ['track', 2, 320000, 532000], ['track', 3, 532000, 547000], ['track', 4, 547000, 848000],
+	]);
+	assert.ok(hits.every((h) => h.entry === ALBUM && Object.isFrozen(h)));
+	assert.notStrictEqual(credit.trackHits(ALBUM), hits);
+	credit.trackHits(ALBUM).pop();
+	assert.strictEqual(credit.trackHits(ALBUM).length, 4);
+	assert.deepStrictEqual(credit.trackHits(MATRIX), []);
+	assert.deepStrictEqual(credit.trackHits(null), []);
+});

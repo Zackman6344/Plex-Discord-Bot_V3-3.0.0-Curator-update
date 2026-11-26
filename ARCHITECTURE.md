@@ -15,7 +15,7 @@ This is a Discord bot that wraps a Plex Media Server, ties in optional integrati
 | `commands/`     | One file per Discord command. Auto-loaded by `commands/index.js`.            |
 | `commands/playlist.js/` | Sub-commands of `!playlist` (it's a directory named `*.js` — see Quirks). |
 | `commands/book.js/` | `/book` and `!book`: `index.js` holds the slash spec, autocomplete and dispatch, and requires `play.js`, `controls.js`, `library.js`, `admin.js`, `text.js` (the read-along's `text` and `link`), `marks.js` (its `marks` and `unmark`), `edit.js` and `calibre.js` by name. Same directory trick as `playlist.js/`. |
-| `commands/apmedia.js/` | `/apmedia` and `!apmedia`, the Plex Media world: `index.js` holds the slash spec, autocomplete, sub-help and dispatch, and requires `common.js` and the fifteen subcommand files (`yaml.js`, `apworld.js`, `account.js`, `link.js`, `unlink.js`, `retry.js`, `status.js`, `list.js`, `progress.js`, `check.js`, `redeem.js`, `ff.js`, `snackbar.js`, `announce.js`, `switch.js`) by name; `help` is answered in `index.js` with the sub-help. Same directory trick. |
+| `commands/apmedia.js/` | `/apmedia` and `!apmedia`, the Plex Media world: `index.js` holds the slash spec, autocomplete, sub-help and dispatch, and requires `common.js` and the sixteen subcommand files (`yaml.js`, `apworld.js`, `account.js`, `link.js`, `unlink.js`, `retry.js`, `status.js`, `list.js`, `progress.js`, `check.js`, `redeem.js`, `ff.js`, `snackbar.js`, `announce.js`, `switch.js`, `leave.js`) by name; `help` is answered in `index.js` with the sub-help. Same directory trick. |
 | `helpers/`      | Shared utilities: API clients, Gemini wrapper, logger, health check, etc.    |
 | `config/`       | Config files (`config.js`, `keys.js`, `plex.js`) + `.example.js` templates.  |
 | `lang/`         | Localized message strings + the `String.prototype.format` polyfill.          |
@@ -151,7 +151,7 @@ Two signature styles coexist in the codebase:
 | `interactionAdapter.js`    | Wraps a Discord `ChatInputCommandInteraction` to look like a `Message` so existing command process functions work unchanged against slash commands. First `.reply()` / `.channel.send()` routes through `interaction.editReply()`; subsequent calls use the real channel. See "Slash commands" below. |
 | `aiErrorHandler.js`        | `handleAIError(err, statusMsg, defaultMsg)` for AI commands; replies with an inferred reason (503 / 429 / bad key / 404 / network / SyntaxError) or the command-specific fallback. Also exports `inferReason(err)` as a pure function. |
 | `clueCache.js`             | Persistent XML clue cache for AI minigames. `getOrGenerate(media, minigame, fn, model)` checks `data/clues/<slug>-<year>.xml` first; on miss runs `fn` and appends the result as a new variant. Multiple variants per (media, minigame) accumulate; lookups pick one at random. See "AI clue cache" section below. |
-| `commandLog.js`            | Structured JSONL record of every command invocation, its outcome and the bot's replies, in `data/logs/commands-<date>.jsonl`. Secrets redacted, kept indefinitely, `npm run logs` reads it back. A payload carrying a read-along page (any `bookpage:` button) is recorded as `[book text not logged]`. |
+| `commandLog.js`            | Structured JSONL record of every command invocation, its outcome and the bot's replies, in `data/logs/commands-<date>.jsonl`. Secrets redacted, kept indefinitely, `npm run logs` reads it back. A payload carrying a read-along page (any `bookpage:` button) is recorded as `[book text not logged]`, and each line of a reply's content, embed title or embed description that holds 🔑 and ` key item` (a Plex Media list row's waiting-on mark, or the status line that adds them up) as `[waiting-on marks not logged]`. |
 | `selection.js`             | The probabilistic bits of queue assembly: `discoveryQuota()` (stochastic rounding, so a percentage setting behaves at small queue sizes) and `weightedShuffle()` (stronger tag matches surface near the front without being guaranteed a slot). Pure, with an injectable RNG. |
 | `plexTags.js`              | Plex mood/genre/style vocabulary + server-side tag filtering. Plex never returns Mood/Style inline on a track in a *section listing* — only `/library/metadata/<key>` carries them — so tag search must go through the section's tag filters. Exports `getVocabulary()`, `fetchTracksByTags()`, `fetchTracksByRatingKeys()`, `countTracks()`, `sampleRandomTracks()`. |
 | `tagSidecar.js`            | Local store of **approved, AI-inferred** track tags filling the gap where Plex has none (~70% of tracks here). Plex always wins per dimension; an inferred dimension Plex later fills is marked `supersededAt` rather than deleted. Atomic writes, persisted pending proposals, and the `discoveryPercent` / `repeatMemory` tuning. Writes `data/inferred_tags.json`. Never writes to Plex. |
@@ -184,18 +184,19 @@ Two signature styles coexist in the codebase:
 | `archipelagoGoals.js`      | Lifetime count of multiworlds each user has goaled, keyed `<seed>::<slot>` so it outlives the watch that saw it and so a slot changing hands cannot re-credit a finished game. Recording is idempotent, because the goal set is rebuilt on every reconnect. Goals only, never releases. Migrates the original user-keyed file shape on read. |
 | `archipelagoRoles.js`      | Creates and assigns the participant role and the per-count "N Games Goaled" roles, and deletes count roles nobody holds. Records every role id it creates in `data/archipelago_roles.json` and only ever touches those. Degrades to doing nothing rather than throwing. |
 | `apMediaContracts.js`      | The Plex Media world's shared names, ids, limits, YAML option tables (`OPTIONS`, the game options, and `LIST_OPTIONS`, the list settings), presets, settings, store paths and data shapes (`CreditEvent`, slot_data). `apworld/plex_media/constants.py` mirrors it and `naming.py` mirrors its `sanitizeText`. Ids, keys and names are frozen per `BUILDER_VERSION`. See "Plex Media world (Archipelago)". |
-| `apMediaGame.js`           | The Plex Media orchestrator: one game client per bound slot, the one serialized queue every credit and change runs on, refusal, stale and lost-watch notices, the goal, the welcome, what the useful items and traps of a world 0.3.0 seed do (holds, armed traps, Remote Controls, Fast Forwards, the Snack Bar), batched announcements held across `!restart`, `health()`, and the data API `/apmedia` calls. |
-| `apMediaClient.js`         | `ApMediaClient`, the observer client made a game client through its four hooks: connects as `Plex Media` with items, sends checks and the goal, re-reads its watch before every attempt. |
+| `apMediaGame.js`           | The Plex Media orchestrator: one game client per bound slot, the one serialized queue every credit and change runs on, refusal, stale and lost-watch notices, the goal, the welcome, what the useful items and traps of a world 0.3.0 seed do (holds, armed traps, Remote Controls, Fast Forwards, the Snack Bar), each slot's record of its own checks and the collected titles it gives, the waiting-on marks, a polite exit, when the Plex playlists sync and what they hold, batched announcements held across `!restart`, `health()`, and the data API `/apmedia` calls. |
+| `apMediaClient.js`         | `ApMediaClient`, the observer client made a game client through its four hooks: connects as `Plex Media` with items, sends checks and the goal, re-reads its watch before every attempt, scouts what its own missing locations hold (`scout`, answered as `scouted`) and says a line of chat in the room (`say`). |
 | `apMediaCredit.js`         | Pure: the slot index built from slot_data, the hits an event lands on (rating key, part id, work id, `artist\|title`, or a metadata match), the location ids a hit earns, unlocks, the item counts (units, Wild Tickets, snacks, Fast Forwards, Remote Controls, traps), progress, `parseDuration` and `normTitle`. |
 | `apMediaStore.js`          | Bindings, account links and the progress an unlink kept (three durable jsonStore stores), Plex history marks, and the slot_data cache under `data/archipelago/apmedia/`. Never keeps a field named like a password, token or secret. |
 | `apMediaWatch.js`          | Plex history (a 7-day window read every poll, a seen-set, the credit floor) and live sessions (timesanity spans) of the consented accounts, as credit events; `backfill` for a slot joining an account already read, or for a slot restored from an unlink, from where its credit stopped; an episode's jump (a forward step too long for its wall time) to `onJump`, and the pure `introStep()` that tells a jump over an intro. |
 | `apMediaVoice.js`          | The bot's own music in voice as credit, from `app/bot.js`'s `track-heard`: 85% of a track heard, for the people present at both ends; a shorter listen earns the album or playlist checkpoints it played past, and a Hitster clip nothing. Off with `apMediaVoiceCredit`. |
 | `apMediaBooks.js`          | The bot's audiobooks as credit: 10 s spans read from the book engine, and finished bookmarks every 60 s. |
 | `apMediaTraps.js`          | The trap runner: Commercial Break, Shuffle Mode, Rewind, Intermission and Slow Motion on the bot's music in voice or on the listener's own audiobook, one effect per guild, and the undoing of each (a pause lifted unless someone paused under it, a clip taken off, a book speed put back). Never reads or writes the game's store. |
-| `apMediaPlex.js`           | Read-only Plex client for the world: history, sessions, accounts, sections, listings and metadata with its markers (a 2,000-item cache; `markers()` reads an item cached without any again at most once an hour). The token travels only in the `X-Plex-Token` header, and its `PmsError` carries a `code` and never the token. |
+| `apMediaPlex.js`           | Plex client for the world: history, sessions, accounts, sections, listings and metadata with its markers (a 2,000-item cache; `markers()` reads an item cached without any again at most once an hour), and the writes of the Plex Media playlists. A read takes `homeOwnerToken`, else `token`; a write, and every read the playlists module makes (`ownerGet`, `ownerPages`), takes `homeOwnerToken` alone and fails `NO_OWNER_TOKEN` before any request without it. A token counts only as a string with something besides spaces in it. The token travels only in the `X-Plex-Token` header, and its `PmsError` carries a `code` and never the token. |
+| `apMediaPlexLists.js`      | The two Plex playlists of a slot, `<slot> Watch` and `<slot> Listen`, in the server owner's account: `createPlexLists({pms, logger})` gives `titles`, `sync` and `remove`, which make, adopt, fill and delete them through `apMediaPlex.js`'s owner calls, after an ownership check, and never throw. Never reads or writes the game's store. See "Plex playlists" under "Plex Media world (Archipelago)". |
 | `apMediaYaml.js`           | The YAML builder behind `/apmedia yaml`: hand-picks, up to 10 playlists and a collection, random picks, the unwatched rule, album curation and twin copies, caps and warnings, and `renderYaml`; and `readPlayerYaml`, which reads a player's own YAML (an Options Creator export, or a list the bot wrote) into build params. |
 | `apMediaPlan.js`           | The JavaScript twin of the world's `plan.py` (units, steps, starting copies, checkpoint minutes, the goal count, and the pool's Wild Tickets, Fast Forwards, Remote Controls, traps and snacks), checked against `test/fixtures/apmedia/plan_cases.json`. |
-| `apMediaButtons.js`        | The `apmedia:page:` page buttons (asker only, 30 minutes), the stateless `apmedia:consent:` Accept and `apmedia:decline:` Decline buttons, the `apmedia:unlink:` keep-or-drop question of an unlink (asker only, 10 minutes) and the `apmedia:send:` Send to the owner button (the list's builder only, 30 minutes). |
+| `apMediaButtons.js`        | The `apmedia:page:` page buttons (asker only, 30 minutes), the stateless `apmedia:consent:` Accept and `apmedia:decline:` Decline buttons, the `apmedia:unlink:` keep-or-drop question of an unlink (asker only, 10 minutes), the `apmedia:send:` Send to the owner button (the list's builder only, 30 minutes) and the `apmedia:leave:` question before the owner gives up a slot (Give it up and Cancel, or Stop leaving; the asker only, while still the owner, 10 minutes, at most 20). |
 | `apworldBuild.js`          | Packs `apworld/plex_media` into a reproducible, store-only `.apworld` zip in memory and checks its manifest; `readApworldManifest` reads an installed copy's manifest without writing anything. |
 | `aiGameRecommender.js`     | "Pick a game" AI helper. Uses centralized `getModel()`. Powers `!pickgame`.                                                            |
 | `aiCharacterMapper.js`     | Maps gaming/media habits to a D&D class. Uses centralized `getModel()`. Powers `!buildcharacter`.                                      |
@@ -253,7 +254,7 @@ Three files in `config/`. The two with secrets are **gitignored**; templates are
 | ---------------------- | -------- | -------------------------------------------------------------------------- |
 | `config/config.js`     | yes      | Feature flags + display strings: `commandPrefix`, `listenChannel`, `playlistsDir`, `serverName`, `ownerId`, `launchRoleId`, `playniteEnabled`, `tautulliEnabled` + `tautulliApiKey` + `tautulliUrl`, `language`, `youtube_quality`, the broadcast block (`broadcastChannelId`, `eventServerEnabled`, `eventServerPort`, `eventServerToken`, `broadcastKometa`, `broadcastGameLaunch`), `archipelagoEnabled` + `archipelagoBatchSeconds`, `archipelagoInstallDir` + `archipelagoPython` for `!ap next`, the audiobook settings (online lookup and `audiobookCalibreSort` included), the nine read-along settings (five of them for Calibre), the two voice settings and the ten Plex Media settings (tables below; `apMediaAutoskip` has no `/config` row). |
 | `config/keys.js`       | **no**   | `botToken` (Discord) + `geminiApiKey` (Gemini). Copy from `keys.example.js`. |
-| `config/plex.js`       | **no**   | Plex `hostname`, `port`, `https`, `token` (the bot's default user), `homeOwnerToken` (optional, only for cross-account playlist features), `managedUser`, `options`. Copy from `plex.example.js`. |
+| `config/plex.js`       | **no**   | Plex `hostname`, `port`, `https`, `token` (the bot's default user), `homeOwnerToken` (optional: `!playlist plex-copy`, `plex-list` and `plex-play` across accounts, and Plex Media's history reads and Plex playlists), `managedUser`, `options`. Copy from `plex.example.js`. |
 
 The boot health check validates the critical keys in `config.js` (`commandPrefix`, `language`, `serverName`, `playlistsDir`) and prints a loud warning if any are missing.
 
@@ -389,7 +390,7 @@ All persistent runtime state lives under `data/`. The directory is created if mi
 | `data/archipelago_next.json`      | `helpers/archipelagoNextPrefs.js`   |
 | `data/archipelago_releases.json`  | `helpers/archipelagoReleases.js` (the slots each watch heard released, per seed; durable, with an hourly `.bak`) |
 | `data/archipelago/datapackage/*.json` | `helpers/archipelagoData.js`    |
-| `data/apmedia_slots.json`         | `helpers/apMediaStore.js` (Plex Media slot bindings with their unsent, banked and held checks and their item and trap state; durable, with an hourly `.bak`) |
+| `data/apmedia_slots.json`         | `helpers/apMediaStore.js` (Plex Media slot bindings with their unsent, banked and held checks, their item and trap state, the checks each slot earned itself, a polite exit under way and the ids of its Plex playlists; durable, with an hourly `.bak`) |
 | `data/apmedia_accounts.json`      | `helpers/apMediaStore.js` (Discord user to Plex account links and their consent; durable, with an hourly `.bak`) |
 | `data/apmedia_marks.json`         | `helpers/apMediaStore.js` (per Plex account, the history rows already read) |
 | `data/apmedia_archive.json`       | `helpers/apMediaStore.js` (the progress an unlink kept, by seed, slot and Discord user, for 30 days; durable, with an hourly `.bak`) |
@@ -506,7 +507,7 @@ A `10062 Unknown interaction` on a *fast* defer means the event reached the bot 
 
 **The adapter contract** (`helpers/interactionAdapter.js`): `message.content` is rebuilt in prefix form (`!name args`) rather than set to the bare argument string, because several commands parse arguments as `content.split(' ').slice(1)` and would otherwise lose the first one. The first call to `message.reply(...)` or `message.channel.send(...)` routes through `interaction.editReply(...)`, which appears in chat as the bot's response to the slash command. Subsequent calls go through the real `interaction.channel.send(...)`. That means commands like `!trivia` (which post a "Loading..." status, then edit it, then post game messages) work unchanged: the initial `channel.send` becomes the slash command's primary response, then the game's follow-up messages are normal channel posts.
 
-**Coverage:** every command in `commands/` declares a `slash` block. The loader picks up 57 command entries (54 files plus the `playlist.js/`, `book.js/` and `apmedia.js/` directories) and logs `Loaded 57 commands (4 aliases)`; the aliases `?`, `plextest`, `archipelago` and `books` are prefix-only, so 57 slash commands register. Subcommand sets include `/playlist`, `/request`, `/hitster`, `/library`, `/list`, `/tags`, `/ap`, `/apmedia`, `/book`, `/voicehealth` and the game commands. `npm run check:slash` validates the whole set against Discord's rules without booting the bot: 57 commands and 36,213 bytes of registration payload, measured 2026-11-14 after `/apmedia` gained `ff` and `snackbar`. The largest is `/apmedia` at 3,367 of 4,000 characters with 13 subcommands, then `/book` at 2,917 with 24 and `/ap` at 2,783 with 22. `test/validateSlash.test.js` warns early when `/book` reaches 3,100, well inside Discord's 4,000.
+**Coverage:** every command in `commands/` declares a `slash` block. The loader picks up 57 command entries (54 files plus the `playlist.js/`, `book.js/` and `apmedia.js/` directories) and logs `Loaded 57 commands (4 aliases)`; the aliases `?`, `plextest`, `archipelago` and `books` are prefix-only, so 57 slash commands register. Subcommand sets include `/playlist`, `/request`, `/hitster`, `/library`, `/list`, `/tags`, `/ap`, `/apmedia`, `/book`, `/voicehealth` and the game commands. `npm run check:slash` validates the whole set against Discord's rules without booting the bot: 57 commands and 37,582 bytes of registration payload, measured 2026-11-26 after `/apmedia` gained `leave`. The largest is `/apmedia` at 3,719 of 4,000 characters with 17 subcommands. The run prints only the largest; `commandChars` over `buildSpec` on the same tree gives `/ap` 2,929 with 23 subcommands and `/book` 2,917 with 24. `test/validateSlash.test.js` warns early when `/book` reaches 3,100, well inside Discord's 4,000.
 
 `scripts/validate-slash.js` exports `validate(commands)` so its rules are tested (`test/validateSlash.test.js`). Beyond names, descriptions, option counts and required-before-optional, it checks:
 
@@ -526,8 +527,8 @@ A `10062 Unknown interaction` on a *fast* defer means the event reached the bot 
 
 The bot ships with a two-token model:
 
-- **`plexConfig.token`** — the user the bot *acts as* by default. Used for library reads, audio playback, queue ownership. Recommended setup: create a PIN-less Plex Home managed user dedicated to the bot ("BotAccount" or similar), sign in as them once, and grab their token. This keeps the bot's watch history isolated and avoids contaminating the owner account.
-- **`plexConfig.homeOwnerToken`** — your Plex Home OWNER token. Optional. Only used by `helpers/plexHome.js` when an explicit cross-account command is invoked.
+- **`plexConfig.token`**: the user the bot *acts as* by default. Used for library reads, audio playback, queue ownership. Recommended setup: create a PIN-less Plex Home managed user dedicated to the bot ("BotAccount" or similar), sign in as them once, and grab their token. This keeps the bot's watch history isolated and avoids contaminating the owner account.
+- **`plexConfig.homeOwnerToken`**: your Plex Home OWNER token. Optional. Used by `helpers/plexHome.js` when an explicit cross-account command is invoked, and by the Plex Media world, which reads Plex history with it (with `token` while it is blank) and writes the Plex playlists a slot turns on with `/apmedia switch playlists on` with it alone, never with `token`.
 
 Cross-account flow (used by `!playlist plex-copy` and `!playlist plex-list <username>`):
 
@@ -1218,7 +1219,13 @@ of its actions stays out of logic until the hero for that action has arrived, so
 missing from an otherwise open area says a little about what it holds. Generation's sphere
 numbers, which every reply shows, were computed under the same rule. **The one exception is a
 setting each person turns on for their own answers**, `!ap nexthide`, which leaves out the checks
-whose items go to finished slots (see "Leaving out what goes to finished slots").
+whose items go to finished slots (see "Leaving out what goes to finished slots"). Outside
+`!ap next`, the Plex Media game reads what its own slot's locations hold in two places, its
+waiting-on marks and the third tier of a polite exit's order, both from one `LocationScouts` per
+seed per process, sent with `create_as_hint: 0`, which the room keeps nothing of. The answer stays
+in memory and no item from it is shown: the marks give counts and receivers' names in the slot's
+own player's private replies, and the order is never shown ("Waiting-on marks" and "A polite
+exit" under "Plex Media world (Archipelago)").
 
 #### Hinted locations
 
@@ -1948,6 +1955,16 @@ over the real voice library's connection code with a fake adapter. **Both are li
 and 16 the command log holds 51 voice credits and 103 `track-locked` stretches, 2,010 songs.**
 Phase 19 of `BUGTESTING.md` is their checklist.
 
+Built on 2026-11-26 with no world change: a record of the checks each slot earned itself, and the
+collected titles and the `played` switch it gives ("Own checks and collected titles"), waiting-on
+marks from one scout of the room ("Waiting-on marks"), the owner's polite exit, `/apmedia leave`
+("A polite exit"), and the Plex playlists, the bot's first writes to Plex ("Plex playlists"). They
+were tested offline in the same way, the Plex writes through a recording fetch on a stand-in host
+that throws for any other, so no test reaches a real server or sends the live token; the full
+Node suite then passed 3,705 tests in 189 files, and the 54 tests the final review's fixes added
+pass file by file. **None of them has met a live room, Plex server or Discord yet.** Phase 20 of
+`BUGTESTING.md` is their checklist.
+
 ### Module map
 
 | File | Role |
@@ -1965,13 +1982,15 @@ Phase 19 of `BUGTESTING.md` is their checklist.
 | `helpers/apMediaCredit.js` | Pure credit logic over a slot's index. |
 | `helpers/apMediaWatch.js`, `apMediaVoice.js`, `apMediaBooks.js` | The automatic credit sources: Plex history and sessions, the bot's music in voice, the bot's audiobooks. |
 | `helpers/apMediaStore.js` | Bindings, account links, the progress an unlink kept, history marks and the slot_data cache. |
-| `helpers/apMediaPlex.js` | The read-only Plex client. |
+| `helpers/apMediaPlex.js` | The Plex client: its reads, and the Plex playlists' writes, made with `homeOwnerToken` alone. |
+| `helpers/apMediaPlexLists.js` | The Plex playlists' sync: makes, adopts, fills and deletes `<slot> Watch` and `<slot> Listen` after an ownership check. |
 | `helpers/apMediaYaml.js`, `apMediaPlan.js` | The YAML builder and the reader of a player's own YAML (`readPlayerYaml`), and the JavaScript twin of `plan.py`. |
-| `helpers/apMediaButtons.js` | The page buttons, the Accept and Decline buttons, an unlink's keep-or-drop question and Send to the owner. |
+| `helpers/apMediaButtons.js` | The page buttons, the Accept and Decline buttons, an unlink's keep-or-drop question, Send to the owner, and the owner's question before giving up a slot (Give it up and Cancel, or Stop leaving). |
 | `helpers/apMediaContracts.js` | Names, ids, limits and data shapes shared by all of the above. |
 | `helpers/apworldBuild.js`, `scripts/build-apworld.js` | The `.apworld` zip, and `npm run build:apworld`. |
 | `commands/apmedia.js/` | `/apmedia`. Every permission check is made here: `apMediaGame` trusts its caller. |
 | `commands/apmedia.js/ff.js`, `snackbar.js` | `/apmedia ff` (a title named in full or by its code, through `common.findTitle`) and `/apmedia snackbar` (`buy:` `fast-forward` or `remote-control`; on `!` also `fast forward`, `remote control`, `ff`, `rc` and `remote`, in any case), each on the caller's own slot only. How their prefix forms read the item and `slot=` is under "`/apmedia` and its buttons". |
+| `commands/apmedia.js/leave.js` | `/apmedia leave`, the owner's: the question before giving up a slot, or how far its leave got, from `leaveStatus`, with the buttons; the game's `leave` does the leaving ("A polite exit"). |
 
 Changed for it: `helpers/archipelagoClient.js` (four hooks and the self-presence rule),
 `helpers/archipelagoMonitor.js` (`describeSlot`, `onWatchChange`, two `listHints` fields,
@@ -1990,20 +2009,26 @@ request, the already-paused no-op included, with no notify) and `helpers/bookmar
 for the trap runner, and `helpers/configStore.js` and `config/config.js` for the three trap
 settings. World 0.4.0 changed `app/bot.js` (the `autoskip` hook, `skipLocked` and `reportLocked`,
 and a voice join that lands after a newer run took over) and `config/config.js`
-(`apMediaAutoskip`, with no `configStore` row).
+(`apMediaAutoskip`, with no `configStore` row). The own checks, waiting-on marks, polite exit and
+Plex playlists of 2026-11-26 changed `helpers/archipelagoMonitor.js` (`slotFinished` and
+`doneSlots`, under "The game client"), `helpers/commandLog.js` (the waiting-on lines) and
+`config/plex.example.js` (the `homeOwnerToken` paragraph).
 
 `/playlist play`'s `earning:True` (`-e`) asks `earningFilter(userId)`, which is synchronous and
 never throws. It answers `{ok: false, reason, slots}` with `off` (Plex Media off or not running, or
 an error), `none` (the user has no active or refused binding that is not a duplicate) or `unknown`
 (none of them is connected with its items, and `slots` names them all), else
-`{ok: true, slots, earns}` over the bindings that are, each one's earned and checked ids read once
-per call. `earns(entry)` finds the song's hits as voice credit does (`identify()`, then
-`credit.hitsFor`) and asks `songEarns()` of each. A track of an album or mix entry that is not
-`locked` earns when its own location (`trackLocation()`, null for a track under 30 s) is not
-earned, when an unearned checkpoint lies inside its own span (as `credit.locationsFor` counts a
-completed track: the first track from 0, any other after its start, up to its end), or under
-`timesanity_strict` when an unearned checkpoint lies after its start and `trackHeard()` is false.
-`trackHeard()` reads the entry's heard ranges, floored at the furthest earned checkpoint, and is
+`{ok: true, slots, earns}` over the bindings that are, each one's earned, checked and floor ids
+(`floorIds`, below) and whether its room released it (`releasedOf`) read once per call.
+`earns(entry)` finds the song's hits as voice credit does (`identify()`, then `credit.hitsFor`) and
+asks `songEarns()` of each. A track of an album or mix entry that `credit.isUnlocked` opens earns
+when its own location (`trackLocation()`, null for a track under 30 s) is not earned; under the
+`played` switch, on a slot that is not released, when the room checked its own location and the
+slot's own record (`own`) lacks it, since its replay then counts for the slot; when an unearned
+checkpoint lies inside its own span (as `credit.locationsFor` counts a completed track: the first
+track from 0, any other after its start, up to its end); or under `timesanity_strict` when an
+unearned checkpoint lies after its start and `trackHeard()` is false. `trackHeard()` reads the
+entry's heard ranges, floored at the furthest checkpoint the slot earned itself (`floorIds`), and is
 true when they reach the track's end or one clean range covers the whole track. `done` counts only
 a title's track locations, so a done album still keeps a track whose span holds an unearned
 checkpoint. Anything else is false, and an error logs one warning and answers false.
@@ -2048,8 +2073,11 @@ also earns the finish, with every checkpoint of the book unless `timesanity_stri
 the checkpoints it passed. Under `timesanity_strict`, `applyEvent` calls `strictLocations` instead:
 the main locations as `locationsFor` gives them, and a checkpoint only once the binding's heard
 ranges for that entry reach it (`heardThrough`). The reach starts at the mark of the entry's
-furthest checkpoint already checked, pending or banked, so a seed running before this rule, ranges
-lost in a crash, and a time credited by hand all carry on from there. A gap is forgiven below the
+furthest checkpoint the slot earned itself (`earnedFloor` over `floorIds`: its own record with what
+is pending, banked or held, or while that record is unknown every checked, pending, banked or held
+id), so a seed running before this rule, ranges lost in a crash, and a time credited by hand all
+carry on from there, and a checkpoint another player's collect checked stands for nothing heard
+("Own checks and collected titles" below). A gap is forgiven below the
 larger of `HEARD_GAP_MS` (30 s) and the pads of the ranges on its two sides. `apMediaWatch` gives
 each session step a `padMs` of one poll at the step's own rate plus 10 s (25 s at the default 15 s
 poll, at most 90 s), because a session's first and last poll of play are never seen; bot-played
@@ -2134,7 +2162,9 @@ also releases the banked ids whose titles are open now.
 - **By hand** (`/apmedia check`): a completion of the whole title, or a span from 0 to `at:`.
 
 **Where a title stands** is one view, `standing(b, entry, { hints })` in `helpers/apMediaGame.js`:
-the title's status, what opens it while locked, its checkpoints and the next one, an album's or a
+the title's status, whether another player's collect checked it and how many checkpoints it still
+has to earn ("Own checks and collected titles" below), what opens it while locked, its
+checkpoints and the next one, an album's or a
 playlist part's tracks, and under Timesanity Strict what is heard (through where, the furthest
 point, the first gap, the checkpoints it holds back, and whether a play while locked or a Skip
 Intro the bot saw made it) with the fix and the sentences the 🚧 lines use. It reads the slot's
@@ -2199,12 +2229,14 @@ or the receiver has goaled or released. A row from a monitor without those field
 and status 30 makes a row `priority` as the row's own flag does. So those hints mark no title in
 `list()`, rank no pick and reach no standing. `list()` on the ready and locked views also returns
 `hinted`: every hinted title whatever its status, priority titles first and then in list order, each
-`{entryKey, ref, title, kind, status, unit, step, collected, hints, tag}`, with `hints` as
-`[{receiver, item, priority}]` and `tag` its standing's strict tag. It builds `slotSets()` once and
-hands each standing the hint Map `list()` read already, since `list()` also answers every keystroke
-of the redeem autocomplete; the done view returns no `hinted`. `list.js` puts it first as a
-**💡 Hinted** block, `hintRow()` naming three hints and counting the rest, paged like the groups
-and kept when the view has no title of its own, with the empty line after it.
+`{entryKey, ref, title, kind, status, unit, step, collected, hints, tag}`, a collected title's with
+`left` after `collected` and its status reclassified as the list's ("Own checks and collected
+titles" below), with `hints` as `[{receiver, item, priority}]` and `tag` its standing's strict tag.
+It hands each standing the `slotSets()` and the hint Map `list()` built already, since `list()`
+also answers every keystroke of the redeem autocomplete; the done view returns no `hinted`.
+`list.js` puts it first as a **💡 Hinted** block, `hintRow()` naming three hints and counting the
+rest, paged like the groups and kept when the view has no title of its own, with the empty line
+after it.
 
 `describeHint(q)` answers a hint ping for the binding `describedBinding()` picks, as `describeNext`
 does, and gives null without an index, a runtime, a reported inventory (`rt.counts`) or a location
@@ -2221,27 +2253,153 @@ before they are escaped, so the monitor's 300-code-point cut is what bounds the 
 scout and no placement, and a throw logs at debug and answers null. `test/apMediaHinted.test.js`
 covers both, and `test/archipelagoHintPings.test.js` the ping line.
 
-**Switches.** `helpers/apMediaSwitches.js` is the registry of a slot's switches, data only: each
-has a `name`, `aliases`, a `label`, `short` and `help` texts, `onText` and `offText` for the
-reply, and may have `warn(index, cfg, slot)` and a seed default `seed(index)`. It holds one today,
-`intro` (alias `skipintro`, label `Skip Intro as heard`), with no seed default; its warning names a
-slot without Timesanity Strict, where it changes nothing. `switchWord()` compares a typed name as
-lower case letters a-z only, so `skip-intro` and `Skip Intro` name `intro`, and `onOffOf()` reads
-`on`, `true`, `yes` and `1` as on and `off`, `false`, `no` and `0` as off.
+**Own checks and collected titles.** The room never says who checked a location, so a binding keeps
+`own`, the location ids the slot earned itself, as a base64 bitset: `credit.packIds` sets bit
+`(j - 1) mod 8`, least significant first, of byte `floor((j - 1) / 8)` for id `BASE_ID + j`, trims
+trailing zero bytes and leaves out ids outside the band, so all 60,000 ids take 7,500 bytes, 10,000
+characters, and `credit.unpackIds` reads anything that is not base64 as the empty set. `''` is a
+known, empty record and null an unknown one; the runtime decodes each stored text once (`rt.own`,
+`rt.ownText`). `onConnected` seeds a null `own` with
+`packIds(union(rt.checked, pending, banked, held))`, so what the room had checked by then counts as
+the slot's own: a binding stored before `own` existed, a new link, a new seed (`startOver` sets
+`own`, `ownSeed` and `ownAt` null) and a relink that kept nothing all start that way, while a kept
+record's `own` comes back as it was. Two tags sit beside it: `ownSeed`, the seed it was seeded on,
+and `ownAt`, the `lastCredit.at` it is in step with. The seed writes both (`ownAt` the binding's
+`lastCredit.at`, or 0), and so do every credit's patch while `own` is known and every other patch
+that writes `own` (`ownTags`), `ownAt` being the `lastCredit.at` that patch leaves. A version of the
+bot from before `own` writes none of the three, so after a rollback and a roll forward `onConnected`
+finds such an `own` behind (`ownBehind`): seeded on another seed than the room's, as after an
+adopting retry the older version made, or with `ownAt` other than `lastCredit.at`, after a credit it
+made (a later one, or an older one from a history row its poll read late). It reads that `own` as
+unknown and seeds it again from the same union, emptying `ownNoted`, so a title the slot finished
+meanwhile counts as its own and the old seed's record never stands for the new seed's heard floor.
+Before that `Connected`, an `own` tagged with another seed than the binding's `seedName` reads as
+unknown already (`ownKnown`, which `ownSet` and `goalPlayed` read): the heard floor, the collected
+marks and the goal read as for a binding from before `own`, and a credit made through the cached
+slot_data writes no `own`. A patch that writes `own` while it is behind writes no tags, so a credit
+from the history read at a start, before the first `Connected`, cannot make it look current. An
+`own` with no tags reads as before. `own` changes only while it is known. `creditIds` adds what it
+sends, holds and banks, and replayed ids: ids `rt.checked` holds and `own` lacks, with the inventory
+known only those of a title `credit.isUnlocked` opens (`openAt`), with it unknown every one, as the
+bank then takes every fresh id. A credit with nothing new to send, hold or bank still records its
+replayed ids (`keepReplayed`), and `creditManual` then answers "**The Matrix (1999)** counts as this
+slot's own now: another player's collect had checked it." While the inventory is unknown the
+credit's patch also appends to `ownNoted` what it added to `own`, and the next items' `settleBank`
+(`settleOwn`) takes out of `own` the banked ids it drops (a title found locked under `ignore`) and
+every noted id the bank does not keep whose title the items find locked, which a known inventory
+would never have given `own`, and empties `ownNoted` in the same patch. `ownNoted` is stored, so a
+restart between the credit and the items loses none of it. `releaseHolds` moves held ids to
+`pending` by patch, so `own` holds them from the credit that held them. Every check the slot earns
+itself, played, by hand, by a Fast Forward, in a polite exit or through a trap's hold, lands in
+`own`.
+
+`slotSets(b, rt)` builds `{checked, earned, own, floor, released}` once per caller: `checked` the
+room's checked ids with `pending`, `earned` those with `banked` and `held` too (`earnedIds`), `own`
+the decoded record or null, `floor` from `floorIds(b, rt)` (`own` with `pending`, `banked` and
+`held`, or `earned` while `own` is null), and `released` from `releasedOf(b)`, true only when the
+monitor's `slotFinished(watchId, slot)` answers `released: true` (a missing accessor, a throw or no
+answer reads false, and so does a slot that only goaled). `isCollected(b, entry, sets)` is true when
+`own` is known, the slot is not released, every main location of the entry is checked and one of
+them is not in `own`; its `left` is the checkpoints not in `earned`. One reclassification,
+`classify(b, entry, counts, sets)`, serves `list()` and its Hinted block, `standing()`,
+`progress()`, `statusRow` and the Plex playlists' plan: a collected title `credit.entryStatus` reads
+done reads ready or locked (by `credit.isUnlocked`) while `left` is above 0 or the `played` switch
+is on, and stays done otherwise. `readStanding` applies it before the opener, so a collected title
+that reads locked keeps its opener and gets the 🔒 line. List rows and Hinted rows of a collected
+title carry `collected: true` and `left`, `list()`'s totals and first line count them, `standing()`
+fills `collected` and `collectedLeft`, and `statusRow` adds `collected`, `collectedDone` (collected
+titles still under done) and `doneOwn`, its `done` being their sum, so done, ready and locked add up
+to the total. A release the monitor did not hear stays unknown, and such a slot keeps its marks.
+`expiryPick` lets Rights Expired take a collected title with checkpoints left that
+`credit.isUnlocked` opens, since a hold takes those checkpoints, and never one checked whole,
+`played` on or off. `redeem`'s `done already` refusal passes over a collected title that reads open
+or locked, so a Wild Ticket can open a collected locked title.
+
+**The heard floor reads `floorIds`.** `earnedFloor(b, rt, entry, floor = floorIds(b, rt))` gives the
+furthest checkpoint the slot earned itself, and every reader of the floor goes through it:
+`strictIds` (the heard reach of `strictLocations` and the gap the 🚧 lines tell), `readStanding`
+(`heard`, `heldBack` and `distanceMs`, and through it the progress view and its picks, `!ap next`'s
+tag and the hint ping's heard line), `hintLine`, the strict Fast Forward, and `trackHeard` through
+`songEarns`' `floor`. Under Timesanity Strict only the slot's own checks stand for heard time,
+`played` on or off: a checkpoint another player's collect checked stays checked, is never sent again
+and counts wherever a check counts, while the checkpoints before it still need their minutes heard.
+`earnedIds` keeps its meaning everywhere else.
+
+**Waiting-on marks.** With the `waiting` switch on, or while a polite exit runs (its order's third
+tier), `maybeScout(b, rt)` sends one `LocationScouts` with `create_as_hint: 0` of the client's
+`missingLocations` through `client.scout`, once per seed per process: at the end of `onConnected`,
+at `afterSwitch('waiting', true)`, at a leave's start, and from the slot's own player's ready list
+while connected, whenever no scout is held for the seed and none is in flight (`rt.scouting` counts
+only while its client is still the runtime's, on the same connection, and connected; `onConnected`
+clears one from an earlier connection). A slot with nothing missing gets an empty scout at once.
+`onScouted` keeps `rt.scout = {seed, slotId, team, items, names, at}`, `items` a Map of location to
+`{player, flags}` and `names` each receiver's name (`lookupTables().playerName`, else `Player <n>`),
+and logs `Plex Media: scouted <n> locations of <slot> (kept in memory only).` The scout is never
+written to disk, posted, logged beyond that count or handed to the monitor or a describer;
+`forgetSeed` drops it, and a `!restart` keeps it with the runtimes.
+`waitingOf(b, rt, index, entries, earned)` counts, per title handed in, the unearned locations whose
+item has `flags & 1` (progression), is for a player other than the slot itself, and whose receiver
+is not in the monitor's `doneSlots(watchId)` (guarded: a missing accessor or a throw leaves no
+receiver out); the receivers come most key items first, then in slot order.
+`marksFor(b, waitingFor, index)` gives marks only to the slot's own player with the switch on,
+`waitingFor` being the asker's Discord id, which `list.js` and `status.js` pass only for a slash
+reply.
+`list(key, 'ready', {waitingFor})` then adds `row.waiting = {items, players}` to each ready row with
+a mark and `waitingNote` to the answer (`'pending'` while connected with no answer yet, which also
+asks for one, `'offline'` while not connected, else null), and `statusRow` sums the ready titles'
+marks as `waiting: {titles, items, players}`, null with no scout or no mark. The locked and done
+views carry neither and ask for nothing. `helpers/commandLog.js` writes
+`[waiting-on marks not logged]` in place of each reply line that shows a mark ("Command log" below).
+
+**Switches.** `helpers/apMediaSwitches.js` is the registry of a slot's switches, data only: each has
+a `name`, `aliases`, a `label`, `short` and `help` texts, `onText` and `offText` for the reply, and
+may have `warn(index, cfg, slot)`, a seed default `seed(index)`, and `needs` with a `gate` text for
+each. It holds four, in list order, none with a seed default: `intro` (alias `skipintro`, label
+`Skip Intro as heard`), whose warning names a slot without Timesanity Strict, where it changes
+nothing; `played` (alias `playedonly`, `Goal counts played titles`); `waiting` (alias `waitingfor`,
+`Waiting-on marks`); and `playlists` (aliases `playlist` and `plexplaylists`, `Plex playlists`),
+which needs `ownerAccount` and `ownerToken`. `switchWord()` compares a typed name as lower case
+letters a-z only, so `skip-intro` and `Skip Intro` name `intro` and `waiting for` names `waiting`,
+and `onOffOf()` reads `on`, `true`, `yes` and `1` as on and `off`, `false`, `no` and `0` as off.
 `effective(spec, stored, index)` is a slot's value: the binding's own `switches[name]` when set,
-else the seed's value when the index is known and the switch has a `seed`, else off, with `from`
-set to `switch`, `seed` or `default`. In the game, `switchOn(b, name, index)` gives that value (for
-`intro`, `eventBindings()`, `introJump()`, `standing()` and the grouped episodes line read it),
-`switches(key)` lists each switch's row with its `on` and `from`, and `statusRow()` carries the
-same rows, which `/apmedia status` turns into the `Switches on:` line, with `(from the YAML)` after
-one the seed turned on. `setSwitch(key, word, on, {by})` refuses an unknown slot, an unknown name
-(listing the switches) and a value that is not on or off (giving the command's form). A value the
-switch already has answers `already on` or `already off` and records no event. It writes nothing,
-unless the binding has no seed yet: with no index to judge the default by, it stores the value,
-which the restore of a kept record keeps over the record's ("Kept progress"). Otherwise it patches
-the binding's `switches`, calls `afterSwitch()`, the one place a switch's side effect starts
-(`intro` has none), records `apmedia-switch` (`{slot, name, on, by}`) and answers with `onText` or
-`offText`, the warning after it when one applies.
+else the seed's value when the index is known and the switch has a `seed`, else off, with `from` set
+to `switch`, `seed` or `default`. In the game, `switchOn(b, name, index)` gives that value (for
+`intro`, `eventBindings()`, `introJump()`, `standing()` and the grouped episodes line read it; the
+goal reads `played` only through `goalPlayed()`, "The goal" below), `switches(key)` lists each
+switch's row with its `on` and `from`, and `statusRow()` carries the same rows, which
+`/apmedia status` turns into the `Switches on:` line, with `(from the YAML)` after one the seed
+turned on. `setSwitch(key, word, on, {by})` refuses an unknown slot, an unknown name (listing the
+switches) and a value that is not on or off (giving the command's form). An on then meets the
+switch's needs in order: `ownerAccount` (`ownerAccountOf`: the bot owner's own binding, on consented
+Plex account 1), then `ownerToken` (`ownerTokenSet()`, the one reading of `homeOwnerToken`, read per
+call: a string with something besides spaces in it), and the first that fails answers its gate text.
+An on of `playlists` is then refused while a binding on another watch whose slot has the same name
+in any case has the switch on or holds `plexLists` (`listsTwin`), since both pairs would carry the
+same names. The refusal names that binding's slot and watch (`twinClause`): "`<slot>` on watch #<n>
+has Plex playlists on already, under the same names: turn them off there first.", or with its switch
+off "`<slot>` on watch #<n> still has Plex playlists the bot made under the same names, waiting to
+be deleted: `/apmedia switch playlists off` there tries again." The restore of a kept record runs
+the same test ("Kept progress"). An off is never refused for a need, so a stored switch whose need
+fails later can still be turned off. A value the switch already has answers `already on` or
+`already off` and records no event. It writes nothing, unless the binding has no seed yet: with no
+index to judge the default by, it stores the value, which the restore of a kept record keeps over
+the record's ("Kept progress"). An `already off` for `playlists` while its lists are marked
+`removing` runs their removal again ("Plex playlists"). Otherwise it patches the binding's
+`switches`, calls `afterSwitch(next, name, on)`, the one place a switch's side effect starts,
+records `apmedia-switch` (`{slot, name, on, by}`) and answers with `onText` or `offText`, the
+warning after it when one applies. `afterSwitch` does nothing for `intro`; for `played`, it tells
+the Plex playlists, and when the switch goes off with the client ready and the inventory known it
+sends a goal the collected titles complete; for `waiting` on, it scouts (`maybeScout`); for
+`playlists` on, it clears `removing` and each list's `ownCheck` and syncs 10 s later; for
+`playlists` off, it drops a failed sync's retry (`forgetLists`), marks the lists `removing` and
+deletes them (`removeLists`), or with no list stored clears `plexLists`. `onText` and `offText` take
+only the slot, so `setSwitch` builds three
+answers itself: `played` on adds " While its polite exit runs, the goal still counts every finished
+title." while a leave runs, else " The room released it, so the goal still counts every finished
+title." on a slot `releasedOf` reads released; and `playlists` off, with `ownerTokenSet()` false
+while a list holds an id or a `triedAt`, answers "Plex playlists are off for `<slot>`. The ones the
+bot made stay in Plex until `homeOwnerToken` is set in config/plex.js and the bot is started
+again.", since nothing can be deleted then.
 
 **Skip Intro.** `runSessions` in `apMediaWatch.js` turns an episode's forward step that fails the
 span bound, while either poll was playing, into a jump
@@ -2414,10 +2572,21 @@ watch on the same room relays them already.
 Its events: `connected` (`{seedName, team, slot, slotId, slotData, checked, missing}`), then
 exactly one `items` (`{items, added}`), because MultiServer puts the first `ReceivedItems` in the
 `Connected` frame and sends none at all to a slot that holds nothing; then an `items` per change,
-`checked` (`{ids}`, from `RoomUpdate`), `invalid`, `orphaned`, `stale` (`{seedName, expected}`),
-and the inherited `fatal` (`{reason, errors}`) and `status`. A `ReceivedItems` at index 0 replaces the list, one at the
+`checked` (`{ids}`, from `RoomUpdate`), `scouted` (`{locations}`, from `LocationInfo`), `invalid`,
+`orphaned`, `stale` (`{seedName, expected}`), and the inherited `fatal` (`{reason, errors}`) and
+`status`. A `ReceivedItems` at index 0 replaces the list, one at the
 list's length appends, and any other sends `Sync` and is dropped. `sendChecks` and `sendGoal`
-return true only when the socket took the frame. A re-pointed or re-passworded watch gets a fresh
+return true only when the socket took the frame. `scout(ids)` sends one `LocationScouts` with
+`create_as_hint: 0` of the given ids that the last `Connected` named missing, since MultiServer
+looks each id up in the slot's world without a check and ends the connection on one it lacks; it
+answers false while not connected, and true with nothing left to ask, sending nothing. `say(text)`
+sends one `Say`, cut to 400 characters, and refuses (false) a blank text, anything but printable
+ASCII on one line, and a text whose first character after spaces is `!`, a quote or a backslash:
+MultiServer splits a `Say` with shlex, which drops leading spaces, quotes and backslashes, runs it
+as a command when its first word then starts with `!`, and sends every `Say` but an `!admin` one
+to the room as chat first. MultiServer
+0.6.8 takes a `Say` from a `NoText` client, checking only `isprintable()`, and leaves the sender's
+own `NoText` socket out of the chat it broadcasts. A re-pointed or re-passworded watch gets a fresh
 client object: `stop()` then `start()` on one client could run packets still queued from its old
 socket.
 
@@ -2481,6 +2650,14 @@ name would not match. They also carry `status`, `avoid` and `done`, which the ga
 hint nobody can use out of its views ("Hints" under "How a play becomes a check").
 `restartWatch` hands the fresh client the old one's `slotGames` along with its
 `slotNames`, so `describeSlot` knows a slot's game straight after `!ap retry`.
+`slotFinished(watchId, slotName)` reads the watch's client directly, never through `resolveSlot`,
+which answers a finished slot with no slot id: `{goaled, released}` for a slot its room names, null
+without a client or for a slot it does not name. A release announced while the bot was down, or
+while the watch was disconnected, stays unknown (`restoreReleases` puts back only the ones it
+heard). `doneSlots(watchId)` gives the slot ids nothing can help any more: every slot that goaled or
+released, and every item-link group all of whose members did (`goesNowhere`), or null without a
+client; `finishedSlots` also counts fully checked slots, which may still wait on an item. The game
+reads both guarded, so a monitor without them, or one that throws, counts nothing as finished.
 
 ### Bindings, refusals and the goal
 
@@ -2493,9 +2670,13 @@ until a read of it ends), `announceChosen` (set by every `setAnnounce`) and `wat
 watch's channel, kept for a notice after the watch is gone). `heard` holds a strict slot's heard
 ranges, and world 0.3.0's items and traps added `itemsSeen`, `held`, `holdUntil`, `holdMs`,
 `expired`, `armed`, `speedRestore`, `ffUsed`, `rcUsed`, `snackSpent`, `bought` and `trades` ("Items
-and traps" below). The slot is stored in the room's spelling, from `describeSlot`, and put right
-again before every connect, so a name linked before the watch had read the room needs no
-`InvalidSlot` round trip.
+and traps" below). `told` keeps the marks of the 🚧 and 🔒 lines and `switches` the slot's switches;
+`own` and `ownNoted` hold the checks the slot earned itself, with `ownSeed` and `ownAt` the seed and
+the last credit `own` is in step with ("Own checks and collected titles" above), `leave` a polite
+exit under way (`{at, by, next, titles, checks, said, idle, seed}`, "A polite exit") and `plexLists`
+its Plex playlists (`{watch, listen, skip, at, error, failures, removing}`, "Plex playlists"). The
+slot is stored in the room's spelling, from `describeSlot`, and put right again before every
+connect, so a name linked before the watch had read the room needs no `InvalidSlot` round trip.
 
 | State | Earns | Means | Way out |
 | ----- | ----- | ----- | ------- |
@@ -2529,8 +2710,12 @@ titles with heard ranges (from the runtime's copy when there is one, which may h
 flushed yet), `wildUsed`, `ffUsed`, `rcUsed`, `snackSpent`, `trades`, the armed traps, and one hold
 for a Buffering in force or waiting for the slot's next check plus one per title whose rights are
 still out. `held` is null for a binding with no seed or nothing counted, so a slot holding only
-switches or an announce flag is never asked. Its question adds the retry sentence only for a refused
-binding whose stored fix (`stateDetail.fix`) names `` `/apmedia retry` ``, and not when
+switches, an announce flag or its own record (`own`, `ownNoted` and their tags) is never asked: an
+unlink that keeps nothing forgets which titles another player's collect checked, and the relink's
+first `Connected` seeds `own` whole, so every title the room had checked counts as the slot's own. A
+polite exit and the Plex playlists count for nothing here either. Its question adds the retry
+sentence only for a refused binding whose stored fix (`stateDetail.fix`) names
+`` `/apmedia retry` ``, and not when
 `stateDetail.adopting` is set: `refuse()` sets it on a refusal met by an adopting retry, after which
 a plain retry expects the old seed again and the slot goes stale. The fixes of a duplicate, an
 `InvalidGame` and an `InvalidSlot` in a read room without the slot say to unlink or link instead,
@@ -2571,20 +2756,29 @@ link or a stale slot that `startOver` cleared, takes the record of that seed, sl
 (`restoreKept`): it patches `seedName` and `KEPT_FIELDS` (`pending`, `banked`, `held`, `redeemed`,
 `wildUsed`, `goalSent`, `welcomed`, `lastCredit`, `backfillSeed`, `heard`, `itemsSeen`, `holdUntil`,
 `holdMs`, `expired`, `armed`, `ffUsed`, `rcUsed`, `snackSpent`, `bought`, `trades`, `told`,
-`announce` and `switches`; never `speedRestore`, which the unlink put back, or a runtime field). The
-binding's own settings are the newer choice, made on the new link before this `Connected` or on the
-other seed before an adopting retry: `switches` are the record's with the binding's own entries over
-them (`setSwitch` stores even an `already` answer on a binding with no seed), and the binding's
-`announce` stays when it is off or `announceChosen` is set, which every `setAnnounce` sets, since an
-on reads the same as the default. It calls `forgetHeard()` so that a runtime copy loaded before this
-`Connected` cannot write over the kept ranges, removes the record and logs
-`Plex Media: <slot> picked up the progress kept from its unlink.` The rest of the `Connected` runs
-on the restored binding: ids the room checked meanwhile leave `pending`, `banked` and `held`,
-`pending` goes out, the goal check runs and overdue holds end. The ♻️ line, through `announce()`,
-and `apmedia-restored` (`{slot, pending, banked, held, heard}`) count the lists after that filter;
-an adopting retry that restores says so in its 🟢 line instead of a ♻️ one. The `items` that follow
-keep `welcomed`, so no second welcome, settle the bank and act once on the items after the restored
-`itemsSeen`.
+`announce`, `switches`, `own`, `ownNoted`, `ownSeed` and `ownAt`; never `speedRestore`, which the
+unlink put back, `leave` or `plexLists`, since a relink resumes no polite exit and makes new
+playlists, or a runtime field). The record's `own` stands as it was, so a title another player's
+collect checked while the slot was unlinked reads collected after the relink; the seed of a null
+`own` at that `Connected` runs after the restore, so it seeds only a record that had none (one from
+before `own` existed) or one behind (`ownBehind`, "Own checks and collected titles"), and the
+relink's first items settle the restored `ownNoted`. The binding's own settings are the newer
+choice, made on the new link before this `Connected` or on the other seed before an adopting retry:
+`switches` are the record's with the binding's own entries over them (`setSwitch` stores even an
+`already` answer on a binding with no seed), and the binding's `announce` stays when it is off or
+`announceChosen` is set, which every `setAnnounce` sets, since an on reads the same as the default.
+A kept record is no binding, so `setSwitch` let a slot of the same name on another watch turn its
+playlists on meanwhile: a `playlists` on that comes back is stored off while `listsTwin` finds such
+a binding, and `restoreKept` answers `{binding, listsTwin}`. It calls `forgetHeard()` so that a
+runtime copy loaded before this `Connected` cannot write over the kept ranges, removes the record
+and logs `Plex Media: <slot> picked up the progress kept from its unlink.` The rest of the
+`Connected` runs on the restored binding: ids the room checked meanwhile leave `pending`, `banked`
+and `held`, `pending` goes out, the goal check runs and overdue holds end. The ♻️ line, through
+`announce()`, and `apmedia-restored` (`{slot, pending, banked, held, heard}`) count the lists after
+that filter; an adopting retry that restores says so in its 🟢 line instead of a ♻️ one. With the
+switch kept off, the ♻️ line, or that 🟢 line, ends " Its Plex playlists stay off: " and the other
+binding's `twinClause` (`keptListsOff`). The `items` that follow keep `welcomed`, so no second
+welcome, settle the bank and act once on the items after the restored `itemsSeen`.
 
 While the slot was unlinked the history poll may have read its player's account for another binding,
 and the poll marks every row it reads seen, so the restored binding reads that stretch for itself
@@ -2619,9 +2813,25 @@ yet, the newest record of that slot and user does, if the room is still on its s
 another seed gives none. `test/apMediaRelink.test.js` covers the preview, the unlink, the restore,
 its history read and the notes.
 
-**The goal** is sent once `done` reaches `goal_count`, and again on every `Connected`: the server
-keeps a goal, so a repeat is harmless, and a goal lost to a dropped socket goes out again. It is
-never announced, since the relay posts the room's own `Goal` line.
+**The goal** goes out once the titles `goalIds(b, rt, index)` counts reach `goal_count`: every
+finished title (its main locations checked or pending), or under the `played` switch only the ids
+`own` holds, and then none at all (null) while the inventory is unknown, since the next items can
+take ids back out of `own`. `goalPlayed(b, index, released)` decides which: `played` on, `own`
+known, no polite exit running and the slot not released, so while a leave runs, and once the monitor
+reads the slot released, the goal counts every finished title, collected ones included. `maybeGoal`,
+`statusRow.goalDone` and a polite exit's done check all count through `goalIds`, so the three never
+count apart. A released slot has every location checked and may get no check or item after it, and
+the release's `RoomUpdate` can reach `onChecked` before the monitor hears the release, so the
+minute's tick runs `releasedGoals()` after the leaves' step, which sends the goal of each crediting
+slot with a ready client, a known inventory and no goal sent that `releasedOf` reads released. Once
+sent, the goal goes again at every `Connected` before any count, so `goalPlayed` decides only the
+first send: the server keeps a goal, so a repeat is harmless, and a goal lost to a dropped socket
+goes out again whatever the `played` rule counts then. It is never announced, since the relay posts
+the room's own `Goal` line. `statusRow` gives `goalOwn` (`goalPlayed`), `goalDone` (null while
+`goalIds` counts nothing) and `goalReached` (`!!index && (goalSent || goalDone >= goalCount)`),
+which `/apmedia status` reads as `goal of <n> reached`, `goal: finish <n> without collected titles`
+under `goalOwn`, `goal: finish <n> (<goalDone> so far)` while more titles count for the goal than
+are listed done, else `goal: finish <n>`.
 
 **Accounts** (`data/apmedia_accounts.json`): `{[discordUserId]: {accountId, name, linkedAt,
 linkedBy, consent, consentAt}}`. The owner (`config.ownerId`) with no record reads as Plex account
@@ -2663,10 +2873,12 @@ start again, which the dedupe makes free.
 | 🔒 `ZackPlex` **Alien (1979)**: 1 check waiting for its unlock | `all` only: banked credit that finishes nothing |
 | ⏳ `ZackPlex` watched **The Matrix (1999)**, 9 checks held until HH:MM | a completion a trap holds back (Buffering, or the title's Rights Expired), a banked one included once the slot's items come, with when the last of them goes out, written as a Discord `<t:…:t>` stamp; `all` adds "⏳ `ZackPlex` **…**: 1 check held until HH:MM" for held credit that finishes nothing |
 | 🎬 `ZackPlex` is in the game with 5 of 35 titles open: The Matrix (1999) (2h16m), … Goal: finish 28. | the welcome, once per binding, at its first `items` (open titles need the inventory), with its Plex account (`Plex account: linked.` for a friend, whose account name stays out of the channel; the owner's as account 1), the `!ap hintpings … dm` command, after the `!ap claim` one unless `listClaims` shows the slot's player holding its claim already (as after a link that took a free claim), and for a world 0.3.0 seed its pool from slot_data: "In its pool: 2 Wild Tickets, 2 Fast Forwards, 1 Remote Control, 69 snacks and no traps. The Snack Bar trades 10 snacks for a Fast Forward or a Remote Control, 3 times (`/apmedia snackbar`)." |
-| ♻️ `ZackPlex` picked up its progress from before its unlink: 3 checks waiting, what was heard of 2 titles, 1 Wild Ticket used. | a new link's first `Connected` takes what an unlink kept ("Kept progress"); a count of 0 is left out, and with none the line stops at "its unlink."; an adopting retry says it in its 🟢 line instead. Silenced as a credit line is |
+| ♻️ `ZackPlex` picked up its progress from before its unlink: 3 checks waiting, what was heard of 2 titles, 1 Wild Ticket used. | a new link's first `Connected` takes what an unlink kept ("Kept progress"); a count of 0 is left out, and with none the line stops at "its unlink."; " Its Plex playlists stay off: `ZackPlex` on watch #1 has Plex playlists on already, under the same names." ends it when the restore kept the `playlists` switch off ("Kept progress"); an adopting retry says it in its 🟢 line instead, that sentence included. Silenced as a credit line is |
 | 🔴 `ZackPlex`: the room refused its Plex Media client (`InvalidPassword`). *fix* | a refusal; posted in every mode |
 | 🟡 `ZackPlex`: the room is on another seed now, … | a new seed; posted in every mode |
 | ⚠️ `ZackPlex`: watch #0 is gone, … | the watch was removed; posted in every mode |
+| 🚪 `ZackPlex` is leaving the seed: the bot sends its open titles' checks, one title every 15 minutes, hinted ones first, until nothing on its list is left to check. | a polite exit starts; posted in every mode, as are its others: "… has sent every open title; the rest go out as items open them." once, "… stopped leaving after 3 titles (24 checks)." at Stop leaving or an unlink (with " Its polite exit ended with the old seed." added at the first `Connected` onto another seed after a rollback), and "… has left the seed: every title on its list is checked (the bot sent 6 titles)." ("A polite exit") |
+| ⚠️ `ZackPlex`: the Plex playlists could not be updated 3 times in a row (HTTP_503). `/apmedia switch playlists off` deletes them. | the third failed sync of the Plex playlists in a row; posted in every mode ("Plex playlists") |
 
 Each refusal's fix names its own way out: the room's spelling of the slot for `InvalidSlot`,
 unlinking and linking the room's Plex Media slot for `InvalidGame`, `/config` or `!ap password` for
@@ -2684,7 +2896,8 @@ held while no Discord client can post them are capped, at 200 per channel, with 
 counts the dropped ones. The channel is `apMediaChannelId`, else the watch's channel, else the
 binding's `watchChannelId`. `apMediaAnnounce` `off` and a binding's own `announce: false` silence
 the credit lines, the welcome and the ♻️ line, never a notice (a refusal, a lost watch, a new
-seed, the 🟢 line of a slot connected again). The item and trap lines ("Items and traps"
+seed, the 🟢 line of a slot connected again, a polite exit's 🚪 lines, the Plex playlists' ⚠️
+line). The item and trap lines ("Items and traps"
 below) go through the same `announce()`: those two silence them, and `completions` and `all` both
 post them. Credit made while the inventory was unknown is announced at the next `items`, against
 what the room reported, so a title done before is not announced again. Those notes live in module
@@ -2762,8 +2975,10 @@ Rights Expired puts one title in `expired`, ending 45 minutes on (a second on th
 starts the 45 again): the title the slot's player has playing now (`playingNow`: a Plex session
 of their consented account seen within two session polls plus 5 s, a book session of theirs, or
 the list track at the head of the bot's queue while they listen in voice), else the first ready
-title in list order not under a hold already. Only a ready title has credit to hold; with none,
-the trap fizzles with its line.
+title in list order not under a hold already. Only a ready title, or an open one another player's
+collect checked that still has checkpoints to earn, has credit to hold (`expiryPick`); one the
+collect checked whole has none, `played` on or off, and with no title to take the trap fizzles
+with its line.
 While a hold runs, the checks of open titles that would go out join `held` instead of `pending`
 (`holdsFor`, which `creditIds` and `settleBank` share): a title whose rights are out holds every
 check of its own, and Buffering holds new credit only. Credit banked only because the slot's
@@ -2777,8 +2992,9 @@ bank for a real unlock or a Wild Ticket go straight out, with
 are held, and `settleBank` posts the same ⏳ line for them. `rt.notes` lives in memory, so after a
 restart credit banked before it is held only by its title's Rights Expired, with that ⏳ line when
 the slot's items come, and a running Buffering lets it out with the 🔓 line. Dropped credit is
-unaffected, and the strict heard ranges keep growing. Held ids count as earned for dedupe and as
-a strict floor (`earnedIds`), leave `held` when the room checks them (`onConnected`,
+unaffected, and the strict heard ranges keep growing. Held ids count as earned for dedupe
+(`earnedIds`) and as a strict floor (`floorIds`, where `own` holds them from the credit that held
+them), leave `held` when the room checks them (`onConnected`,
 `onChecked`), and die only with an unlink that drops the slot's progress, as `pending` does. A
 hold ends by its timer
 (`armHolds`, one per binding, for the next end still to come); when overdue, at every
@@ -2928,8 +3144,9 @@ line, and a clip's line carries no runner words ("Commercial Break is over."). A
 **Fast Forward** (`fastForward`) needs the slot's inventory known and one available. Without
 `timesanity_strict` it earns the title's first unearned checkpoint in time order, at any distance,
 a movie's and an audiobook's included. Under `timesanity_strict` it adds the 10 minutes after
-`heardThrough` (from the earned-checkpoint floor) as a heard span with source `fastforward`
-(`strictIds`), writes the heard ranges in the same patch, and credits what that reaches; one that
+`heardThrough` (from the furthest checkpoint the slot earned itself, `floorIds`) as a heard span
+with source `fastforward` (`strictIds`), writes the heard ranges in the same patch, and credits
+what that reaches; one that
 reaches no checkpoint yet is spent. It never earns a main location. A locked title banks under
 `bank` and is refused under `ignore`. A refusal spends nothing. A title with no checkpoint left is
 refused with "**The Matrix (1999)** has no checkpoint left to skip to.", and a seed from before
@@ -3129,6 +3346,334 @@ over a 600-song stretch on its disk appends alone.
 track. A song in a locked part and on a locked album too is skipped with its part, and the album
 checks it would have banked are lost: the rule followed to the letter.
 
+### A polite exit (`/apmedia leave`)
+
+The owner gives a slot up and the bot plays it out: the minute's tick sends the slot's open titles'
+checks itself, one whole title every `LEAVE_EVERY_MS` (15 minutes), quietly, until every location of
+its list is checked or sent. The binding's `leave` holds it,
+`{at, by, next, titles, checks, said, idle, seed}`, `seed` the seed it started on, stored, so it
+outlives a `!restart` and a stop and start of the bot (`leaveOf` repairs a hand edit).
+
+`leave(key, {by, stop})` runs through `api('leave')` and, as `leaveStatus` and `stepLeaves` do,
+reads the binding's leave through `leaveOn`, which reads one whose `seed` is not the binding's
+`seedName` as none (below). A stop of a slot that is not leaving answers "`<slot>` is not leaving,
+so nothing changed."; otherwise it clears `leave`, posts the stop notice ("🚪 `<slot>` stopped
+leaving after 3 titles (24 checks).") and answers "🚪 `<slot>` is staying: the bot stops sending its
+titles itself." A start while leaving answers "🚪 `<slot>` is leaving already: `/apmedia leave` shows
+how far it got." A start is refused for a slot that can send nothing, stale, orphaned or a duplicate
+(a crediting state that never connects), with its stored fix (`leaveRefusal`), and for one with no
+seed yet. Otherwise it stores `leave` with `next` now, says the room's line (`sayLeaving`), posts
+the start notice, records `apmedia-leave` step `start`, scouts while connected (`maybeScout`, still
+one scout per seed per process) so the order's third tier does not wait for a reconnect, runs
+`maybeGoal` so a goal the finished titles complete already goes out at once, and answers the start
+line that fits (`leaveStartLine`, the first that holds: not connected; every location checked or
+sent; nothing open; a Buffering in force, its first title (its one open title, when only one is open) going 15 minutes after the hold ends when
+that end lets a held check go (`holdReleases`), else at the end ("Buffering pauses it until <t:…:t>,
+and its first title goes out then."), unless every open title's rights come back after that time, as
+in the question; every open title's rights out, in the singular for one title; a Buffering that
+waits for the next credit, holding the first title's checks (its one open title's) for `holdMs`, so they reach the room
+about a minute plus the hold from now; else the first title within a minute), with " Its goal has
+gone out." once `goalSent` is true.
+
+`leaveStatus(key)` is synchronous and writes nothing: `{ok: false, message}` for no binding and
+for one not leaving whose start `leave()` would refuse, else
+`{ok: true, slot, userId, boundAt, seedName, state, leaving, connected, known, open, openChecks, allChecked, since, titles, checks, next, pausedUntil, pausedReleases, holdMs, rightsUntil, goalSent, played, channelId}`.
+A leaving binding answers in any state, so a slot that went stale or orphaned while leaving still
+reaches Stop leaving. `open` and `openChecks` count the open titles holding an unearned id and those
+ids (`leaveTitles`), `allChecked` is the done check's own test, all three null while the inventory
+is unknown; `rightsUntil` is the earliest expiry when every open title has its rights out,
+`pausedUntil` a Buffering in force, `pausedReleases` whether its end lets a held check go
+(`holdReleases`, the test `releaseHolds` makes then: a held id stays held while its title's Rights
+Expired outlasts the hold; false with no hold in force), `holdMs` the length of one that waits for
+the slot's next credit (`waitingHold`, 0 while one is in force or none waits), and `userId`,
+`boundAt` and `seedName` are the stored binding's, which the buttons compare at the click.
+
+`stepLeaves()` runs at the minute's tick after the trap check, so a hold that is due has ended
+before a leave reads it, for each leaving binding in a crediting state, not a duplicate, with a
+ready client and a known inventory. First, at every tick, the done check: once every location of the
+list is checked or pending (`everyLocationSent`), it calls `maybeGoal` while `leave` is still set,
+and only once `goalSent` is true or the count falls short of the goal does it clear `leave`, post
+the done notice ("🚪 `<slot>` has left the seed: every title on its list is checked (the bot sent 6
+titles).") and record step `done`, so a goal send that failed goes again at the next tick. Then,
+once `leave.next` has passed and no Buffering is in force, it takes the first title of `leaveOrder`:
+it moves `leave.next` 15 minutes on first, deletes the title's heard ranges, sends every unearned id
+of it (main, tracks or finish, every checkpoint, strict bypassed as a hand check is) through
+`creditIds(..., 'leave', {quiet: true})`, which posts no line per title and leaves `lastCredit` as
+the player's own, then adds the title and its sent and held checks to `leave` and records step
+`title` (`{title, sent, held}`). `leave.next` moves first because `creditIds` patches and sends
+before its goal and holds, and a throw after its patch, which `queue()` only logs, would otherwise
+let a title a minute through. With no title to send, nothing held and no open title left (a title
+waiting for its rights counts as open), it posts the idle notice once ("🚪 `<slot>` has sent every
+open title; the rest go out as items open them."). A banked check waits for an unlock the leave
+cannot make, so it keeps a leave idle short of its done line. `onItems` sends nothing for a leave:
+the next tick takes what an item opened.
+
+`leaveOrder` takes the titles `credit.isUnlocked` opens that hold an unearned id, done ones with
+checkpoints left included, and leaves out a title whose rights are out until they are back. It ranks
+them in four tiers, each in list order: a priority hint among the title's `hintedEntries` rows
+(avoid and done rows left out, as in the Hinted block), any other hinted title, a title whose
+unearned locations hold another player's key item by the scout (`waitingOf`, most first), and the
+rest. Nothing shows the order or the scout behind it. Since the room gives every hint on a trap item
+the avoid status, a title hinted only through a trap is ranked as if nobody had hinted it.
+
+Buffering holds every new credit while it runs, so a Buffering in force pauses the exit, and
+`releaseHolds`, which a hold's end and a Remote Control both call, moves `leave.next` 15 minutes on
+when it lets a leaving binding's held ids go, so the held title and the next never go out together.
+A Buffering that waits for the next credit (`holdMs`) catches the next title the leave sends and
+holds its checks that long. A held check keeps the leave running until it goes. `sayLeaving` says
+the room's line, "Leaving this seed: the bot sends my open titles' checks itself now, one title
+every 15 minutes, hinted ones first.", once (`said`): at once while connected, else at the next
+`Connected`, where it reads the stored binding again before it sets `said`, so a `leave.next` that
+the same `Connected`'s `holdsDue` moved stays.
+
+While a leave runs `goalPlayed` reads false, so the goal counts every finished title, collected ones
+too, and goes out once enough are checked: from the start's `maybeGoal`, from `creditIds`' own
+`maybeGoal` in the step that sends the last title, from `onItems`, `onChecked`, `releaseHolds` and
+`redeem`, or from the done check. A leave that ends early puts the `played` rule back and sends no
+goal; a goal already sent stays sent. Four things end one early: Stop leaving (with no `maybeGoal`);
+`unlink`, whose reply, keep or drop, gains " Its polite exit stops with it." while the stop notice
+posts, since the slot's own player may unlink it and the channel line tells the owner; an adopting
+retry onto a new seed, where `startOver` clears `leave` and the 🟢 line gains " Its polite exit ended
+with the old seed." in place of a 🚪 line, with step `stop` recorded; and the first `Connected` onto
+another seed than `leave.seed`. That one follows a rollback: a version of the bot from before the
+polite exit keeps `leave` through its own adopting retry, so after the roll forward `leaveOn` reads
+that leave as none, and the next `Connected` clears it, posts the stop notice with " Its polite exit
+ended with the old seed." added and records step `stop`. Until that `Connected`, `statusRow`'s leave
+line and `goalPlayed` still read it, while nothing is sent and no goal goes out. A leave with no
+`seed` reads as before. A slot gone stale or orphaned keeps its leave and sends nothing, and a retry
+back onto its own seed resumes it at `leave.next` with no second room line. `leave` is not in
+`KEPT_FIELDS`, so a kept record never resumes one. Its notices go through `notice()`, and every
+count through `plural()`. `statusRow.leave` is `{since, titles, checks, next}`, shown by
+`/apmedia status` as "> 🚪 Started leaving <t:…:R>: 3 titles (24 checks) sent by the bot."
+
+`commands/apmedia.js/leave.js` gates on `common.ownerOnly(ctx, 'give up a slot')` first, takes the
+slot from the slash option or the whole prefix text (`slotFor(..., {others: true})`), and answers
+from `leaveStatus`: a refusal with no buttons, else the question (not leaving) or the status line
+(leaving), under `buttons.leaveRow(token, mode)` for
+`buttons.registerLeave({userId: <the asker>, key, slotUser: s.userId, boundAt, seedName, mode})`.
+The question's last sentence takes the first that holds: the count shows once the slot is connected;
+none is open; the open titles with their checks, the first going out 15 minutes after a Buffering in
+force ends (`pausedUntil`), unless every open title's rights come back later than that
+(`bufferingFirst`); waiting for their rights, the first back at the earliest expiry (`rightsUntil`,
+and "waiting for its rights, back <t:…:R>" for one title); Buffering holding the first title's
+checks for `holdMs`, with two or more open the rest about the pace after that; the one open title
+going out within a minute of Give it up; else their time at the pace (15 minutes a title after the
+first while 2 to 4 are open, the hours rounded to the nearest from 5 on); its goal sentence shows
+while `played` is on and the goal not sent, and with no channel set it names only the room's line.
+With one open title the question's Buffering forms read in the singular, as the rights form does:
+"Buffering holds its checks for <n minutes>." and "going out 15 minutes after Buffering ends at
+<t:…:t>". The status line takes the first form that holds, stale or orphaned, not connected, every
+title checked, nothing open, Buffering in force (the next title 15 minutes after it ends) unless
+every open title's rights come back later, every open title's rights out (in the singular for one
+title, as in the question), else the next title's time (`max(leave.next, now)`), with ", and
+Buffering holds its checks for <n minutes>" added while `holdMs` is above 0, each ending " Its goal
+has gone out." while `goalSent` is true. Both texts read a `pausedReleases` of false, a hold whose
+end lets no held check go, as a next title at the hold's end (`afterBuffering`): the question then
+says "waiting for Buffering to end at <t:…:t>" ("going out when Buffering ends at <t:…:t>" for one
+title), the status line "; Buffering pauses it until <t:…:t>." alone, and rights back after the
+hold's end take the rights form. `leaveStatus` gives `pausedReleases` (`holdReleases`), and a
+missing one reads as true.
+
+### Plex playlists (`helpers/apMediaPlexLists.js`)
+
+The bot's first writes to Plex. With the `playlists` switch on, a slot keeps two playlists in the
+server owner's Plex account (`listsPlan`): `<slot> Watch` (video), the movies and episodes
+`classify` reads ready, by their slot_data `rk`, and `<slot> Listen` (audio), every track
+(`credit.trackHits(entry)`) of an album or mix entry that `songEarns` keeps, read with the sets
+`earningFilter` reads, by its ratingKey `tr[i][0]`. Each is in list order, holds a ratingKey once,
+at its first place, and leaves books out. Only the bot owner's own binding on consented Plex account
+1 (`ownerAccountOf`; a friend linked to account 1 as shared never passes), with `ownerTokenSet()`
+true, syncs (`listsAllowed`), and every request of the sync carries `homeOwnerToken` alone. A
+removal needs only the token and the ownership check: every id the bot stored lives in that token's
+account, whatever the binding's account link reads now.
+
+**When it syncs.** `listsChanged(key, {soonMs})`, nothing while the switch is off, arms
+`rt.listsTimer` through `trapTimers()` (unref'd) when none is armed, `soonMs` from now or else
+`LISTS_WAIT_MS` (3 minutes). A change without `soonMs` never moves an armed timer, so steady
+listening still gets a sync every 3 minutes, and `soonMs` moves one earlier, never later. A change
+is items arriving (`onItems`), a credit that sends, banks or holds, or records only replayed ids, a
+check from elsewhere (`onChecked`, for an id neither `rt.checked` nor `pending` held before it:
+another player's collect, the room's auto-collect, a release), a hold that lets ids go
+(`releaseHolds`: held ids count as earned but not as checked), a Wild Ticket, a new seed
+(`startOver`, which empties `skip` and keeps the ids for the next sync to refill), `played` turned
+on or off, and the switch turned on (10 s, `LISTS_SOON_MS`). A failed sync arms the timer too while
+`failures` is under 3 (`LISTS_FAILURES_NOTICE`): `retryLists` calls `listsChanged` with no `soonMs`,
+which arms the 3-minute timer unless one is armed already (a change's during the sync, or the 10 s
+one the same answer armed for a forgotten list), and marks that timer `retry`, which `listsRow`
+reads; so a failed sync goes again within 3 minutes until one works or the third failure's notice
+posts, and after that only the slot's next change syncs. No retry is armed while a removal runs for
+the slot, and the switch turned off drops a `retry` timer (`forgetLists`). `runLists(key)` makes one
+run at a time per binding (`rt.listsBusy`), and none while the binding's removal runs
+(`rt.listsRemoving`), a timer that fires during either arming again for 3 minutes: the plan in
+`serial()`, the sync outside the queue, its answer in `serial()`, and every run and removal stays in
+`listsWork` until it settles, which `_internal.listsIdle()` awaits for tests. The plan (`planLists`)
+skips the run, never deleting anything, while the game is not running, for a duplicate, while the
+inventory is unknown, while the binding is stale or orphaned, and while the switch is off or
+`listsAllowed` fails; it stores `triedAt: now()` on each list with nothing stored and something to
+hold outside the stored `skip` before the sync can POST, so the next sync adopts a create whose
+answer was lost rather than making it twice. The request carries `others`, the playlist ids every
+other binding stores (`otherLists`, the binding itself left out by key and `boundAt`), and so does
+every `remove()`.
+
+**The sync.** `createPlexLists({pms, logger})`, made once per process as the game's `plexLists` dep,
+gives `titles(slot)`, `sync({slot, watch, listen, have, skip, others})` and
+`remove({slot, have, others})`, reads and writes nothing of the game's store, and never throws: a
+`PmsError` becomes that list's code, anything else `ERROR` with one warning a call
+(`Plex Media: updating the Plex playlists of <slot> failed:`, or `deleting` for `remove()`). A
+playlist is the bot's only while Plex shows it under the name the bot gave it, of the list's type
+(`video` or `audio`), and not smart (`smart` true, 1 or `'1'`, the rule of `apMediaYaml.js`: PMS
+sends a playlist's flag as a boolean and a collection's as a string, so a test of `smart === 0`
+would call the bot's own playlist smart). One that fails it (renamed, made smart, another type)
+became the owner's, and the bot never writes to it or deletes it again. Each list on its own, so one
+list's failure never costs the other its id:
+
+- A list holding `ownCheck` makes no request and answers `ownCheck` with no error until the switch
+  goes off and on.
+- Nothing to hold: the stored playlist is deleted after the ownership check (with only `triedAt`
+  stored, every playlist that passes the adoption filter) and forgotten, so a playlist exists only
+  while it holds something; a list whose every key is skipped counts as empty.
+- A stored id: GET `/playlists/{id}`. A 404 (the owner deleted it) or a failed ownership check
+  forgets it with no POST in that sync, and the game's answer arms the next sync 10 s on, which
+  stores `triedAt` first. Otherwise the items (`playlistItemsOf`, their ratingKeys as numbers, since
+  PMS sends strings) are compared with the plan: the same keys in the same order write nothing; only
+  removals, up to 25 (`REMOVE_ONE_BY_ONE`), DELETE each `playlistItemID`; anything else clears the
+  playlist (DELETE `/playlists/{id}/items`) and PUTs every key in chunks of 100 (`CHUNK`). A clear
+  answered 400 or 405 deletes each listed item instead, and the instance takes that per-item path
+  from then on, a flag it holds, so the next start of the bot asks the server again. A clear
+  answered 404 reads the playlist once (`vanished`): gone, the list forgets it with no item DELETE
+  and no PUT, as a 404 on its GET does, and still there, it takes the per-item path as for a 400. On
+  the per-item path (`deleteEach`) the first item DELETE answered 404 reads the playlist once too:
+  gone, the list forgets it with no more item DELETEs, no PUT and no read-back, the flag kept; still
+  there, the refill goes on, and no later item 404 of that refill reads again. A read that fails
+  ends the list's sync with its code and keeps the id. The 25-removal path reads nothing at an item
+  404: it sends no PUT, and the next sync's GET finds a playlist deleted then.
+- No stored id: with `triedAt` set, the type's playlists are listed
+  (`ownerPages('/playlists', {playlistType})`) and the one that passes the ownership check with
+  `addedAt * 1000 >= triedAt - ADOPT_SLACK_MS` (5 s, for the two clocks) is adopted; several give
+  `ADOPT_SEVERAL` and a failed listing its code, each with no POST. A playlist whose id another
+  binding stores (`others`) is never adopted, nor deleted for a `triedAt` by an empty plan or
+  `remove()`. With none, the first 100 keys go in a create (POST `/playlists`), and right after a
+  create or an adoption one GET of the new id is the self-check: a playlist that fails the ownership
+  check, or a 404, gives `OWN_CHECK` with the id and `triedAt` null, the new playlist deleted when
+  it is there (whatever that delete answers), so a server that shows the bot's playlists in a way
+  the check misreads cannot fill the account with copies. A self-check read that fails keeps the new
+  id with that code and writes nothing more in that sync. A create that fails, or a 2xx with no
+  `MediaContainer.Metadata[0].ratingKey` (`NO_ID`), keeps `triedAt`, so the next sync adopts what
+  Plex may have made. The rest of the keys go in PUTs.
+- After a create or a refill the items are read back once, and the planned keys still missing go
+  into `skip` (at most 200, `SKIP_MAX`). PMS takes a create or a PUT holding a rating key it does
+  not have with a 200 and leaves that key out (probed on the owner's server on 2026-11-26), so a
+  title deleted from the library reaches `skip` through the read-back. A PUT chunk answered 401 or
+  403 ends the list's sync with its code. One answered 404 reads the playlist once: gone, the list
+  forgets it as a 404 on its GET does, with no read-back, and still there, the sync ends `HTTP_404`.
+  Any other answer but a 4xx, a 5xx among them, a timeout (`TIMEOUT`, a 2xx whose body was still
+  arriving included) and `UNREACHABLE` end it with its code, and so does a failed read of the
+  playlist. Only another 4xx (400, 409, 413, 422 and the like) sends the chunk's keys one at a time
+  (`putEach`): a key whose own PUT gets a 4xx stays out and goes to `skip` through the read-back,
+  any other error ends the sync with no later key sent, and when the chunk's first 5 single PUTs
+  (`FIRST_KEYS_REFUSED`) all get a 4xx the sync ends with the fifth's code and none of them goes to
+  `skip`. A sync that ends with an error makes no read-back, so it adds nothing to `skip`, and the
+  next sync tries those keys again. A skipped key makes no request and stays out of the diffs while
+  either list holds it, and leaves `skip` once neither does. Each list holds at most `LISTS_MAX`
+  (1,000) keys.
+
+`apMediaPlex.js` makes the requests with `homeOwnerToken` in `X-Plex-Token` (`ownerSettings()`: the
+token rule, `typeof v === 'string' ? v.trim() : ''`, so a blank, spaced, `false` or `0` token is
+none, and `NO_OWNER_TOKEN` before any request without one). The writes, through
+`write(method, path, params)` with `X-Plex-Client-Identifier: plex-discord-bot-apmedia` and
+`X-Plex-Product: Plex Discord Bot`, are POST
+`/playlists?type=video|audio&title=<title>&smart=0&uri=<uri>`, PUT `/playlists/{id}/items?uri=<uri>`
+and DELETE `/playlists/{id}`, `/playlists/{id}/items` and `/playlists/{id}/items/{playlistItemID}`;
+an answer that is not 2xx fails `HTTP_<status>` (`Plex answered HTTP <status> for <path>.`), a
+thrown fetch `TIMEOUT` or `UNREACHABLE`, and an empty, non-JSON or broken-off 2xx body reads as `{}`
+(one still arriving when the timeout ends fails `TIMEOUT`). The reads are GET `/identity` (the
+machine id for the uri, kept after its first non-empty answer, `NO_MACHINE_ID` without one),
+`/playlists?playlistType=` (paged), `/playlists/{id}` and `/playlists/{id}/items` (paged), through
+`ownerGet` and `ownerPages`, never `get()`, which falls back to `token`. The uri is
+`server://<machine id>/com.plexapp.plugins.library/library/metadata/<rk>,<rk>,…`, one query value.
+`settings()`, for every other read, takes the token rule over `homeOwnerToken`, else over `token`.
+A probe of the owner's server on 2026-11-26, with the token and headers `write()` sends, saw the
+POST answer 200 and make the playlist, a PUT answer 200 and DELETE `/playlists/{id}` answer 204. Its
+record names neither the POST's JSON body nor the `smart`, `playlistType` and `title` that GET
+`/playlists/{id}` returns, and it sent no DELETE `/playlists/{id}/items`: Phase 20 of
+`BUGTESTING.md` checks those.
+
+**Its answer** (`listsDone`, in the queue) reads the binding again and takes the first case that
+holds: gone, or linked again under the same key (another `boundAt`), it patches nothing and hands
+what the sync made to `removeLists` with the runtime that ran it (outcome `removed`); with the
+switch off it merges the result into the stored lists and, when they hold a list, stores them marked
+`removing` and removes them, else clears `plexLists` (`removed`); with `listsAllowed` failing it
+stores the result as it is (`held`); else it stores each list's id, count, title and `ownCheck`
+(`triedAt` cleared once an id is stored), `skip`, `at`, `error` (the Watch result's code, else
+Listen's) and `failures` (the syncs in a row with an error), posts "⚠️ `<slot>`: the Plex playlists
+could not be updated 3 times in a row (<code>). `/apmedia switch playlists off` deletes them." at
+the third, arms the next sync 10 s on for a list that held an id or a `triedAt` and whose answer
+holds neither and no `ownCheck`, while its plan holds a key outside the answer's `skip` (a stored id
+gone or failing the ownership check, or a playlist deleted in Plex during the sync that made or
+adopted it; a create that fails keeps its `triedAt`, so it never reads as forgotten), and after a
+failed sync calls `retryLists` while `failures` is under 3 (`failed` or `synced`). A sync that
+throws, or a factory that does, reads as `ERROR` on both lists with the stored lists kept. Each
+answer records one `apmedia-lists` (`{slot, watch, listen, outcome, code}`, `watch` and `listen`
+each the result's count, or null for a list with no playlist).
+
+**Removal.** `removeLists` clears at once a mark that holds no list (a stored binding of the same
+`boundAt` marked `removing` with neither list). Otherwise it does nothing while `ownerTokenSet()` is
+false, so the lists stay marked `removing`. It runs outside the queue with its own catch
+(`Plex Media: could not delete the Plex playlists of <slot> (<code>).`) and first waits for the
+binding's sync in flight (`rt.listsBusy`) and its removal before this one (`rt.listsRemoving`), so
+one binding's removal and sync never overlap. A binding still linked is then read again: its lists
+as stored now go, and none once the switch came back on (`removing` cleared). It hands `remove()` a
+copy of the lists with `others` and applies the answer in `serial()`: with the binding gone or under
+another `boundAt` it patches nothing and warns
+`Plex Media: <title> of <slot> could not be deleted; it stays in Plex.` for each list `remove()`
+kept; else it drops each list `remove()` answers deleted or forgotten while the stored list still
+holds what it was handed (that id; with no id that `triedAt`; with neither, an `OWN_CHECK` list
+holding neither), so a playlist a sync made after the switch came back on stays. With the switch
+still off it keeps `removing` while a list is kept and clears `plexLists` once none is left; with it
+on again it applies the drops alone. `remove()` answers each list `deleted` (every DELETE answered
+ok or 404, at least one ok), `forgotten` (nothing of the bot's left: a 404, a failed ownership
+check, nothing passing the adoption filter, or neither an id nor a `triedAt`, which makes no
+request), `kept` (any other failure) or null (no list). A refused removal runs again at `begin()`
+for every binding marked `removing`, whatever its state, since a removal needs no room, and at an
+`already off` answer for `playlists`; nothing else retries one. `unlink` reads the lists before its
+teardown, calls `forgetLists` beside `forgetTraps` and `removeLists` once the binding is gone,
+handing it the runtime it took out, and with an id stored its reply ends " Its Plex playlists go
+with it.", or with `ownerTokenSet()` false " Its Plex playlists stay in Plex, since deleting them
+needs `homeOwnerToken` in config/plex.js." `halt()` and the reconcile's drop loop call `forgetLists`
+too. `plexLists` is not in `KEPT_FIELDS`: a relink makes new playlists, so a pin of the old pair
+does not carry over.
+
+**Status.** `statusRow.plexLists` (`listsRow`) is null unless the switch is on or the lists are
+marked `removing`: `{on, held, watch, listen, at, error, ownCheck, removing, refused, retrying}`,
+`held` the first need that fails while on (`'ownerAccount'`, `'ownerToken'`), or `'ownerToken'`
+while off with the token blank, each list `{title, count}` from the store (a stored list with no id
+reads `{title: null, count: 0}`) or null, and `refused` is `{watch, listen}`: per list, its open
+titles (Watch) or earning songs (Listen) while the switch is on, the inventory known, the list
+stores no playlist id and every key of its plan is in `skip`, else 0. `retrying` is true while a
+failed sync's retry is armed. `status.js` prints one line after the Plex account line, the first
+that holds: off with the ones the bot made still in Plex (its next start and a switch off try again,
+or with the token blank the token and a stop and start are needed), on hold and why, the `OWN_CHECK`
+line, the last update's failure with its code, ending "the bot tries again within 3 minutes." while
+`retrying` is true and "the next change tries again." otherwise, not made yet (no `at`, or a list
+with no title: a create in flight or cut short), nothing open (both lists null, neither with a
+`refused` count), or the lists with their counts and when they were updated. Each list that is not
+there gets a sentence: nothing of its kind is open, or with a `refused` count, Plex holds none of
+its open titles or songs ("Plex holds none of the 2 open titles, so there is no `ZackPlex Watch`
+right now.", or for one "Plex does not hold the 1 open song"), Watch's sentence first when both are
+missing.
+
+**Known, and left.** A create that reaches Plex only after the next sync's listing found nothing
+leaves a second `<slot> Watch` beside the one the bot stores, which it never reads, changes or
+deletes; when that sync's create is lost too, the two read `ADOPT_SEVERAL` at every sync, the
+3-failure notice posts, and a switch off deletes both. A chunk of fewer than 5 keys, each refused
+alone, puts them all in `skip`, since the first-5 rule needs five single PUTs. For the 10 seconds
+between a sync that loses a list's playlist (a 404 or a failed ownership check on its id, or a
+delete in Plex during the sync that made or adopted it) and the sync that makes it again,
+`/apmedia status` reads as if none of that list's titles were open (an open question to the owner).
+The two are playlists of the owner's account like any other, so `/apmedia yaml playlist:` suggests
+them to every builder (`pms.playlists()` reads with the owner's token), and a list made from one
+takes what it held then.
+
 ### `/apmedia` and its buttons
 
 `commands/apmedia.js/index.js` gates every subcommand on `apMediaEnabled`, read on each call (the
@@ -3177,9 +3722,10 @@ A slot of that name that plays another game counts as no room for it, as `game.l
 command the reply suggests keeps the user it was for. A rehearsal room and the live room can both
 hold a slot of one name.
 
-The owner may name anybody's slot for `unlink`, `retry`, `status`, `list` and `check` (`OTHERS`
-in `index.js`), never for `redeem`, `ff`, `snackbar` or `announce`, which spend or change a
-player's own items and lines.
+The owner may name anybody's slot for `unlink`, `retry`, `status`, `list`, `progress`, `check` and
+`leave` (`OTHERS` in `index.js`; `leave` is the owner's alone, "A polite exit"), never for `redeem`,
+`ff`, `snackbar`, `announce` or `switch`, which spend or change a player's own items, lines and
+opt-ins.
 
 `unlink` asks `game.unlinkPreview(key, {by: ctx.userId})` first, so that the owner asking about a
 friend's slot reads whose link the kept progress waits for, and unlinks at once when its `held` is
@@ -3209,8 +3755,9 @@ Creator"); a subcommand takes at most 25, so `label`, `starting_unlocks`, `wild_
 one `more` option in the prefix's key=value form, read without case, dashes or underscores
 (`yaml.js` `KEYS`). The `playlist` option's description, "1-10 Plex playlists split by ; (songs
 per unlock: more:songs_per_unlock=N, default 3 or the file's)", is 99 of Discord's 100 characters,
-and `/apmedia` 3,638 of its 4,000. Anyone may build, and one build reads every movie, show and album
-listing and then the tracks or episodes of each pick (286 Plex requests for a large list on a
+and `/apmedia` 3,719 of its 4,000, with 17 subcommands. Anyone may build, and one build reads
+every movie, show and album listing and then the tracks or episodes of each pick (286 Plex
+requests for a large list on a
 library the owner's size), so `yaml` runs one build per caller and two at once in all, kept in
 module memory, and answers the rest with a wait; the builder gives the event loop a turn before
 each hand-pick and builds each query's bigrams once. `check`, `redeem` and `ff` take a title only
@@ -3312,6 +3859,7 @@ characters.
 | `apmedia:decline:<discordId>.<linkedAt in base 36>` | Nothing, as Accept's token: the account store is read on the click. No expiry: a decline only takes away a link nobody has read through yet. | The named user only. A withdrawn or re-linked request closes with its line, and one accepted already with "`/apmedia account plex:none` takes it back"; otherwise the click is deferred before `unlinkAccount(userId, {linkedAt, onlyPending: true})`, which keeps a link granted by then. An `ok: false` answer reads the link again and closes with the line that fits it, the accepted one for an Accept that went through first, or answers privately while the request still stands. The owner gets no DM. |
 | `apmedia:unlink:<token>:keep` or `:drop` | The question, in memory for 10 minutes (`UNLINK_TTL_MS`), at most 50, taken by the first answer. `!restart` keeps them; a stop and start of the bot drops them. | The asker only. The click reads the slot again (`unlinkPreview(key, {by: clicker})`): a binding whose player or `boundAt` changed since, as after an unlink and a new link of the same key, gets the expired line and nothing is unlinked. |
 | `apmedia:send:<token>` | The list for Send to the owner: the builder's newest, in memory for 30 minutes (`FILE_TTL_MS`), 10 lists and 32 MiB at most, oldest out first. | The builder only, within the send limits ("Send to the owner" above). |
+| `apmedia:leave:<token>:go` and `:cancel`, or `:stop` | The owner's question before giving up a slot (**Give it up**, Danger, and **Cancel**), or about stopping a leave (**Stop leaving**), in memory for 10 minutes (`LEAVE_TTL_MS`), at most 20, oldest out first, taken by the first answer. `!restart` keeps them; a stop and start of the bot drops them, and a press then gets "This question has expired: `/apmedia leave` asks again.", as does a word that is neither the question's mode nor `cancel`. | The asker only ("Only the person who asked can answer this."), while still the owner ("⛔ Only the bot owner can give up a slot."), each refused privately. Cancel answers "Nothing changed." Otherwise the click reads the slot again (`leaveStatus`) and gives nothing up, answering the expired line, unless its player (`userId`, compared with the question's `slotUser`, never with the asker, so the owner can give up a friend's slot), `boundAt` and `seedName` are those the question read: an unlink and a new link of the same key, or a retry onto another seed, changes them. Then `leave(key, {by: clicker, stop: mode === 'stop'})`, its message in place of the question. |
 
 ### Lists from the Options Creator
 
@@ -3898,14 +4446,17 @@ and the bot even while `apMediaEnabled` is off, and binds `configStore.onChange`
 attaches voice, books and the trap listeners (`will play` and the book engine's changes), builds a
 client for every `active` or `refused` binding, runs the start sweep (holds that ran out while it
 was down end with their checks, a Slow Motion speed goes back or is handed to the runner again,
-and the armed traps are tried), starts the minute tick, releases held lines, warms the playlist
-cache, and logs `Plex Media started.`.
+and the armed traps are tried), runs again each removal of Plex playlists that Plex refused
+(`plexLists.removing`), which also clears a mark with no list left, starts the minute tick (the trap
+check, then each polite exit's step, then the goals of released slots), releases held lines, warms
+the playlist cache, and logs `Plex Media started.`.
 
 **Stop and `!restart`.** `app/utils.js` `stop()` calls `apMediaGame.stop()` after the monitor's
 detach and before `restartHandoff.endAll`: the watcher, the voice and book listeners and every game
-client stop, the trap timers go, the trap runner's `stop()` lifts its pauses (never one someone
-made under them) and takes its queued clips off without a line, and lines not yet posted are held.
-Holds, armed traps and a Slow Motion speed live on the binding and come back with the next start.
+client stop, the trap timers and the Plex playlists' timers go, the trap runner's `stop()` lifts
+its pauses (never one someone made under them) and takes its queued clips off without a line, and
+lines not yet posted are held. Holds, armed traps, a Slow Motion speed and a polite exit live on
+the binding and come back with the next start, and so do the Plex playlists' ids.
 Turning `apMediaEnabled` off halts the same way, after `speedsBackForOff` has put the Slow Motion
 speeds still pending back. `bot.books.shutdown()` runs first in `stop()`, and `apMediaBooks`'
 detach delivers the steps the engine closed during it, so on a `!restart`, which keeps the
@@ -3962,17 +4513,24 @@ time changed. `test/apMediaGameApworld.test.js` covers each note.
 line tells, `apmedia-locked-play` (`{slot, titles, count, songs}`, at most 5 titles) for each 🔒
 line and the locked shows of an episodes line, `apmedia-intro` (`{slot, title, fromMs, toMs}`) for
 each episode a Skip Intro jump counted as heard, `apmedia-switch` (`{slot, name, on, by}`) for
-each switch set, and `apmedia-restored` (`{slot, pending, banked, held, heard}`, `heard` counting
-titles) for each slot that picked up what an unlink kept. Its bot-log lines start with
-`Plex Media`. `app/bot.js` writes
-`track-locked` (`{count, songs, slots, playlists}`), one per stretch of locked songs skipped in
-voice, beside one bot-log line holding the stretch's channel line.
+each switch set, `apmedia-restored` (`{slot, pending, banked, held, heard}`, `heard` counting
+titles) for each slot that picked up what an unlink kept, `apmedia-leave`
+(`{slot, step, title?, sent?, held?}`, `step` being `start`, `title`, `stop` or `done`, and a
+`title` step carrying the title's name and its sent and held checks) for each step of a polite
+exit, and `apmedia-lists` (`{slot, watch, listen, outcome, code}`, `outcome` being `synced`,
+`failed`, `held` or `removed`) for each answer of a Plex playlists sync. Its bot-log lines start
+with `Plex Media`, and the waiting-on scout logs only its count there. The command log writes
+`[waiting-on marks not logged]` in place of each reply line that shows a mark (a line holding 🔑
+and ` key item`, in content and in embed titles and descriptions), since the day files keep a slash
+command's first reply and every page turn with no end date and the scout is kept in memory only.
+`app/bot.js` writes `track-locked` (`{count, songs, slots, playlists}`), one per stretch of locked
+songs skipped in voice, beside one bot-log line holding the stretch's channel line.
 
 ### Files and stores
 
 | File | Role |
 | ---- | ---- |
-| `data/apmedia_slots.json` | Bindings, with their `pending`, `banked` and `held` checks, a strict slot's `heard` ranges, the `told` marks of the 🚧 and 🔒 lines ("Gap lines and locked lines"), the slot's `switches`, and the item cursor, holds, armed traps, Slow Motion restore and items spent and bought ("Items and traps"). Durable (fsync before the rename, an hourly `.bak`), since those checks exist nowhere else once their history row is marked seen. Compact JSON. Overridable with `PLEXBOT_APMEDIA_SLOTS_FILE`. |
+| `data/apmedia_slots.json` | Bindings, with their `pending`, `banked` and `held` checks, a strict slot's `heard` ranges, the `told` marks of the 🚧 and 🔒 lines ("Gap lines and locked lines"), the slot's `switches`, the item cursor, holds, armed traps, Slow Motion restore and items spent and bought ("Items and traps"), the checks the slot earned itself (`own`, `ownNoted`, and `ownSeed` and `ownAt`, the seed and the last credit `own` is in step with: "Own checks and collected titles"), a polite exit under way (`leave`, with the seed it started on) and the ids of its Plex playlists (`plexLists`). Durable (fsync before the rename, an hourly `.bak`), since those checks exist nowhere else once their history row is marked seen. Compact JSON. Overridable with `PLEXBOT_APMEDIA_SLOTS_FILE`. |
 | `data/apmedia_accounts.json` | Plex account links and consent, by Discord user id. Durable, with a `.bak`. Overridable with `PLEXBOT_APMEDIA_ACCOUNTS_FILE`. |
 | `data/apmedia_marks.json` | Per Plex account: the newest `viewedAt` read, and the history keys already seen inside the 7-day window. Removed when the account's last link goes. Not durable: a lost mark only re-reads history from the seed's start, and the dedupe makes that free. Overridable with `PLEXBOT_APMEDIA_MARKS_FILE`. |
 | `data/apmedia_archive.json` | The progress an unlink kept ("Kept progress"), one record per seed, slot and Discord user, for 30 days and 20 records at most, each with the whole binding as it stood, `lastTarget` cleared, and `creditedToS`, the last second of Plex history the slot had been credited through (null when none had reached it). Durable, with a `.bak`, since a record exists nowhere else; a damaged file is moved aside as jsonStore does, and an unlink without keep still works. Compact JSON. Overridable with `PLEXBOT_APMEDIA_ARCHIVE_FILE`. |
@@ -4169,6 +4727,38 @@ its songs. Every mutant run against these tests was killed: 100 for the autoskip
 (66, 10 and 24), 93 for songs per unlock (52, 11 and 30), and 38 for parts named by their songs
 and the pages that tell players about the skipping (29 in code, 9 in the pages).
 
+The own checks, waiting-on marks, polite exit and Plex playlists of 2026-11-26 have files of their
+own. `test/apMediaCollected.test.js` (47 tests), `test/apMediaWaiting.test.js` (10),
+`test/apMediaLeave.test.js` (41) and `test/apMediaPlexListsGame.test.js` (38) run the real game,
+game client and store against the stand-in room, whose `LocationScouts` answers `LocationInfo` from
+the seed's placements (an id outside the slot's world closes the socket and drops the rest of the
+frame, as MultiServer does, and `scouts: 'close'` or `'ignore'` stand in for the other answers) and
+whose `Say` reaches the room's text clients as chat and is kept in `said`; the harness's fake
+monitor answers `slotFinished` and `doneSlots` from its `finished` and `done`. The playlists' game
+tests hand the game a recording stand-in for the sync module, and ten of them run the game's own
+`createPlexLists` over `createPms` with an injected `loadConfig` for the host `pms.test` and a
+recording fetch that throws for any other host, so no test reads `config/plex.js` or reaches a real
+Plex: the first of them asserts that no post, log line, event or status text holds the owner token,
+and the others pin a list whose every key is skipped, a switch off and an unlink during a refill,
+the same slot name on another watch refused through `/apmedia switch`, a playlist deleted in Plex
+during a refill or during the sync that made or adopted it, and a 5xx on one key's own PUT with the
+retry that puts that key in. `test/apMediaPlexLists.test.js` (46 tests) runs the sync module against
+a stateful fake PMS on `pms.test` that answers ratingKeys as strings, as PMS does, and
+`test/apMediaPlex.test.js` adds 12 tests of the writes to its 23 of the reads.
+`test/apMediaCommandGame.test.js` runs five tests across all of it over the real game: the collected
+renders, the waiting-on marks shown to a friend and not to the owner asking about that slot, and the
+owner giving up the friend's slot through the real buttons, also under a Buffering that waits for
+the next check and with one open title whose rights are out. Every mutant run against these was
+killed but nine, each equivalent or out of every caller's reach: 117 in the game, credit, store,
+client and fake server, 78 in the Plex writes and the sync module, and 98 in the commands, buttons,
+monitor and command log, then 130 for the final review's fixes: 49 in the game and store (the four
+other survivors among them), 27 in the sync module, 27 in the commands and 27 against the cross-lane
+tests in the two real-game files, 76 for the second round, after the verifiers: 19 in the game (one
+equivalent survivor), 40 in the sync module (three survivors: two that read a bare string in
+`others` as a playlist id, where the game always passes an array, and `refused()` without its
+`PmsError` test, which no error `createPms` throws can tell apart) and 17 in `leave.js`, and 51 for
+the third, all killed: 24 in the game, 9 in the sync module and 18 in the commands.
+
 **Known gaps**, each accepted or waiting on Phase 17: a `!seek` splits a voice listen and each part
 is judged against the 85% alone for the track (the checkpoints each part played past count either
 way); the seconds between a session's last poll and its stop, and before its first sight, cannot be
@@ -4210,7 +4800,10 @@ waiting on Phase 18 or accepted:
 
 World 0.4.0 adds its own, written where they arise: "Known, and left." under "World 0.4.0: songs
 per unlock", and "Gaps." under "Locked playlist songs in voice". Neither feature has met a live
-room, Plex server or voice channel; Phase 19 of `BUGTESTING.md` is their checklist.
+room, Plex server or voice channel; Phase 19 of `BUGTESTING.md` is their checklist. The own checks,
+waiting-on marks, polite exit and Plex playlists of 2026-11-26 add theirs where they arise ("Known,
+and left." under "Plex playlists", and the trap hint under "A polite exit"); none of them has met a
+live room, Plex server or Discord, and Phase 20 of `BUGTESTING.md` is their checklist.
 
 ---
 
@@ -6603,7 +7196,7 @@ swallow it.
 
 ## Testing
 
-`npm test` runs Node's built-in test runner (`node --test test/*.test.js`) over 184 test files (counted 2026-11-21). They don't make network calls. Tests will fail if `config/keys.js` or `config/plex.js` are missing; copy them from the `.example.js` files first.
+`npm test` runs Node's built-in test runner (`node --test test/*.test.js`) over 189 test files (counted 2026-11-26). They don't make network calls. Tests will fail if `config/keys.js` or `config/plex.js` are missing; copy them from the `.example.js` files first.
 
 Every test that touches a store or a log points it at a pid-suffixed `os.tmpdir()` path through its env var (`PLEXBOT_LOG_DIR`, `PLEXBOT_BOOK_CATALOG_FILE` and the rest) before the first require, and never writes `data/`. `test/bookResourceFfmpeg.test.js` runs the real ffmpeg-static through the real proxy on a generated 20 s WAV (about 1 s); the engine tests run a real `AudioPlayer` on injected Opus-silence resources, so they inject timers rather than mocking the global ones, which would freeze the player's 20 ms cycle.
 
@@ -6611,13 +7204,13 @@ The read-along tests add `PLEXBOT_BOOK_TEXT_DIR` and its three `PLEXBOT_BOOK_TEX
 
 The read-along pictures tests add `PLEXBOT_BOOK_PICTURES_FILE`. `test/helpers/fakePdfTools.js` stands in for Calibre's poppler tools and ffmpeg (`node fakePdfTools.js <pdftotext|pdftoppm|ffmpeg|xpdf> ...`): the "PDF" is a JSON spec written by `writeFakePdf(file, { mode, pages })`, with modes `ok`, `damaged`, `encrypted` (exit 1, as Calibre's poppler gives for a password, with an `/Encrypt` trailer entry in the file), `no-text`, `hang` and `hang-tree` and per-page `failPages` and `hangPages`; `fakeTools()` gives the `{ exe, args }` tools a job takes, and ffmpeg reads its spec from `--fake-spec`. `test/bookPicturesWorker.test.js` forks real children, one of them through the real scan and alignment on a 7-page fake PDF; its stretched time cap runs on a fake fork under `node:test` mock timers (`setTimeout` and `Date`), so 55 minutes pass in milliseconds. The scan and alignment tests typeset a generated book in two columns (`test/fixtures/bookPictures/synth.js`), so no real book text is used.
 
-The Plex Media tests add `PLEXBOT_APMEDIA_SLOTS_FILE`, `PLEXBOT_APMEDIA_ACCOUNTS_FILE`, `PLEXBOT_APMEDIA_MARKS_FILE` and `PLEXBOT_APMEDIA_CACHE_DIR` where a test needs the store on disk; without them it is memory-only. The game client runs against `test/helpers/apMediaServer.js`, a stand-in room for game clients beside `apServer.js`'s observer one, and Plex is `test/fixtures/apmediaPlex/`'s invented library behind a fake fetch. The world itself is tested in Python by `npm run test:apworld`, which `npm test` does not run: it needs `py -3.13`, and its frozen-Archipelago half needs the install at `C:\ProgramData\Archipelago`. Its scenario G also runs `apworld/tests/e2e_bot.test.js`, the bot's side against a real MultiServer, and its scenario H runs `apworld/tests/fill_creator.js`; both sit outside `test/` and so outside `npm test`. The tests that read a player's own YAML, in `npm test` and in scenario H, need the `yaml` package in `node_modules`. See "Testing it" under "Plex Media world (Archipelago)".
+The Plex Media tests add `PLEXBOT_APMEDIA_SLOTS_FILE`, `PLEXBOT_APMEDIA_ACCOUNTS_FILE`, `PLEXBOT_APMEDIA_MARKS_FILE` and `PLEXBOT_APMEDIA_CACHE_DIR` where a test needs the store on disk; without them it is memory-only. The game client runs against `test/helpers/apMediaServer.js`, a stand-in room for game clients beside `apServer.js`'s observer one, and Plex is `test/fixtures/apmediaPlex/`'s invented library behind a fake fetch. The Plex playlists' tests build `createPms` with an injected `loadConfig` for the host `pms.test` and a recording fetch that throws for any other host, never `createPms()` alone, which would read `config/plex.js` and could reach a real server with a real token. The world itself is tested in Python by `npm run test:apworld`, which `npm test` does not run: it needs `py -3.13`, and its frozen-Archipelago half needs the install at `C:\ProgramData\Archipelago`. Its scenario G also runs `apworld/tests/e2e_bot.test.js`, the bot's side against a real MultiServer, and its scenario H runs `apworld/tests/fill_creator.js`; both sit outside `test/` and so outside `npm test`. The tests that read a player's own YAML, in `npm test` and in scenario H, need the `yaml` package in `node_modules`. See "Testing it" under "Plex Media world (Archipelago)".
 
 ---
 
 ## Quirks worth knowing
 
-- **`commands/playlist.js/` is a directory** with `.js` in its name. The auto-loader's regex (`/\.js$/`) matches the directory name, and Node resolves the `require()` to `commands/playlist.js/index.js`. Clever but surprising; rename later if it becomes confusing. `commands/book.js/` does the same, and its `index.js` requires its five subcommand files by name, so a stray file dropped in that directory never becomes a command. `commands/apmedia.js/` is the third, with `common.js` and thirteen subcommand files, also required by name.
+- **`commands/playlist.js/` is a directory** with `.js` in its name. The auto-loader's regex (`/\.js$/`) matches the directory name, and Node resolves the `require()` to `commands/playlist.js/index.js`. Clever but surprising; rename later if it becomes confusing. `commands/book.js/` does the same, and its `index.js` requires its five subcommand files by name, so a stray file dropped in that directory never becomes a command. `commands/apmedia.js/` is the third, with `common.js` and sixteen subcommand files, also required by name.
 - **The `Bot` class instantiates its own `PlexAPI`** in `app/bot.js`, separate from `helpers/plexClient.js`'s shared instance. Two TCP connection pools to the same Plex server. Legacy from before the helper existed; could be unified later.
 - **`iceName` was a typo** in the Bot class's PlexAPI options — fixed in this iteration to `deviceName`. The Bot now identifies itself correctly to Plex.
 - **`!youtube` works in two modes**: a URL plays directly; anything else hits `@distube/ytsr` for search and plays the top video result.
@@ -6758,12 +7351,11 @@ failed to spawn or its stream errored) and `book-save-failed` (a bookmark write 
 once per failure streak, with `Audiobook bookmarks are being saved again.` in the bot log on
 recovery).
 
-The Plex Media world adds five: `apmedia-credit` (`{slot, source, title, sent, banked}`, for a
-credit that sent or banked a check), `apmedia-refused` (`{slot, watchId, reason}`),
-`apmedia-stale` and `apmedia-orphaned` (`{slot, watchId}`), and `apmedia-goal`
-(`{slot, done, goal}`, once per slot). A `/apmedia` button click is logged with path `button` and
-the command `apmedia:page`, `apmedia:consent`, `apmedia:decline`, `apmedia:unlink` or
-`apmedia:send`.
+The Plex Media world adds its `apmedia-*` events, each listed with its fields under **Command
+log.** in its "Lifecycle and health" section, and keeps `[waiting-on marks not logged]` in place of
+each reply line that shows a waiting-on mark. A `/apmedia` button click is logged with path
+`button` and the command `apmedia:page`, `apmedia:consent`, `apmedia:decline`, `apmedia:unlink`,
+`apmedia:send` or `apmedia:leave`.
 
 The read-along keeps book text out of both sinks. `commandLog.summarise` records any payload
 carrying a `bookpage:` component as `[book text not logged]`, which covers DM sends seen by the
@@ -6846,3 +7438,5 @@ them as a transcript, with `--errors`, `--command=`, `--user=`, `--since=`, `--n
 | Plex Media credit sources        | Plex history and sessions, `track-heard` in `app/bot.js`, the book engine | `helpers/apMediaWatch.js` (with `apMediaPlex.js`), `apMediaVoice.js`, `apMediaBooks.js` |
 | Locked playlist songs in voice   | `app/bot.js` `skipLocked`, asked in `runPlayback` before the join | `helpers/apMediaGame.js` `lockedFor` (as `bot.autoskip`), `helpers/apMediaAutoskip.js`; `apMediaAutoskip` in `config/config.js` |
 | Plex Media lists                 | `/apmedia yaml` (`commands/apmedia.js/yaml.js`), with or without an Options Creator file | `helpers/apMediaYaml.js` (`readPlayerYaml` for a file, through the `yaml` package), `apMediaPlan.js`, `apMediaPlex.js` |
+| Plex Media polite exit           | `/apmedia leave` (`commands/apmedia.js/leave.js`), the `apmedia:leave:` buttons, the minute's tick | `helpers/apMediaGame.js` (`leave`, `leaveStatus`, `stepLeaves`), `apMediaClient.js` (`say`, `scout`), `apMediaButtons.js` |
+| Plex Media playlists             | `/apmedia switch playlists on`, then each change on the slot's list | `helpers/apMediaGame.js` (`listsPlan`, `runLists`, `listsDone`, `removeLists`), `helpers/apMediaPlexLists.js`, `apMediaPlex.js` (the owner calls) |

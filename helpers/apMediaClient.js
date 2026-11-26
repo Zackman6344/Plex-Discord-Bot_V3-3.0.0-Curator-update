@@ -24,6 +24,7 @@
 //   'connected' {seedName, team, slot, slotId, slotData, checked: Set, missing: Set}
 //   'items'     {items, added}   NetworkItem objects; start inventory has location -2
 //   'checked'   {ids}            locations the server now reports checked
+//   'scouted'   {locations}      LocationInfo: the NetworkItem each scouted location holds
 //   'invalid'   {packet}         the server rejected something this client sent
 //   'orphaned'  {reason}         resolveWatch() found no watch; the client has stopped
 //   'stale'     {seedName, expected}  RoomInfo named another seed than expectedSeed() (behind a room
@@ -42,6 +43,12 @@ const { GAME, CLIENT_TAGS, ITEMS_HANDLING, CLIENT_GOAL } = require('./apMediaCon
 // off and reached a foreign room on the old port. So that many answers in a row (the reconnects come
 // 5, 10, 20 and 40 s apart) only make the client read the page again.
 const WRONG_ROOM_TRIES = 4;
+const SAY_MAX = 400;
+// MultiServer splits a Say with shlex and runs it as a command when its first word starts with `!`,
+// and shlex drops leading spaces, quotes and backslashes first: ` !release`, `"!release"` and
+// `\!release` each run. Every Say also reaches the whole room as chat.
+const SAY_COMMAND = /^\s*["'\\!]/;
+const PRINTABLE = /^[\x20-\x7e]+$/;
 
 // Ids reach sendChecks from stores and slot_data, where one can turn up as a string, and the server
 // matches ints only: a "1347000005" in LocationChecks is dropped without a word.
@@ -177,6 +184,9 @@ class ApMediaClient extends ArchipelagoClient {
 			case 'InvalidPacket':
 				this._handleInvalid(packet);
 				return;
+			case 'LocationInfo':
+				this.emit('scouted', { locations: Array.isArray(packet.locations) ? packet.locations : [] });
+				return;
 			default:
 				return super._handlePacket(packet);
 		}
@@ -305,6 +315,31 @@ class ApMediaClient extends ArchipelagoClient {
 	 */
 	sendGoal() {
 		return this._sendNow({ cmd: 'StatusUpdate', status: CLIENT_GOAL });
+	}
+
+	/**
+	 * Ask the room what the given locations hold, with no hint made: the answer comes as 'scouted'.
+	 * Only ids the last Connected named missing are sent, since MultiServer looks each id up in the
+	 * slot's world without a check and ends the connection on one it does not have.
+	 * @param {Iterable<number|string>} ids
+	 * @returns {boolean} false when not connected; true with nothing missing to ask about, and nothing sent
+	 */
+	scout(ids) {
+		if (!this.isReady) return false;
+		const locations = uniqueIds(ids).filter(id => this.missingLocations.has(id));
+		if (locations.length === 0) return true;
+		return this._sendNow({ cmd: 'LocationScouts', locations, create_as_hint: 0 });
+	}
+
+	/**
+	 * One chat line in the room, as the slot: printable ASCII on one line, cut to SAY_MAX characters,
+	 * and never a text the server would run as a command.
+	 * @param {string} text
+	 * @returns {boolean} false when not connected or the text is refused
+	 */
+	say(text) {
+		if (typeof text !== 'string' || !text.trim() || !PRINTABLE.test(text) || SAY_COMMAND.test(text)) return false;
+		return this._sendNow({ cmd: 'Say', text: text.slice(0, SAY_MAX) });
 	}
 
 	// The base _send drops a packet silently when the socket is down; a caller holding pending checks

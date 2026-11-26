@@ -75,7 +75,22 @@ function fakeMonitor(watches, room) {
 		claims: [],
 		// watch id -> the seed its room is on, for listWatches().
 		seeds: {},
+		// slot name -> {goaled, released}, the answer slotFinished gives in place of its default.
+		finished: {},
+		// The slot ids doneSlots() names: goaled or released.
+		done: new Set(),
 		getWatch: (id) => map.get(Number(id)) || null,
+		// As archipelagoMonitor answers: an object for every slot the watch's room names, null for an
+		// unknown watch or slot.
+		slotFinished(watchId, slot) {
+			if (!map.has(Number(watchId))) return null;
+			const name = String(slot ?? '');
+			const set = Object.keys(mon.finished).find((n) => n.toLowerCase() === name.toLowerCase());
+			if (set !== undefined) return mon.finished[set];
+			const names = mon.room && mon.room.slots ? Object.keys(mon.room.slots) : [];
+			return names.some((n) => n.toLowerCase() === name.toLowerCase()) ? { goaled: false, released: false } : null;
+		},
+		doneSlots: (watchId) => (map.has(Number(watchId)) ? new Set(mon.done) : null),
 		describeSlot(watchId, name) {
 			if (!map.has(Number(watchId))) return null;
 			if (!mon.room || !mon.room.known) return { known: false, canonical: null, slotId: null, game: null };

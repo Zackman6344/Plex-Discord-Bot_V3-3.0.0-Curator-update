@@ -18,6 +18,13 @@ function letters(text) {
 	return String(text).toLowerCase().replace(/[^a-z]/g, '');
 }
 
+// The registry's names and aliases, as switchName reads them through letters.
+const NAMES = new Map([
+	['intro', 'intro'], ['skipintro', 'intro'],
+	['waiting', 'waiting'], ['waitingfor', 'waiting'],
+	['playlists', 'playlists'], ['playlist', 'playlists'], ['plexplaylists', 'playlists'],
+]);
+
 function fakeCtx({ rest = '', slash = null, rows = [INTRO], slots = ['Zack', 'Zack 2'] } = {}) {
 	const calls = { resolve: [], set: [], said: [] };
 	const ctx = {
@@ -32,7 +39,7 @@ function fakeCtx({ rest = '', slash = null, rows = [INTRO], slots = ['Zack', 'Za
 			},
 			switches: async () => ({ ok: true, slot: 'Zack', rows }),
 			setSwitch: async (key, word, on, opts) => { calls.set.push([key, word, on, opts]); return { ok: true, message: 'set' }; },
-			switchName: (text) => (['intro', 'skipintro'].includes(letters(text)) ? 'intro' : null),
+			switchName: (text) => NAMES.get(letters(text)) || null,
 		},
 	};
 	if (slash) {
@@ -67,6 +74,20 @@ test('a name and an on/off word set the switch, by the caller', async () => {
 		assert.deepStrictEqual(calls.said, ['set'], rest);
 		assert.deepStrictEqual(calls.resolve, [['', { userId: 'U1', all: false }]], rest);
 	}
+});
+
+// `for` is no on/off word, so `waiting for on` reads its name in two words, as `skip intro on` does.
+test('wave 3\'s switches by name and alias, a name of two words included, and the slot after the word', async () => {
+	for (const rest of ['waiting on', 'waiting for on', 'waitingfor on']) {
+		const calls = await said({ rest });
+		assert.deepStrictEqual(calls.set, [['k1', 'waiting', 'on', { by: 'U1' }]], rest);
+		assert.deepStrictEqual(calls.resolve, [['', { userId: 'U1', all: false }]], rest);
+	}
+	const plex = await said({ rest: 'plex playlists off Zack' });
+	assert.deepStrictEqual(plex.set, [['k1', 'playlists', 'off', { by: 'U1' }]]);
+	assert.deepStrictEqual(plex.resolve, [['Zack', { userId: 'U1', all: false }]]);
+	const one = await said({ rest: 'playlist on' });
+	assert.deepStrictEqual(one.set, [['k1', 'playlists', 'on', { by: 'U1' }]]);
 });
 
 test('the slot comes from slot= or the words after the on/off word, own slots only', async () => {

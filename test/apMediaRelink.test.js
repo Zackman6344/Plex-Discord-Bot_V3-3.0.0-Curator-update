@@ -371,9 +371,10 @@ test('a slot unlinked with keep picks its progress up at the relink\'s first Con
 	const back = await relink(h);
 	assert.deepStrictEqual(back.notes, [`Progress kept from its unlink <t:${Math.floor(record.archivedAt / 1000)}:R> comes back when it connects.`]);
 	const after = h.store.bindings.get(key);
-	for (const field of ['banked', 'redeemed', 'wildUsed', 'heard', 'itemsSeen', 'ffUsed', 'snackSpent', 'trades', 'bought', 'told', 'goalSent', 'welcomed', 'lastCredit', 'announce', 'switches']) {
+	for (const field of ['banked', 'redeemed', 'wildUsed', 'heard', 'itemsSeen', 'ffUsed', 'snackSpent', 'trades', 'bought', 'told', 'goalSent', 'welcomed', 'lastCredit', 'announce', 'switches', 'own', 'ownNoted', 'ownSeed', 'ownAt']) {
 		assert.deepStrictEqual(after[field], record.binding[field], field);
 	}
+	assert.deepStrictEqual([after.ownSeed, after.ownAt], [SEED, after.lastCredit.at], 'own restored in step, not seeded again');
 	assert.strictEqual(after.boundAt, h.clock, 'a binding of its own');
 	assert.deepStrictEqual(await settledPosts(h), [`${RECYCLE} \`${SLOT}\` picked up its progress from before its unlink: 8 checks waiting, what was heard of 2 titles, 1 Wild Ticket used.`]);
 	assert.deepStrictEqual(kept(h), [], 'the record is used up');

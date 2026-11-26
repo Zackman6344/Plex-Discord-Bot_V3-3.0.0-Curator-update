@@ -766,7 +766,7 @@ test('a songs line names only the titles still locked when it goes, and its tick
 	assert.deepStrictEqual(await postedLines(h), [`${SONGS} **${trip.title}**. A Wild Ticket opens one: ${commandCode(`${p}apmedia redeem ${trip.ref}`)} (1 on hand).`]);
 });
 
-test('a locked title the room has checked already gets no locked line, a movie or an album', async (t) => {
+test('a locked title another player\'s collect checked keeps its locked line while checkpoints are left, and an album with none left gets no songs line', async (t) => {
 	const { h, key } = await songsSlot(t);
 	const album = FIXTURE.entries.find((e) => e.rk === 2400);
 	const done = [loc(70), ...credit.entryLocations(album).main];
@@ -774,12 +774,13 @@ test('a locked title the room has checked already gets no locked line, a movie o
 	await waitFor(() => done.every((id) => runtime(h, key).checked.has(id)), 'the room\'s checks');
 	await h.game._internal.idle();
 	await settledPosts(h);
-	assert.strictEqual(entryStanding(h, key, (e) => e.rk === N1917.rk).status, 'done');
+	const n1917 = entryStanding(h, key, (e) => e.rk === N1917.rk);
+	assert.deepStrictEqual([n1917.status, n1917.collected, n1917.collectedLeft], ['locked', true, 7]);
 	assert.strictEqual(entryStanding(h, key, (e) => e.rk === 2400).status, 'done');
 	await h.game._internal.handleEvent(sessionSpan(N1917.rk, 0, 5 * MIN_MS));
 	await h.game._internal.handleEvent(sessionSpan(24001, 0, MIN_MS));
-	assert.deepStrictEqual(await postedLines(h), []);
-	assert.strictEqual(lockedPlays(h).length, 0);
+	assert.deepStrictEqual(await postedLines(h), [lockedLine('It opens when **1917 (movie)** arrives.')]);
+	assert.strictEqual(lockedPlays(h).length, 1);
 	assert.strictEqual(h.store.bindings.get(key).told.songsAt, null);
 });
 

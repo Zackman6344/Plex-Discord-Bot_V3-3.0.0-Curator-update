@@ -157,8 +157,24 @@ function finishInvocation(id, { ok = true, ms = null, error = null, awaited = tr
 const PRIVATE_TEXT_PREFIXES = ['bookpage:'];
 const PRIVATE_TEXT = '[book text not logged]';
 
+// A Plex Media list row's waiting-on mark, and the status line that adds them up, say which of a
+// slot's locations hold another player's key item, which the bot asked the room and keeps in
+// memory only. The owner allowed that peek only in the slot's own player's private replies, and the
+// day files keep a slash command's first reply and every page turn with no end date, so a line that
+// shows a mark never reaches them. The notes that only say the marks will come, the !ap password
+// line and the playlist PIN prompts carry the key without the words and are kept.
+const WAITING_TEXT = '[waiting-on marks not logged]';
+const WAITING_KEY = '\u{1F511}';
+const WAITING_WORDS = ' key item';
+
 function plain(x) {
     return x && typeof x.toJSON === 'function' ? x.toJSON() : x;
+}
+
+/** The text with each line that shows a waiting-on mark replaced by WAITING_TEXT. */
+function withoutMarks(text) {
+    if (typeof text !== 'string' || !text.includes(WAITING_KEY)) return text;
+    return text.split('\n').map((line) => (line.includes(WAITING_KEY) && line.includes(WAITING_WORDS) ? WAITING_TEXT : line)).join('\n');
 }
 
 /**
@@ -186,7 +202,7 @@ function payloadOfMessage(message) {
 /** Summarise a Discord message payload down to what's worth keeping. */
 function summarise(payload) {
     if (payload === null || payload === undefined) return { content: null, embeds: [], components: 0 };
-    if (typeof payload === 'string') return { content: scrub(payload, MAX_CONTENT), embeds: [], components: 0 };
+    if (typeof payload === 'string') return { content: scrub(withoutMarks(payload), MAX_CONTENT), embeds: [], components: 0 };
     if (carriesPrivateText(payload)) {
         return {
             content: payload.content ? PRIVATE_TEXT : null,
@@ -199,13 +215,13 @@ function summarise(payload) {
     for (const embed of (payload.embeds || []).slice(0, 5)) {
         const data = embed && typeof embed.toJSON === 'function' ? embed.toJSON() : (embed && embed.data) || embed || {};
         embeds.push({
-            title: scrub(data.title, MAX_EMBED_TEXT),
-            description: scrub(data.description, MAX_EMBED_TEXT),
+            title: scrub(withoutMarks(data.title), MAX_EMBED_TEXT),
+            description: scrub(withoutMarks(data.description), MAX_EMBED_TEXT),
             fields: (data.fields || []).length
         });
     }
     return {
-        content: scrub(payload.content, MAX_CONTENT),
+        content: scrub(withoutMarks(payload.content), MAX_CONTENT),
         embeds,
         components: (payload.components || []).length
     };

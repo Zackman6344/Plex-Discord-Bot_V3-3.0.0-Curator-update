@@ -13,13 +13,15 @@
 // nothing when the slot was unlinked and linked again meanwhile. A held list goes to the owner only
 // for its builder, once, with the file and without pings, at most once in 10 minutes and 3 times in
 // 24 hours, never while apMediaSendToOwner is false, and a closed DM keeps the button and the
-// builder's place.
+// builder's place. A leave question answers only its asker while they are still the owner, for ten
+// minutes, once, twenty at most, and gives nothing up when the slot was unlinked and linked again
+// or retried onto another seed meanwhile; the owner's question about a friend's slot goes through.
 //
 // Harness: the helper on its own with recording fake interactions, a stand-in for the game's
 // accountOf, grantConsent, unlinkAccount (which keeps a granted link when asked for a pending one
-// only), unlinkPreview and unlink, a fake Discord client whose owner's DMs can be closed, the real
-// config module (apMediaSendToOwner saved and restored), and a hand-set clock and owner id through
-// _use.
+// only), unlinkPreview, unlink, leaveStatus and leave, a fake Discord client whose owner's DMs can
+// be closed, the real config module (apMediaSendToOwner saved and restored), and a hand-set clock
+// and owner id through _use.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -47,6 +49,7 @@ function clearAll() {
 	buttons._questions.clear();
 	buttons._files.clear();
 	buttons._sends.clear();
+	buttons._leaves.clear();
 }
 
 test.beforeEach(() => {
@@ -147,7 +150,8 @@ test('clicks meant for other buttons are left for the next handler', async () =>
 	}
 	assert.ok(buttons.owns('apmedia:page:x:1') && buttons.owns('apmedia:consent:1.a'));
 	assert.ok(buttons.owns('apmedia:unlink:x:keep') && buttons.owns('apmedia:send:x') && buttons.owns('apmedia:decline:1.a'));
-	assert.ok(!buttons.owns('apmedia:pages:x') && !buttons.owns(null) && !buttons.owns('apmedia:sender:x'));
+	assert.ok(buttons.owns('apmedia:leave:x:go'));
+	assert.ok(!buttons.owns('apmedia:pages:x') && !buttons.owns(null) && !buttons.owns('apmedia:sender:x') && !buttons.owns('apmedia:leaver:x:go'));
 });
 
 test('one page needs no buttons; more get previous and next, carrying the page each turns to', () => {
@@ -484,6 +488,171 @@ test('a slot unlinked and linked again before the click, to another player or th
 		assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: EXPIRED_QUESTION, components: [], allowedMentions: NO_PINGS }]], what);
 		assert.deepStrictEqual(game.calls.map((c) => c[0]), ['unlinkPreview'], what);
 	}
+});
+
+// ---- leave ------------------------------------------------------------------------------------
+
+// The owner's question about a friend's slot: the asker is the owner, the slot's player someone else.
+const LEAVE_ASK = { userId: BOSS, key: '0::benplex', slotUser: OTHER, boundAt: T0 - DAY, seedName: 'Seed_PLEX', mode: 'go' };
+const EXPIRED_LEAVE = 'This question has expired: `/apmedia leave` asks again.';
+const NOT_OWNER = '\u26D4 Only the bot owner can give up a slot.';
+const LEAVING = '\u{1F6AA} `BenPlex` is leaving: the first title goes out within a minute.';
+const STAYING = '\u{1F6AA} `BenPlex` is staying: the bot stops sending its titles itself.';
+const expiredLeave = [['reply', { content: EXPIRED_LEAVE, flags: EPHEMERAL, allowedMentions: NO_PINGS }]];
+
+/** A stand-in for the game's leaveStatus and leave; leaveStatus answers the slot's player, OTHER. */
+function leaveGame(over = {}) {
+	const calls = [];
+	const game = {
+		calls,
+		fresh: { ok: true, slot: 'BenPlex', userId: OTHER, boundAt: T0 - DAY, seedName: 'Seed_PLEX', leaving: false, ...over },
+		leaveStatus(key) {
+			calls.push(['leaveStatus', key]);
+			return game.fresh;
+		},
+		async leave(key, opts) {
+			calls.push(['leave', key, opts]);
+			return { ok: true, message: opts.stop ? STAYING : LEAVING };
+		}
+	};
+	return game;
+}
+
+function leaveQuestion(ask = LEAVE_ASK) {
+	return buttons.registerLeave(ask);
+}
+
+test('a leave question is Give it up and Cancel, or Stop leaving, on one token kept ten minutes', () => {
+	const token = leaveQuestion();
+	const go = buttons.leaveRow(token, 'go');
+	assert.deepStrictEqual(ids([go]), [
+		{ id: `apmedia:leave:${token}:go`, label: 'Give it up', disabled: false },
+		{ id: `apmedia:leave:${token}:cancel`, label: 'Cancel', disabled: false }
+	]);
+	assert.deepStrictEqual(styles([go]), [ButtonStyle.Danger, ButtonStyle.Secondary]);
+	const stop = buttons.leaveRow(token, 'stop');
+	assert.deepStrictEqual(ids([stop]), [{ id: `apmedia:leave:${token}:stop`, label: 'Stop leaving', disabled: false }]);
+	assert.deepStrictEqual(styles([stop]), [ButtonStyle.Secondary]);
+	assert.ok(ids([go, stop]).every((b) => b.id.length <= 100));
+	assert.deepStrictEqual(buttons._leaves.get(token), { ...LEAVE_ASK, at: T0 });
+	assert.strictEqual(buttons.LEAVE_TTL_MS, 10 * MIN);
+});
+
+test('Give it up on the owner\'s question about a friend\'s slot gives it up through the game, as the clicker, once', async () => {
+	const game = leaveGame();
+	buttons._use({ game });
+	const token = leaveQuestion();
+	const seen = [];
+	const i = await press(`apmedia:leave:${token}:go`, BOSS, { onInteractionResponse: (p) => seen.push(p) });
+	assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: LEAVING, components: [], allowedMentions: NO_PINGS }]]);
+	assert.deepStrictEqual(game.calls, [['leaveStatus', LEAVE_ASK.key], ['leave', LEAVE_ASK.key, { by: BOSS, stop: false }]]);
+	assert.deepStrictEqual(seen, [i.calls[1][1]]);
+	assert.deepStrictEqual((await press(`apmedia:leave:${token}:go`, BOSS)).calls, expiredLeave, 'a question is answered once');
+	assert.strictEqual(game.calls.filter((c) => c[0] === 'leave').length, 1);
+});
+
+test('Stop leaving on such a question stops through the game; Cancel changes nothing and asks the game nothing', async () => {
+	const game = leaveGame({ leaving: true });
+	buttons._use({ game });
+	const stop = leaveQuestion({ ...LEAVE_ASK, mode: 'stop' });
+	const i = await press(`apmedia:leave:${stop}:stop`, BOSS);
+	assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: STAYING, components: [], allowedMentions: NO_PINGS }]]);
+	assert.deepStrictEqual(game.calls, [['leaveStatus', LEAVE_ASK.key], ['leave', LEAVE_ASK.key, { by: BOSS, stop: true }]]);
+	game.calls.length = 0;
+	const token = leaveQuestion();
+	const cancel = await press(`apmedia:leave:${token}:cancel`, BOSS);
+	assert.deepStrictEqual(cancel.calls, [['deferUpdate'], ['editReply', { content: 'Nothing changed.', components: [], allowedMentions: NO_PINGS }]]);
+	assert.deepStrictEqual(game.calls, []);
+	assert.deepStrictEqual((await press(`apmedia:leave:${token}:go`, BOSS)).calls, expiredLeave, 'Cancel answered the question');
+});
+
+test('only the owner who asked answers a leave question, and not once they are no longer the owner', async () => {
+	const game = leaveGame();
+	buttons._use({ game });
+	const token = leaveQuestion();
+	const other = await press(`apmedia:leave:${token}:go`, OTHER);
+	assert.deepStrictEqual(other.calls, [['reply', { content: 'Only the person who asked can answer this.', flags: EPHEMERAL, allowedMentions: NO_PINGS }]]);
+	for (const owner of [OTHER, '']) {
+		buttons._use({ ownerId: owner });
+		const demoted = await press(`apmedia:leave:${token}:go`, BOSS);
+		assert.deepStrictEqual(demoted.calls, [['reply', { content: NOT_OWNER, flags: EPHEMERAL, allowedMentions: NO_PINGS }]], `owner ${owner || 'unset'}`);
+	}
+	assert.deepStrictEqual(game.calls, [], 'the game is not even asked');
+	buttons._use({ ownerId: BOSS });
+	assert.deepStrictEqual((await press(`apmedia:leave:${token}:go`, BOSS)).calls.map((c) => c[0]), ['deferUpdate', 'editReply'], 'a refused click leaves the question');
+});
+
+test('a leave question expires after ten minutes and at a restart, and a forged answer is the expired line', async () => {
+	const game = leaveGame();
+	buttons._use({ game });
+	const late = leaveQuestion();
+	clock = T0 + 10 * MIN + 1;
+	assert.deepStrictEqual((await press(`apmedia:leave:${late}:go`, BOSS)).calls, expiredLeave);
+	clock = T0;
+	const edge = leaveQuestion();
+	const restarted = leaveQuestion();
+	clock = T0 + 10 * MIN;
+	assert.deepStrictEqual((await press(`apmedia:leave:${edge}:go`, BOSS)).calls.map((c) => c[0]), ['deferUpdate', 'editReply'], 'exactly ten minutes is still in time');
+	buttons._leaves.clear();
+	assert.deepStrictEqual((await press(`apmedia:leave:${restarted}:go`, BOSS)).calls, expiredLeave, 'a stop and start of the bot forgets them');
+	game.calls.length = 0;
+	const fresh = leaveQuestion();
+	for (const word of ['stop', 'maybe', '']) {
+		assert.deepStrictEqual((await press(`apmedia:leave:${fresh}:${word}`, BOSS)).calls, expiredLeave, `:${word} on a Give it up question`);
+	}
+	const stopping = leaveQuestion({ ...LEAVE_ASK, mode: 'stop' });
+	assert.deepStrictEqual((await press(`apmedia:leave:${stopping}:go`, BOSS)).calls, expiredLeave, ':go on a Stop leaving question');
+	assert.deepStrictEqual(game.calls, []);
+});
+
+test('a 21st leave question drops the oldest, whose button then answers the expired line', async () => {
+	const game = leaveGame();
+	buttons._use({ game });
+	const tokens = Array.from({ length: 21 }, () => leaveQuestion());
+	assert.strictEqual(buttons._leaves.size, 20);
+	assert.deepStrictEqual((await press(`apmedia:leave:${tokens[0]}:go`, BOSS)).calls, expiredLeave);
+	assert.ok(buttons._leaves.has(tokens[1]) && buttons._leaves.has(tokens[20]));
+	assert.deepStrictEqual(game.calls, []);
+});
+
+test('a slot unlinked and linked again, or a stale slot retried onto another seed, before the click is not given up', async () => {
+	for (const [what, fresh] of [
+		['linked again to another player', { userId: ASKER }],
+		['linked again later', { boundAt: T0 }],
+		['retried onto another seed', { seedName: 'Seed_C' }],
+		['gone', { ok: false, message: 'There is no such Plex Media slot.' }],
+		['stale now, so a start is refused', { ok: false, message: '`BenPlex` is stale, so the bot can send nothing for it.' }]
+	]) {
+		const game = leaveGame(fresh);
+		buttons._use({ game });
+		const i = await press(`apmedia:leave:${leaveQuestion()}:go`, BOSS);
+		assert.deepStrictEqual(i.calls, [['deferUpdate'], ['editReply', { content: EXPIRED_LEAVE, components: [], allowedMentions: NO_PINGS }]], what);
+		assert.deepStrictEqual(game.calls.map((c) => c[0]), ['leaveStatus'], what);
+	}
+});
+
+test('two presses at once give a slot up once', async () => {
+	const game = leaveGame();
+	buttons._use({ game });
+	const token = leaveQuestion();
+	const a = click(`apmedia:leave:${token}:go`, BOSS);
+	const b = click(`apmedia:leave:${token}:go`, BOSS);
+	await Promise.all([buttons.handle(a, null, null, {}), buttons.handle(b, null, null, {})]);
+	assert.strictEqual(game.calls.filter((c) => c[0] === 'leave').length, 1);
+	assert.deepStrictEqual(b.calls, expiredLeave);
+});
+
+test('a leave click Discord will not take, or a game that throws, gives nothing up and says so', async () => {
+	const game = leaveGame();
+	buttons._use({ game });
+	const unacknowledged = click(`apmedia:leave:${leaveQuestion()}:go`, BOSS, { async deferUpdate() { throw new Error('Unknown interaction'); } });
+	assert.strictEqual(await buttons.handle(unacknowledged, null, null, {}), true);
+	assert.deepStrictEqual(game.calls, []);
+	game.leaveStatus = () => { throw new Error('boom'); };
+	assert.strictEqual((await press(`apmedia:leave:${leaveQuestion()}:go`, BOSS)).calls[1][1].content, EXPIRED_LEAVE);
+	game.leaveStatus = () => game.fresh;
+	game.leave = async () => { throw new Error('boom'); };
+	assert.strictEqual((await press(`apmedia:leave:${leaveQuestion()}:go`, BOSS)).calls[1][1].content, '\u274C That did not work; the bot log has the error.');
 });
 
 // ---- Send to the owner ------------------------------------------------------------------------
