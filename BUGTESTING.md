@@ -1447,9 +1447,10 @@ names keeps relaying your real game.
       ChecksFinder YAML from the Creator, with its `ChecksFinder:` settings: "❌ The file's game is
       `ChecksFinder`, and the bot fills in Plex Media lists only."
 - [ ] A Creator file with Random? on for Timesanity: Episodes, and List: Titles naming a show with
-      all its seasons (`show: <name> S1-<last>`) whose episodes run 190 hours or more in all, such
-      as 520 episodes of 22 minutes: "❌ Timesanity: Episodes (`timesanity_episodes`) is random in
-      your file, and a roll of 1 would make N locations (at most 10000): set a number, or use
+      all its seasons (`show: <name> S1-<last>`) of 1,100 or more hour-long episodes, the size that
+      passes 60,000 locations (most libraries have no such show; test/apMediaYaml.test.js covers it
+      offline): "❌ Timesanity: Episodes (`timesanity_episodes`) is random in
+      your file, and a roll of 1 would make N locations (at most 60000): set a number, or use
       random-range-K-240." The same file with `time-episodes:10` typed is accepted. Named without
       its seasons, the show stops at List: Episodes per Show (24) and the file is accepted as it is.
 - [ ] A Creator file with List: Playlist set to `Random`, on a server with no playlist called
@@ -1487,9 +1488,9 @@ names keeps relaying your real game.
       watched, so it was left out. To keep it, name its seasons (show: <show> S1-<last>) or turn
       unwatched off."
 - [ ] Triggers, each in a Creator file under `Plex Media:` and attached to `/apmedia yaml`. One that
-      sets `timesanity_episodes: 1` beside a List: Titles of a show that runs 190 hours or more
-      (`show: <name> S1-<last>`): "❌ A trigger in your file sets Timesanity: Episodes
-      (`timesanity_episodes`), and at 1 the list makes N locations (at most 10000): have the
+      sets `timesanity_episodes: 1` beside a List: Titles of a show of 1,100 or more hour-long
+      episodes (`show: <name> S1-<last>`): "❌ A trigger in your file sets Timesanity: Episodes
+      (`timesanity_episodes`), and at 1 the list makes N locations (at most 60000): have the
       trigger set it to K or more." One that sets `list_preset: tv`: "❌ Trigger 1 in your file sets
       List: Preset (`list_preset`), which the bot does not follow: set it in the file itself." One
       with `option_category: plex media`: "❌ Trigger 1 in your file has the option_category `plex

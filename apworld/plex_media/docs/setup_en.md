@@ -114,7 +114,7 @@ change to a list setting takes effect only when the file is attached to `/apmedi
 Change `songs_per_unlock` only that way, which cuts the playlist again: edited by hand, a lower
 number stops the whole seed from generating, `off` gives each part an unlock of its own, opened in
 any order, and a higher number only renames the unlock. A shorter timer adds checks, and a slot
-past 10,000 locations stops the whole seed from generating, so attach the file again after you
+past 60,000 locations stops the whole seed from generating, so attach the file again after you
 shorten one. The game page lists every option.
 
 ## Play

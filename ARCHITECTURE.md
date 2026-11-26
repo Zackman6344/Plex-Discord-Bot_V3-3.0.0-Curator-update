@@ -4119,7 +4119,7 @@ for the player.
   build plans the list again at each random timer's lowest roll above 0 and at the lowest value a
   trigger's options set under `Plex Media` (`triggerTimers`, whatever the trigger compares and
   whether or not it fires; a `-` key only takes choices away), with `lowestRoll` over the weighted
-  choices, the list or the range. Past 10,000 locations it is refused, naming the lowest
+  choices, the list or the range. Past 60,000 locations (the world's table, `MAX_CHECKS`) it is refused, naming the lowest
   `random-range-…` that fits, or the lowest value the trigger should set (`randomTimerProblem`).
   Two or more such timers are also tried at their lowest together.
 - **A Trap Percentage kept random, or set by a trigger,** is planned at its default (0), and a

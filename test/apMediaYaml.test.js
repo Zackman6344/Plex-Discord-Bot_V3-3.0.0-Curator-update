@@ -51,7 +51,11 @@ function seeded(seed) {
 	};
 }
 
-function setup({ seed = 7, library = {}, mutate = null } = {}) {
+// These lists are sized for a 10,000-location limit; the builder takes it as a test value, and the
+// real one is the world's table of 60,000 (the default case in 'a list over the caps').
+const OLD_CAP = { maxLocations: 10000 };
+
+function setup({ seed = 7, library = {}, mutate = null, limits = null } = {}) {
 	const lib = buildLibrary(library);
 	if (mutate) mutate(lib);
 	const plex = createFakePlex(lib);
@@ -63,6 +67,7 @@ function setup({ seed = 7, library = {}, mutate = null } = {}) {
 		bookmarks: fakeBookmarks(),
 		now: () => NOW_MS,
 		random: seeded(seed),
+		...(limits ? { limits } : {}),
 	});
 	return { lib, plex, builder };
 }
@@ -783,7 +788,10 @@ test('a list over the caps is refused with its counts; big lists get warnings', 
 	await assert.rejects(huge.builder.build({ name: 'Binge', titles: 'show: Huge Show S1' }), /too big for one slot: 2100 entries \(at most 2000\)/);
 
 	// 26 checkpoints a minute apart before 90% of each 30-minute episode, plus its watch.
-	const timed = setup({ library: { hugeShowEpisodes: 1900 } });
+	const roomy = setup({ library: { hugeShowEpisodes: 1900 } });
+	const fits = await roomy.builder.build({ name: 'Binge', titles: 'show: Huge Show S1', timeEpisodes: 1, episodesPerUnlock: 12 });
+	assert.deepStrictEqual([fits.summary.locations, contracts.LIMITS.maxLocations], [51300, 60000], 'past 10,000 locations, under the world\'s 60,000');
+	const timed = setup({ library: { hugeShowEpisodes: 1900 }, limits: OLD_CAP });
 	await assert.rejects(timed.builder.build({ name: 'Binge', titles: 'show: Huge Show S1', timeEpisodes: 1, episodesPerUnlock: 12 }),
 		/too big for one slot: 1900 entries \(at most 2000\), 159 unlock copies \(at most 2000\), 51300 locations \(at most 10000\)\. Lower the counts or the episodes per show, raise the episodes per unlock, or turn the timers down\.$/,
 		'the settings in words every path knows, not the builder\'s param names');
@@ -2109,14 +2117,14 @@ test('a file is parsed only up to 64 K of settings, the bot\'s entries block lef
 test('a timer the file leaves random is planned at its lowest roll too, so a long list never fails Archipelago on a low roll', async () => {
 	// Each 30-minute episode is 27 locations at 1 minute and 14 at 2; 400 of them make 10,800 and 5,600.
 	const params = (timer) => readPlayerYaml(creatorYaml({ list_preset: 'none', list_shows: 'preset', list_titles: '\'show: Huge Show S1\'', goal_percent: '80', timesanity_episodes: timer })).params;
-	const build = (timer) => setup({ library: { hugeShowEpisodes: 400 } }).builder.build({ ...params(timer), accountId: 5, discordUserId: '42' });
+	const build = (timer) => setup({ library: { hugeShowEpisodes: 400 }, limits: OLD_CAP }).builder.build({ ...params(timer), accountId: 5, discordUserId: '42' });
 	const refused = 'Timesanity: Episodes (`timesanity_episodes`) is random in your file, and a roll of 1 would make 10800 locations (at most 10000): set a number, or use random-range-2-240.';
 	for (const timer of ['random', 'random-low', 'random-range-0-5', '{15: 9, 1: 1}', '[10, 1]', '{random-high: 1}', '{15: 9, "0_1": 1}', '[10, "\\uff11"]']) {
 		await assert.rejects(build(timer), (err) => err.message === refused, timer);
 	}
 	// A trigger writes its value over the file's before Archipelago plans the slot, whether or not it is
 	// sure to fire, and whatever it compares.
-	const triggered = (set, head = 'option_category: Plex Media, option_name: tv_unlock, option_result: episodes') => setup({ library: { hugeShowEpisodes: 400 } }).builder.build({
+	const triggered = (set, head = 'option_category: Plex Media, option_name: tv_unlock, option_result: episodes') => setup({ library: { hugeShowEpisodes: 400 }, limits: OLD_CAP }).builder.build({
 		...readPlayerYaml(creatorYaml({ list_preset: 'none', list_shows: 'preset', list_titles: '\'show: Huge Show S1\'', goal_percent: '80',
 			triggers: `[{${head}, options: {Plex Media: {${set}}}}]` })).params,
 		accountId: 5,
@@ -2143,14 +2151,14 @@ test('a timer the file leaves random is planned at its lowest roll too, so a lon
 	assert.match(single.yaml, /\n {2}timesanity_episodes: 15\n/);
 
 	// 300 episodes and 40 mixes of 50 minutes: each timer at its lowest alone fits, both together do not.
-	const both = setup({ library: { hugeShowEpisodes: 300, bigAudioPlaylist: 5000 } }).builder.build({
+	const both = setup({ library: { hugeShowEpisodes: 300, bigAudioPlaylist: 5000 }, limits: OLD_CAP }).builder.build({
 		name: 'Zack', titles: 'show: Huge Show S1', playlist: 'Everything Ever', songsPerUnlock: 0, passthrough: [['timesanity_episodes', 'random'], ['timesanity_albums', 'random']],
 	});
 	await assert.rejects(both, (err) => err.message === 'Timesanity: Episodes (`timesanity_episodes`) and Timesanity: Albums (`timesanity_albums`) are random in your file, and if they all roll their lowest '
 		+ 'the list makes 10460 locations (at most 10000): set a number for one of them.');
 	const episodesTrigger = [new Map([['option_category', 'Plex Media'], ['option_name', 'tv_unlock'], ['option_result', 'episodes'],
 		['options', new Map([['Plex Media', new Map([['timesanity_episodes', 'random']])]])]])];
-	const mixed = setup({ library: { hugeShowEpisodes: 300, bigAudioPlaylist: 5000 } }).builder.build({
+	const mixed = setup({ library: { hugeShowEpisodes: 300, bigAudioPlaylist: 5000 }, limits: OLD_CAP }).builder.build({
 		name: 'Zack', titles: 'show: Huge Show S1', playlist: 'Everything Ever', songsPerUnlock: 0, passthrough: [['timesanity_albums', 'random'], ['triggers', episodesTrigger]],
 	});
 	const together = 'Timesanity: Albums (`timesanity_albums`) and Timesanity: Episodes (`timesanity_episodes`) are random in your file or set by a trigger in it, '
@@ -2159,14 +2167,14 @@ test('a timer the file leaves random is planned at its lowest roll too, so a lon
 	// A timer random in the file and set higher by a trigger is tried at the lower of the two.
 	const higher = [new Map([['option_category', 'Plex Media'], ['option_name', 'tv_unlock'], ['option_result', 'episodes'],
 		['options', new Map([['Plex Media', new Map([['timesanity_episodes', 200]])]])]])];
-	const lowerOfTwo = setup({ library: { hugeShowEpisodes: 300, bigAudioPlaylist: 5000 } }).builder.build({
+	const lowerOfTwo = setup({ library: { hugeShowEpisodes: 300, bigAudioPlaylist: 5000 }, limits: OLD_CAP }).builder.build({
 		name: 'Zack', titles: 'show: Huge Show S1', playlist: 'Everything Ever', songsPerUnlock: 0, passthrough: [['timesanity_albums', 'random'], ['timesanity_episodes', 'random'], ['triggers', higher]],
 	});
 	await assert.rejects(lowerOfTwo, (err) => err.message === together);
 
 	// BUGTESTING Phase 17's step: a show of half-hour episodes, which run about 22 minutes in Plex,
 	// named without seasons stops at List: Episodes per Show; named with its seasons it does not.
-	const shortEpisodes = (n) => setup({ library: { hugeShowEpisodes: n }, mutate: (lib) => { for (const e of lib.leaves[2099]) e.duration = 22 * 60000; } }).builder;
+	const shortEpisodes = (n) => setup({ library: { hugeShowEpisodes: n }, limits: OLD_CAP, mutate: (lib) => { for (const e of lib.leaves[2099]) e.duration = 22 * 60000; } }).builder;
 	const named = (titles) => ({ ...readPlayerYaml(creatorYaml({ list_preset: 'movies', list_shows: 'preset', list_titles: titles, goal_percent: '80', timesanity_episodes: 'random' })).params,
 		accountId: 5, discordUserId: '42' });
 	assert.strictEqual((await shortEpisodes(520).build(named('\'show: Huge Show\''))).summary.counts.episode, 24);

@@ -269,7 +269,7 @@ def plan_slot(entries, options=None):
 	total = plan.main_count + plan.checkpoint_count
 	if total > MAX_LOCATIONS:
 		raise PlanError(f"the list makes {total} locations ({plan.main_count} titles and tracks, "
-		                f"{plan.checkpoint_count} checkpoints); at most {MAX_LOCATIONS} fit in one slot "
+		                f"{plan.checkpoint_count} checkpoints); at most {MAX_LOCATIONS} fit in one seed "
 		                "(longer timesanity timers or fewer titles would help)")
 	for pe, count in zip(plan.entries, cut_counts):
 		interval = timers[TIMER_KIND[pe.kind]]

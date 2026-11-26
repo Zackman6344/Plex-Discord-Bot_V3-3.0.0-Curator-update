@@ -1017,7 +1017,7 @@ class C_SharedTitles(SeedChecks, unittest.TestCase):
 		# verify() cannot see the plan's caps, so generate_early raises those, naming the player the same
 		# way. The world is shared with this class's other tests: its plan and list_info must come through.
 		plan, info, entries = alpha.plan, alpha.info, alpha.options.entries.value
-		alpha.options.entries.value = [book(3300, "someone/endless", "Endless", "Someone", [30_000_000_000])]
+		alpha.options.entries.value = [book(3300, "someone/endless", "Endless", "Someone", [300_000_000_000])]
 		try:
 			with self.assertRaises(OptionError) as caught:
 				alpha.generate_early()
@@ -1025,7 +1025,7 @@ class C_SharedTitles(SeedChecks, unittest.TestCase):
 			alpha.options.entries.value, alpha.info = entries, info
 		self.assertTrue(str(caught.exception).startswith("Plex Media list of Alpha Fan: the list makes "),
 		                caught.exception)
-		self.assertIn("at most 10000 fit in one slot", str(caught.exception))
+		self.assertIn("at most 60000 fit in one seed", str(caught.exception))
 		self.assertIs(alpha.plan, plan)
 
 		# Beta's 2 excluded tracks free filler, which the plan's trap split must still be able to deal:
