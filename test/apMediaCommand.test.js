@@ -35,7 +35,15 @@
 // them, without a ping, to open their DMs; a failure shows Plex's error code, never its
 // host or the bot's folders; the installed apworld is read from the install dir's custom_worlds;
 // autocomplete answers from memory and never waits on Plex; the help says that a song of a locked
-// playlist part is skipped in voice.
+// playlist part is skipped in voice. Wave 3: a list row and a Hinted row say a collect checked the
+// title and how many checkpoints are left; list and status hand the game the asker on slash only,
+// and the key marks, the waiting note and status's waiting-on line read what it gives; the counts
+// line names collected done titles and the goal as the game counts it; status shows a polite exit
+// and the Plex playlists line, which names a list whose open titles or songs Plex holds none of and
+// after a failed update says whether the bot tries again within 3 minutes or at the next change;
+// leave is the owner's, asks first with buttons kept for them, says when Buffering or the rights let
+// the first title out, whichever is later, in the singular while one title is open, and shows how
+// far a leave got; /apmedia stays within 3,719 characters and 17 subcommands.
 //
 // Harness: the real command module driven through slashRegistry.buildQueryString and
 // interactionAdapter.adaptInteraction as app/music.js does (the slash()/prefix() fakes of
@@ -86,6 +94,7 @@ function clearButtons() {
 	buttons._questions.clear();
 	buttons._files.clear();
 	buttons._sends.clear();
+	buttons._leaves.clear();
 }
 
 test.beforeEach(() => {
@@ -220,14 +229,14 @@ function stubGame(over = {}) {
 			}
 			return { ok: false, message: `Nothing on the list matches **${text}**.` };
 		},
-		list(key, which) {
-			calls.push(['list', key, which]);
+		list(key, which, opts) {
+			calls.push(['list', key, which, opts]);
 			if (game.lists[which]) return game.lists[which];
 			const rows = which === 'ready' ? game.entries.map((e) => ({ title: label(e), kind: 'movie', runtime: '2h', hinted: false, hintedFor: [] })) : [];
 			return { ok: true, message: '`ZackPlex`: 3 ready.', which, groups: rows.length ? [{ name: 'Movies', kind: 'movie', done: 0, total: 3, rows }] : [] };
 		},
-		status(target) {
-			calls.push(['status', target]);
+		status(target, opts) {
+			calls.push(['status', target, opts]);
 			return { ok: true, message: 'No Plex Media slot is linked.', reason: null, bindings: [] };
 		},
 		async creditManual(key, ref, opts) { calls.push(['creditManual', key, ref, opts]); return { ok: true, message: `credited ${ref}` }; },
@@ -387,7 +396,7 @@ test('with ownerId blank nobody acts for somebody else: no other slot by name, n
 	assert.match(first(await runPrefix(owner(), `link BenPlex <@${BEN}>`)).content, /no owner is set yet/);
 	assert.deepStrictEqual(acted(), []);
 	await runSlash(owner(), 'status', {});
-	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'status'), [['status', OWNER]], 'their own slots, not everybody\'s');
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'status'), [['status', OWNER, { waitingFor: OWNER }]], 'their own slots, not everybody\'s');
 	game.calls.length = 0;
 	await apmedia.command.slash.autocomplete(focus(owner(), 'list', 'slot', ''));
 	assert.deepStrictEqual(game.calls.find((c) => c[0] === 'slotNames'), ['slotNames', '', OWNER], 'their own slots offered');
@@ -1292,8 +1301,8 @@ test('the yaml slash spec: file is an attachment read straight off the interacti
 	assert.deepStrictEqual(validate({ apmedia: apmedia.command }).problems, []);
 	assert.ok(commandChars(built) < COMMAND_CHAR_BUDGET, `${commandChars(built)} of ${COMMAND_CHAR_BUDGET} characters`);
 	// The wave's own bounds (the spec's section 3.1), raised by the wave that adds to /apmedia.
-	assert.ok(built.options.length <= 16, `${built.options.length} subcommands`);
-	assert.ok(commandChars(built) <= 3638, `${commandChars(built)} characters`);
+	assert.ok(built.options.length <= 17, `${built.options.length} subcommands`);
+	assert.ok(commandChars(built) <= 3719, `${commandChars(built)} characters`);
 	assert.strictEqual(slashCall(ana(), 'yaml', { file: attachment('Zack.yaml', CREATOR) }).query, 'yaml', 'the attachment id never reaches the logged query text');
 	const help = apmedia._internal.helpEmbed(BOT).data.description;
 	assert.match(help, /Options Creator and attach it to `!apmedia yaml` \(`\/apmedia yaml file:`\)/);
@@ -2655,6 +2664,84 @@ test('a playlist part\'s row names its first three songs after its title, escape
 	assert.match(all, /\u2022 Road Trip Part 40 \(a39 y+\u2026, b39 y+\u2026 and c39 y+\u2026\) \u00B7 4m \u00B7 opened by Road Trip: Next 3 Songs \(the 40th\)\n/);
 });
 
+const KEY = String.fromCodePoint(0x1F511);
+const EMPTY_READY = 'Nothing is ready: everything open is done, or nothing has been unlocked yet.';
+const MOVIES = { name: 'Movies', kind: 'movie' };
+const matrixRow = (over = {}) => ({ title: 'The Matrix (1999)', kind: 'movie', runtime: '2h16m', hinted: false, hintedFor: [], ...over });
+
+test('a title another player\'s collect checked ends its row with collected and the checkpoints it has left, on any view and in the Hinted block', () => {
+	const list = require('../commands/apmedia.js/list.js');
+	const MARK = String.fromCodePoint(0x1F6A7);
+	const plainRow = '\u2022 The Matrix (1999) \u00B7 2h16m';
+	assert.strictEqual(list.rowLine(matrixRow({ collected: true, left: 3 }), MOVIES, 'ready'), `${plainRow} \u00B7 collected, 3 checkpoints left`);
+	assert.strictEqual(list.rowLine(matrixRow({ collected: true, left: 1 }), MOVIES, 'locked'), `${plainRow} \u00B7 collected, 1 checkpoint left`);
+	assert.strictEqual(list.rowLine(matrixRow({ collected: true, left: 0 }), MOVIES, 'ready'), `${plainRow} \u00B7 collected`, 'a ready row with nothing left: played is on');
+	assert.strictEqual(list.rowLine(matrixRow({ collected: true, left: 0 }), MOVIES, 'done'), `${plainRow} \u00B7 collected`);
+	assert.strictEqual(list.rowLine(matrixRow({ collected: false, left: 3 }), MOVIES, 'ready'), plainRow, 'a title of the slot\'s own');
+	const album = { title: 'Discovery (2001)', kind: 'album', runtime: '14m', tracks: { done: 3, total: 4 }, collected: true, left: 1, unit: 'Discovery (album)', step: 1, hinted: true, hintedFor: ['Link'], expiredUntil: 1800000000000 };
+	assert.strictEqual(list.rowLine(album, { name: 'Albums', kind: 'album' }, 'locked'),
+		'\u2022 Discovery (2001) \u00B7 14m \u00B7 3 of 4 tracks \u00B7 collected, 1 checkpoint left \u00B7 opened by Discovery (album) \u00B7 \u{1F4A1} hinted for `Link` \u00B7 \u26D4 Rights expired until <t:1800000000:t>',
+		'after the tracks, before the opener');
+	assert.strictEqual(list.hintRow({ ...HINTED[0], collected: true, left: 8 }),
+		`\u2022 The \\*Matrix\\* (1999) \u00B7 open \u00B7 collected, 8 checkpoints left \u00B7 **Key \\[x](https://e.x)** for \`Bo'b\` (priority) \u00B7 ${MARK} gap 0:40\u20131:55, heard to 10:30`);
+	assert.strictEqual(list.hintRow({ ...HINTED[1], collected: true, left: 1 }),
+		'\u2022 Show S01E04 \u00B7 locked \u00B7 collected, 1 checkpoint left \u00B7 opened by Show: Next \\*3\\* Episodes (the 2nd) \u00B7 **I1** for `A`, **I2** for `B`, **I3** for `C` and 1 more');
+	assert.strictEqual(list.hintRow({ ...HINTED[2], collected: true, left: 0 }), '\u2022 Dune \u00B7 done \u00B7 collected \u00B7 **I5** for `E` and an item');
+});
+
+test('a ready row other players wait on ends with the key: how many key items and for whom, three named at most', () => {
+	const list = require('../commands/apmedia.js/list.js');
+	const line = (waiting, over) => list.rowLine(matrixRow({ ...(waiting ? { waiting } : {}), ...over }), MOVIES, 'ready');
+	assert.strictEqual(line({ items: 2, players: ['Link', 'Zelda'] }), `\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 ${KEY} 2 key items for \`Link\` and \`Zelda\``);
+	assert.strictEqual(line({ items: 1, players: ['Link'] }), `\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 ${KEY} 1 key item for \`Link\``);
+	assert.strictEqual(line({ items: 6, players: ['Link', 'Zelda', 'Ana', 'Bo', 'Cy'] }), `\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 ${KEY} 6 key items for \`Link\`, \`Zelda\`, \`Ana\` and 2 more`);
+	assert.ok(line({ items: 1, players: ['Li`nk *x*'] }).endsWith(`${KEY} 1 key item for \`Li'nk *x*\``), 'each name in a code span');
+	assert.strictEqual(line(null), '\u2022 The Matrix (1999) \u00B7 2h16m', 'no key on a row without waiting');
+	assert.strictEqual(line({ items: 1, players: ['Link'] }, { hinted: true, hintedFor: ['Link'], expiredUntil: 1800000000000, collected: true, left: 2 }),
+		`\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 collected, 2 checkpoints left \u00B7 \u{1F4A1} hinted for \`Link\` \u00B7 \u26D4 Rights expired until <t:1800000000:t> \u00B7 ${KEY} 1 key item for \`Link\``,
+		'the key comes last');
+});
+
+test('the ready view\'s waiting note sits right after the list message', () => {
+	const list = require('../commands/apmedia.js/list.js');
+	const movies = [{ name: 'Movies', kind: 'movie', done: 0, total: 1, rows: [{ title: 'Heat (1995)', kind: 'movie', runtime: '2h' }] }];
+	const res = (extra) => ({ ok: true, message: '`Zack`: 1 ready.', slot: 'Zack', which: 'ready', groups: movies, ...extra });
+	assert.deepStrictEqual(list.listPages(res({ waitingNote: 'pending', buffering: { held: 2, until: 1800000000000 } })), [[
+		'`Zack`: 1 ready.',
+		`${KEY} What other players wait on in your titles shows once the room answers: ask again in a moment.`,
+		'\u23F3 Buffering: 2 checks held until <t:1800000000:t>.',
+		'**Ready to watch or hear now:**',
+		'**Movies** (0 of 1 done)',
+		'\u2022 Heat (1995) \u00B7 2h'
+	].join('\n')]);
+	assert.deepStrictEqual(list.listPages(res({ waitingNote: 'offline', slot: 'Za`ck' }))[0].split('\n').slice(0, 3),
+		['`Zack`: 1 ready.', `${KEY} What other players wait on shows once \`Za'ck\` is connected.`, '**Ready to watch or hear now:**']);
+	assert.deepStrictEqual(list.listPages(res({ waitingNote: 'pending', groups: [] })), [['`Zack`: 1 ready.', `${KEY} What other players wait on in your titles shows once the room answers: ask again in a moment.`, EMPTY_READY].join('\n')]);
+	for (const quiet of [null, undefined]) assert.ok(!list.listPages(res({ waitingNote: quiet })).join('\n').includes(KEY), String(quiet));
+});
+
+test('list and status name the asker to the game as waitingFor on slash, and nobody on the prefix path, whose replies are public', async () => {
+	const { game } = use();
+	game.bindings.push({ key: '0::zack', slot: 'Zack', userId: ANA, watchId: 0 });
+	await runSlash(ana(), 'list', {});
+	await runPrefix(ana(), 'list');
+	await runSlash(ana(), 'list', { show: 'locked' });
+	await runPrefix(ana(), 'list done Zack');
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'list'), [
+		['list', '0::zack', 'ready', { waitingFor: ANA }],
+		['list', '0::zack', 'ready', { waitingFor: null }],
+		['list', '0::zack', 'locked', { waitingFor: ANA }],
+		['list', '0::zack', 'done', { waitingFor: null }]
+	]);
+	await runSlash(owner(), 'list', { slot: 'Zack' });
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'list').at(-1), ['list', '0::zack', 'ready', { waitingFor: OWNER }], 'the owner over a friend\'s slot is named too: the game marks only the slot\'s own player');
+	game.calls.length = 0;
+	await runSlash(ana(), 'status', {});
+	await runPrefix(ana(), 'status');
+	await runSlash(owner(), 'status', { slot: 'Zack' });
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'status'), [['status', ANA, { waitingFor: ANA }], ['status', ANA, { waitingFor: null }], ['status', '0::zack', { waitingFor: OWNER }]]);
+});
+
 test('status: a player sees their own slots, the owner anyone\'s, all of them with nothing named', async () => {
 	const { game } = use();
 	game.bindings.push({ key: '0::zack', slot: 'Zack', userId: ANA, watchId: 0 });
@@ -2717,6 +2804,387 @@ test('status counts the titles held back by a gap after the counts line, and say
 	assert.strictEqual(rows(1)[1], `> ${MARK} 1 title has checkpoints held back by a gap: \`/apmedia progress\` lists it.`);
 	assert.match(rows(1)[0], /^> 1 of 4 done/);
 	for (const none of [0, undefined]) assert.ok(!rows(none).some((line) => line.includes(MARK)));
+});
+
+const STATUS_BASE = {
+	slot: 'Zack', watchId: 1, userId: 'u1', connection: 'connected', state: 'active', total: 19, done: 5,
+	goalCount: 15, goalReached: false, inventoryKnown: true, ready: 3, locked: 11, account: null
+};
+const statusRows = (over) => require('../commands/apmedia.js/status.js').block({ ...STATUS_BASE, ...over }, { showUser: false }).rows;
+
+test('the counts line names the done titles another player\'s collect checked, and the goal as the game counts it', () => {
+	const counts = (over) => statusRows(over)[0];
+	assert.strictEqual(counts({}), '> 5 of 19 done, goal: finish 15. 3 ready, 11 locked.', 'a row without the new fields reads as before');
+	assert.strictEqual(counts({ collected: 3, collectedDone: 2, doneOwn: 3, goalDone: 5, goalOwn: false }), '> 5 of 19 done, 2 of them by another player\'s collect, goal: finish 15. 3 ready, 11 locked.');
+	assert.strictEqual(counts({ collectedDone: 0, goalDone: 6, goalOwn: false }), '> 5 of 19 done, goal: finish 15 (6 so far). 3 ready, 11 locked.');
+	assert.strictEqual(counts({ goalDone: 5 }), '> 5 of 19 done, goal: finish 15. 3 ready, 11 locked.', 'so far only while the goal counts more than done');
+	assert.strictEqual(counts({ goalDone: null, goalOwn: false }), '> 5 of 19 done, goal: finish 15. 3 ready, 11 locked.');
+	assert.strictEqual(counts({ goalOwn: true, goalDone: 5 }), '> 5 of 19 done, goal: finish 15 without collected titles. 3 ready, 11 locked.');
+	assert.strictEqual(counts({ goalOwn: true, goalDone: 9 }), '> 5 of 19 done, goal: finish 15 without collected titles. 3 ready, 11 locked.', 'the own goal ahead of so far');
+	assert.strictEqual(counts({ goalOwn: true, goalDone: null, inventoryKnown: false }), '> 5 of 19 done, goal: finish 15 without collected titles. 3 ready, 11 locked (as at the start: the room has not reported its items yet).');
+	assert.strictEqual(counts({ done: 15, goalReached: true, goalOwn: true, goalDone: 15 }), '> 15 of 19 done, goal of 15 reached. 3 ready, 11 locked.', 'reached ahead of the own goal');
+	assert.strictEqual(counts({ done: 15, goalReached: true, collectedDone: 1, goalDone: 15 }), '> 15 of 19 done, 1 of them by another player\'s collect, goal of 15 reached. 3 ready, 11 locked.');
+	assert.strictEqual(counts({ done: 0, goalDone: 1, ready: 3, locked: 16 }), '> 0 of 19 done, goal: finish 15 (1 so far). 3 ready, 16 locked.');
+});
+
+test('status puts a polite exit, the waiting-on summary and the held-back count after the counts line, in that order', () => {
+	const LEAVE = '\u{1F6AA}';
+	const rows = statusRows({ heldBack: 1, leave: { since: 1790000000000, titles: 1, checks: 8, next: 1790000900000 }, waiting: { titles: 3, items: 5, players: ['Link', 'Zelda'] } });
+	assert.deepStrictEqual(rows.slice(0, 4), [
+		'> 5 of 19 done, goal: finish 15. 3 ready, 11 locked.',
+		`> ${LEAVE} Started leaving <t:1790000000:R>: 1 title (8 checks) sent by the bot.`,
+		`> ${KEY} Other players wait on 3 of your open titles: 5 key items for \`Link\` and \`Zelda\`.`,
+		'> \u{1F6A7} 1 title has checkpoints held back by a gap: `/apmedia progress` lists it.'
+	]);
+	assert.strictEqual(statusRows({ leave: { since: 1790000000000, titles: 3, checks: 21, next: 1 } })[1], `> ${LEAVE} Started leaving <t:1790000000:R>: 3 titles (21 checks) sent by the bot.`);
+	assert.strictEqual(statusRows({ total: null, leave: { since: 1790000000000, titles: 0, checks: 0, next: 1 } })[1], `> ${LEAVE} Started leaving <t:1790000000:R>: 0 titles (0 checks) sent by the bot.`);
+	assert.ok(!statusRows({ leave: null }).some((l) => l.includes(LEAVE)));
+	assert.strictEqual(statusRows({ waiting: { titles: 1, items: 1, players: ['Link'] } })[1], `> ${KEY} Other players wait on 1 of your open titles: 1 key item for \`Link\`.`);
+	assert.ok(statusRows({ waiting: { titles: 2, items: 4, players: ['Link', 'Zelda', 'Ana', 'Bo'] } })[1].endsWith('`Link`, `Zelda`, `Ana` and 1 more.'), 'three named at most');
+	for (const waiting of [null, undefined, { titles: 0, items: 0, players: [] }]) {
+		assert.ok(!statusRows({ waiting }).some((l) => l.includes(KEY)), JSON.stringify(waiting));
+	}
+});
+
+test('status shows the Plex playlists after the Plex account line: the first of off, on hold, own check, failed, not made yet, nothing open and the lists', () => {
+	const at = 1790000000000;
+	const lists = (plexLists, slot = 'ZackPlex') => statusRows({ slot, plexLists }).filter((l) => l.startsWith('> Plex playlists:'));
+	const on = { on: true, held: null, watch: { title: 'ZackPlex Watch', count: 3 }, listen: { title: 'ZackPlex Listen', count: 12 }, at, error: null, ownCheck: false, removing: false };
+	const NOT_MADE = '> Plex playlists: on, and not made yet: they come with the next update.';
+	const OWN_CHECK = '> Plex playlists: Plex did not show the new playlist as the bot\'s (OWN_CHECK), so the bot makes no other: `/apmedia switch playlists off`, then on, tries again.';
+	assert.deepStrictEqual(lists(on), ['> Plex playlists: `ZackPlex Watch` (3 titles) and `ZackPlex Listen` (12 songs), updated <t:1790000000:R>.']);
+	assert.deepStrictEqual(lists({ ...on, watch: { title: 'ZackPlex Watch', count: 1 }, listen: { title: 'ZackPlex Listen', count: 1 } }), ['> Plex playlists: `ZackPlex Watch` (1 title) and `ZackPlex Listen` (1 song), updated <t:1790000000:R>.']);
+	assert.deepStrictEqual(lists({ ...on, listen: null }), ['> Plex playlists: `ZackPlex Watch` (3 titles), updated <t:1790000000:R>. No music is open, so there is no `ZackPlex Listen` right now.']);
+	assert.deepStrictEqual(lists({ ...on, watch: null }), ['> Plex playlists: `ZackPlex Listen` (12 songs), updated <t:1790000000:R>. No movie or episode is open, so there is no `ZackPlex Watch` right now.']);
+	assert.deepStrictEqual(lists({ ...on, watch: { title: 'Za`ck Watch', count: 2 }, listen: null }, 'Za`ck'), ['> Plex playlists: `Za\'ck Watch` (2 titles), updated <t:1790000000:R>. No music is open, so there is no `Za\'ck Listen` right now.']);
+	assert.deepStrictEqual(lists({ ...on, watch: null, listen: null }), ['> Plex playlists: nothing is open, so there are none right now.']);
+	assert.deepStrictEqual(lists({ ...on, at: null }), [NOT_MADE]);
+	assert.deepStrictEqual(lists({ ...on, listen: { title: null, count: 0 } }), [NOT_MADE], 'a create in flight, or one a stop of the bot cut short');
+	assert.deepStrictEqual(lists({ ...on, watch: { title: null, count: 0 }, listen: null }), [NOT_MADE]);
+	assert.deepStrictEqual(lists({ ...on, at: null, watch: null, listen: null }), [NOT_MADE]);
+	assert.deepStrictEqual(lists({ ...on, error: 'HTTP_503' }), ['> Plex playlists: the last update failed (HTTP_503); the next change tries again.']);
+	assert.deepStrictEqual(lists({ ...on, at: null, error: 'TIMEOUT' }), ['> Plex playlists: the last update failed (TIMEOUT); the next change tries again.']);
+	assert.deepStrictEqual(lists({ ...on, ownCheck: true, error: 'OWN_CHECK' }), [OWN_CHECK], 'never the failed line');
+	assert.deepStrictEqual(lists({ ...on, ownCheck: true, error: null }), [OWN_CHECK]);
+	assert.deepStrictEqual(lists({ ...on, held: 'ownerAccount', ownCheck: true, error: 'HTTP_503' }), ['> Plex playlists: on hold, since they are only for the bot owner\'s own slot on the server owner\'s Plex account (account 1).']);
+	assert.deepStrictEqual(lists({ ...on, held: 'ownerToken' }), ['> Plex playlists: on hold, since they need `homeOwnerToken` in config/plex.js.']);
+	assert.deepStrictEqual(lists({ ...on, on: false, removing: true }), ['> Plex playlists: off, with the ones the bot made still in Plex. The bot tries to delete them again at its next start, and at once on `/apmedia switch playlists off`.']);
+	assert.deepStrictEqual(lists({ ...on, on: false, removing: true, held: 'ownerToken', error: 'HTTP_503' }), ['> Plex playlists: off, with the ones the bot made still in Plex. Deleting them needs `homeOwnerToken` in config/plex.js and a stop and start of the bot.']);
+	for (const none of [null, undefined]) assert.deepStrictEqual(lists(none), []);
+	const rows = statusRows({ slot: 'ZackPlex', plexLists: on, lastCredit: { title: 'Alien', at } });
+	assert.strictEqual(rows[rows.findIndex((l) => l.startsWith('> Plex account:')) + 1], lists(on)[0]);
+});
+
+test('the playlists line says a list has no playlist while Plex holds none of its open titles or songs, and nothing is open only while neither has any', () => {
+	const at = 1790000000000;
+	const lists = (plexLists) => statusRows({ slot: 'ZackPlex', plexLists }).filter((l) => l.startsWith('> Plex playlists:'));
+	const on = { on: true, held: null, watch: { title: 'ZackPlex Watch', count: 3 }, listen: { title: 'ZackPlex Listen', count: 12 }, at, error: null, ownCheck: false, removing: false, refused: { watch: 0, listen: 0 } };
+	const WATCH = '`ZackPlex Watch` (3 titles), updated <t:1790000000:R>.';
+	const LISTEN = '`ZackPlex Listen` (12 songs), updated <t:1790000000:R>.';
+	const NO_WATCH = 'so there is no `ZackPlex Watch` right now.';
+	const NO_LISTEN = 'so there is no `ZackPlex Listen` right now.';
+	assert.deepStrictEqual(lists({ ...on, listen: null, refused: { watch: 0, listen: 3 } }), [`> Plex playlists: ${WATCH} Plex holds none of the 3 open songs, ${NO_LISTEN}`]);
+	assert.deepStrictEqual(lists({ ...on, listen: null, refused: { watch: 0, listen: 1 } }), [`> Plex playlists: ${WATCH} Plex does not hold the 1 open song, ${NO_LISTEN}`]);
+	assert.deepStrictEqual(lists({ ...on, watch: null, refused: { watch: 2, listen: 0 } }), [`> Plex playlists: ${LISTEN} Plex holds none of the 2 open titles, ${NO_WATCH}`]);
+	assert.deepStrictEqual(lists({ ...on, watch: null, refused: { watch: 1, listen: 0 } }), [`> Plex playlists: ${LISTEN} Plex does not hold the 1 open title, ${NO_WATCH}`]);
+	assert.deepStrictEqual(lists({ ...on, watch: null, listen: null, refused: { watch: 2, listen: 0 } }), [`> Plex playlists: Plex holds none of the 2 open titles, ${NO_WATCH} No music is open, ${NO_LISTEN}`]);
+	assert.deepStrictEqual(lists({ ...on, watch: null, listen: null, refused: { watch: 0, listen: 3 } }), [`> Plex playlists: no movie or episode is open, ${NO_WATCH} Plex holds none of the 3 open songs, ${NO_LISTEN}`]);
+	assert.deepStrictEqual(lists({ ...on, watch: null, listen: null, refused: { watch: 2, listen: 1 } }), [`> Plex playlists: Plex holds none of the 2 open titles, ${NO_WATCH} Plex does not hold the 1 open song, ${NO_LISTEN}`]);
+	for (const refused of [{ watch: 0, listen: 0 }, null, undefined]) {
+		assert.deepStrictEqual(lists({ ...on, watch: null, listen: null, refused }), ['> Plex playlists: nothing is open, so there are none right now.'], JSON.stringify(refused));
+		assert.deepStrictEqual(lists({ ...on, listen: null, refused }), [`> Plex playlists: ${WATCH} No music is open, ${NO_LISTEN}`], JSON.stringify(refused));
+		assert.deepStrictEqual(lists({ ...on, watch: null, refused }), [`> Plex playlists: ${LISTEN} No movie or episode is open, ${NO_WATCH}`], JSON.stringify(refused));
+	}
+	assert.deepStrictEqual(lists({ ...on, refused: { watch: 2, listen: 3 } }), ['> Plex playlists: `ZackPlex Watch` (3 titles) and `ZackPlex Listen` (12 songs), updated <t:1790000000:R>.'], 'a list with a playlist');
+	const refusedBoth = { ...on, watch: null, listen: null, refused: { watch: 2, listen: 3 } };
+	assert.deepStrictEqual(lists({ ...refusedBoth, error: 'HTTP_503' }), ['> Plex playlists: the last update failed (HTTP_503); the next change tries again.']);
+	assert.deepStrictEqual(lists({ ...refusedBoth, at: null }), ['> Plex playlists: on, and not made yet: they come with the next update.']);
+});
+
+test('the failed playlists line says the bot tries again within 3 minutes while a retry is armed, and leaves it to the next change once none is', () => {
+	const lists = (plexLists) => statusRows({ slot: 'ZackPlex', plexLists }).filter((l) => l.startsWith('> Plex playlists:'));
+	const failed = { on: true, held: null, watch: { title: 'ZackPlex Watch', count: 3 }, listen: null, at: 1790000000000, error: 'HTTP_503', ownCheck: false, removing: false, refused: { watch: 0, listen: 0 } };
+	const SOON = '> Plex playlists: the last update failed (HTTP_503); the bot tries again within 3 minutes.';
+	const NEXT = '> Plex playlists: the last update failed (HTTP_503); the next change tries again.';
+	assert.deepStrictEqual(lists({ ...failed, retrying: true }), [SOON]);
+	assert.deepStrictEqual(lists({ ...failed, at: null, error: 'TIMEOUT', retrying: true }), ['> Plex playlists: the last update failed (TIMEOUT); the bot tries again within 3 minutes.']);
+	assert.deepStrictEqual(lists({ ...failed, watch: null, refused: { watch: 2, listen: 0 }, retrying: true }), [SOON]);
+	for (const retrying of [false, null, undefined]) {
+		assert.deepStrictEqual(lists({ ...failed, retrying }), [NEXT], `after the 3-failures notice, or a row without the field: ${retrying}`);
+		assert.deepStrictEqual(lists({ ...failed, error: 'UNREACHABLE', retrying }), ['> Plex playlists: the last update failed (UNREACHABLE); the next change tries again.']);
+	}
+	assert.deepStrictEqual(lists({ ...failed, error: null, retrying: true }), ['> Plex playlists: `ZackPlex Watch` (3 titles), updated <t:1790000000:R>. No music is open, so there is no `ZackPlex Listen` right now.'], 'no failure line without an error');
+	assert.deepStrictEqual(lists({ ...failed, ownCheck: true, error: 'OWN_CHECK', retrying: true }), ['> Plex playlists: Plex did not show the new playlist as the bot\'s (OWN_CHECK), so the bot makes no other: `/apmedia switch playlists off`, then on, tries again.']);
+	assert.deepStrictEqual(lists({ ...failed, held: 'ownerToken', retrying: true }), ['> Plex playlists: on hold, since they need `homeOwnerToken` in config/plex.js.']);
+});
+
+// ---- leave ------------------------------------------------------------------------------------
+
+const LEAVE_ICON = '\u{1F6AA}';
+const QUESTION = `${LEAVE_ICON} Give up \`ZackPlex\`? The bot then sends its open titles' checks itself, one title every 15 minutes: titles somebody hinted first, then the ones other players are waiting on, then the rest. It goes on as items open more titles, until nothing on its list is left to check, \`/apmedia unlink\`, or Stop leaving under \`/apmedia leave\`. Buffering pauses it until its hold ends, and a title whose rights are out waits until they are back. Checks it sends stay sent.`;
+const GOAL_SENTENCE = 'While it leaves, its goal counts every finished title, collected ones too.';
+const CHANNEL_SENTENCE = `<#${CH}> gets a line when it starts, once every open title is sent, and when it ends; the room gets one chat line.`;
+
+/** leaveStatus() as the game answers it for Ben's slot ZackPlex, not leaving, three titles open. */
+function leaveAnswer(over = {}) {
+	return {
+		ok: true, slot: 'ZackPlex', userId: BEN, boundAt: 1791400000000, seedName: 'Seed_PLEX', state: 'active', leaving: false,
+		connected: true, known: true, open: 3, openChecks: 23, allChecked: false, since: null, titles: 0, checks: 0, next: null,
+		pausedUntil: null, rightsUntil: null, holdMs: 0, goalSent: false, played: false, channelId: CH, ...over
+	};
+}
+
+function leaveGame(answer) {
+	const { game } = use();
+	game.bindings.push({ key: '0::zackplex', slot: 'ZackPlex', userId: BEN, watchId: 0 });
+	game.leaveStatus = (key) => {
+		game.calls.push(['leaveStatus', key]);
+		return game.answer;
+	};
+	game.answer = answer;
+	game.leave = async (...args) => {
+		game.calls.push(['leave', ...args]);
+		return { ok: true, message: 'given up' };
+	};
+	return game;
+}
+
+const noButtons = (r) => !r.components || r.components.length === 0;
+
+test('leave is the owner\'s alone and private on slash, asks which slot, and a refusal carries no buttons', async () => {
+	const game = leaveGame(leaveAnswer());
+	assert.strictEqual(apmedia.command.slash.ephemeral({ options: { getSubcommand: () => 'leave' } }), true);
+	for (const r of [first(await runSlash(ben(), 'leave', { slot: 'ZackPlex' })), first(await runPrefix(ben(), 'leave ZackPlex'))]) {
+		assert.strictEqual(r.content, '\u26D4 Only the bot owner can give up a slot.');
+		assert.ok(noButtons(r));
+	}
+	config.ownerId = '';
+	assert.match(first(await runSlash(owner(), 'leave', { slot: 'ZackPlex' })).content, /^\u26D4 Only the bot owner can give up a slot, and no owner is set yet/);
+	config.ownerId = OWNER;
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'resolveBinding' || c[0] === 'leaveStatus'), [], 'nothing is read for anybody but the owner');
+	assert.strictEqual(first(await runPrefix(owner(), 'leave')).content, 'Which slot? `!apmedia leave <slot>`.');
+	assert.match(first(await runPrefix(owner(), 'leave NoSuch')).content, /^No linked Plex Media slot is called `NoSuch`\./);
+	const stale = '`ZackPlex` is stale, so the bot can send nothing for it. Its room is on another seed now.';
+	game.answer = { ok: false, message: stale };
+	const refused = first(await runSlash(owner(), 'leave', { slot: 'ZackPlex' }));
+	assert.strictEqual(refused.content, stale);
+	assert.ok(noButtons(refused));
+	assert.strictEqual(buttons._leaves.size, 0, 'no question is kept');
+	assert.ok(!game.calls.some((c) => c[0] === 'leave'), 'the command itself gives nothing up');
+});
+
+test('the owner\'s leave of a friend\'s slot asks first, with Give it up and Cancel on a question kept for them', async () => {
+	const game = leaveGame(leaveAnswer());
+	const r = first(await runSlash(owner(), 'leave', { slot: 'ZackPlex' }));
+	assert.strictEqual(r.content, `${QUESTION} ${CHANNEL_SENTENCE} Open now: 3 titles (23 checks), about 30 minutes at this pace.`);
+	const row = r.components[0].toJSON().components;
+	assert.deepStrictEqual(row.map((b) => b.label), ['Give it up', 'Cancel']);
+	const token = /^apmedia:leave:([^:]+):go$/.exec(row[0].custom_id)[1];
+	const held = buttons._leaves.get(token);
+	assert.deepStrictEqual(held, { userId: OWNER, key: '0::zackplex', slotUser: BEN, boundAt: 1791400000000, seedName: 'Seed_PLEX', mode: 'go', at: held.at });
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'resolveBinding').map((c) => c[2].all), [true], 'the owner names anybody\'s slot');
+	assert.deepStrictEqual(game.calls.filter((c) => c[0] === 'leaveStatus'), [['leaveStatus', '0::zackplex']]);
+	assert.ok(!game.calls.some((c) => c[0] === 'leave'), 'asking gives nothing up');
+	const typed = first(await runPrefix(owner(), 'leave ZackPlex'));
+	assert.strictEqual(typed.content, r.content, 'the prefix form asks the same');
+	assert.deepStrictEqual(typed.components[0].toJSON().components.map((b) => b.label), ['Give it up', 'Cancel']);
+	game.answer = leaveAnswer({ holdMs: 45 * 60000 });
+	assert.strictEqual(first(await runSlash(owner(), 'leave', { slot: 'ZackPlex' })).content, `${QUESTION} ${CHANNEL_SENTENCE} Open now: 3 titles (23 checks). Buffering holds the first title's checks for 45 minutes, and the rest take about 30 minutes after that.`);
+	game.answer = leaveAnswer({ open: 1, openChecks: 9, holdMs: 45 * 60000 });
+	assert.strictEqual(first(await runPrefix(owner(), 'leave ZackPlex')).content, `${QUESTION} ${CHANNEL_SENTENCE} Open now: 1 title (9 checks). Buffering holds its checks for 45 minutes.`);
+});
+
+test('the question says how long the open titles take, or why they wait, and the goal sentence only while played is on and the goal not sent', () => {
+	const leave = require('../commands/apmedia.js/leave.js');
+	const last = (over) => leave.questionText(leaveAnswer(over)).slice(QUESTION.length + 1);
+	const pace = (over) => last(over).slice(CHANNEL_SENTENCE.length + 1);
+	assert.ok(leave.questionText(leaveAnswer()).startsWith(`${QUESTION} `));
+	assert.strictEqual(pace({ open: 1, openChecks: 9 }), 'Open now: 1 title (9 checks), which goes out within a minute of Give it up.');
+	assert.strictEqual(pace({ open: 2, openChecks: 1 }), 'Open now: 2 titles (1 check), about 15 minutes at this pace.');
+	assert.strictEqual(pace({ open: 3, openChecks: 23 }), 'Open now: 3 titles (23 checks), about 30 minutes at this pace.');
+	assert.strictEqual(pace({ open: 4, openChecks: 30 }), 'Open now: 4 titles (30 checks), about 45 minutes at this pace.');
+	assert.strictEqual(pace({ open: 5, openChecks: 40 }), 'Open now: 5 titles (40 checks), about 1 hour at this pace.');
+	assert.strictEqual(pace({ open: 6, openChecks: 48 }), 'Open now: 6 titles (48 checks), about 1 hour at this pace.', 'rounded to the nearest hour');
+	assert.strictEqual(pace({ open: 7, openChecks: 56 }), 'Open now: 7 titles (56 checks), about 2 hours at this pace.');
+	assert.strictEqual(pace({ open: 0, openChecks: 0 }), 'None of its titles is open now.');
+	assert.strictEqual(pace({ known: false, open: null, openChecks: null, allChecked: null }), 'How many of its titles are open shows once it is connected.');
+	const AT = 1790000000000;
+	assert.strictEqual(pace({ open: 1, openChecks: 9, pausedUntil: AT }), 'Open now: 1 title (9 checks), going out 15 minutes after Buffering ends at <t:1790000000:t>.');
+	assert.strictEqual(pace({ open: 3, openChecks: 23, pausedUntil: AT }), 'Open now: 3 titles (23 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.');
+	assert.strictEqual(pace({ open: 0, openChecks: 0, pausedUntil: AT }), 'None of its titles is open now.');
+	assert.strictEqual(last({ channelId: null }), 'The room gets one chat line. Open now: 3 titles (23 checks), about 30 minutes at this pace.');
+	assert.strictEqual(last({ played: true }), `${GOAL_SENTENCE} ${CHANNEL_SENTENCE} Open now: 3 titles (23 checks), about 30 minutes at this pace.`);
+	for (const over of [{ played: true, goalSent: true }, { played: false }, { played: false, goalSent: true }]) {
+		assert.ok(!leave.questionText(leaveAnswer(over)).includes(GOAL_SENTENCE), JSON.stringify(over));
+	}
+});
+
+test('the question\'s rights form is singular for one open title, and plural for two or more', () => {
+	const leave = require('../commands/apmedia.js/leave.js');
+	const pace = (over) => leave.questionText(leaveAnswer(over)).slice(QUESTION.length + CHANNEL_SENTENCE.length + 2);
+	const back = 1790000060000;
+	assert.strictEqual(pace({ open: 1, openChecks: 9, rightsUntil: back }), 'Open now: 1 title (9 checks), waiting for its rights, back <t:1790000060:R>.');
+	for (const [open, checks, counted] of [[2, 14, '2 titles (14 checks)'], [3, 23, '3 titles (23 checks)']]) {
+		assert.strictEqual(pace({ open, openChecks: checks, rightsUntil: back }), `Open now: ${counted}, each waiting for its rights, the first back <t:1790000060:R>.`);
+	}
+});
+
+test('the question\'s Buffering forms are singular for one open title, and plural for two or more', () => {
+	const leave = require('../commands/apmedia.js/leave.js');
+	const pace = (over) => leave.questionText(leaveAnswer(over)).slice(QUESTION.length + CHANNEL_SENTENCE.length + 2);
+	const MIN = 60000;
+	const AT = 1790000000000;
+	const ONE = { open: 1, openChecks: 9 };
+	const IN_FORCE = 'Open now: 1 title (9 checks), going out 15 minutes after Buffering ends at <t:1790000000:t>.';
+	const AT_END = 'Open now: 1 title (9 checks), going out when Buffering ends at <t:1790000000:t>.';
+	for (const pausedReleases of [true, null, undefined]) {
+		assert.strictEqual(pace({ ...ONE, pausedUntil: AT, pausedReleases }), IN_FORCE, String(pausedReleases));
+		assert.strictEqual(pace({ ...ONE, pausedUntil: AT, pausedReleases, rightsUntil: AT + 15 * MIN }), IN_FORCE, `the rights back by the time it names: ${pausedReleases}`);
+		assert.strictEqual(pace({ open: 3, openChecks: 23, pausedUntil: AT, pausedReleases }), 'Open now: 3 titles (23 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.', String(pausedReleases));
+	}
+	assert.strictEqual(pace({ ...ONE, pausedUntil: AT, pausedReleases: false }), AT_END);
+	assert.strictEqual(pace({ ...ONE, pausedUntil: AT, pausedReleases: false, rightsUntil: AT }), AT_END, 'the rights back by the hold\'s end');
+	assert.strictEqual(pace({ ...ONE, pausedUntil: AT, pausedReleases: false, rightsUntil: AT + MIN }), 'Open now: 1 title (9 checks), waiting for its rights, back <t:1790000060:R>.', 'the rights back after it');
+	assert.strictEqual(pace({ open: 3, openChecks: 23, pausedUntil: AT, pausedReleases: false }), 'Open now: 3 titles (23 checks), waiting for Buffering to end at <t:1790000000:t>.');
+	assert.strictEqual(pace({ ...ONE, holdMs: 45 * MIN }), 'Open now: 1 title (9 checks). Buffering holds its checks for 45 minutes.');
+	assert.strictEqual(pace({ ...ONE, holdMs: MIN }), 'Open now: 1 title (9 checks). Buffering holds its checks for 1 minute.');
+	assert.strictEqual(pace({ ...ONE, holdMs: 45 * MIN, pausedUntil: AT }), IN_FORCE, 'a hold in force first');
+	assert.strictEqual(pace({ open: 3, openChecks: 23, holdMs: 45 * MIN }), 'Open now: 3 titles (23 checks). Buffering holds the first title\'s checks for 45 minutes, and the rest take about 30 minutes after that.');
+	assert.strictEqual(pace({ open: 2, openChecks: 14, pausedUntil: AT }), 'Open now: 2 titles (14 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.');
+	assert.strictEqual(pace({ open: 2, openChecks: 14, pausedUntil: AT, pausedReleases: false }), 'Open now: 2 titles (14 checks), waiting for Buffering to end at <t:1790000000:t>.');
+});
+
+test('the question says how long a Buffering waiting for the next check holds the first title, and how long the rest take after it', () => {
+	const leave = require('../commands/apmedia.js/leave.js');
+	const pace = (over) => leave.questionText(leaveAnswer(over)).slice(QUESTION.length + CHANNEL_SENTENCE.length + 2);
+	const HOLD = 45 * 60000;
+	assert.strictEqual(pace({ open: 1, openChecks: 9, holdMs: HOLD }), 'Open now: 1 title (9 checks). Buffering holds its checks for 45 minutes.');
+	assert.strictEqual(pace({ open: 2, openChecks: 14, holdMs: HOLD }), 'Open now: 2 titles (14 checks). Buffering holds the first title\'s checks for 45 minutes, and the rest take about 15 minutes after that.');
+	assert.strictEqual(pace({ open: 3, openChecks: 23, holdMs: HOLD }), 'Open now: 3 titles (23 checks). Buffering holds the first title\'s checks for 45 minutes, and the rest take about 30 minutes after that.');
+	assert.strictEqual(pace({ open: 5, openChecks: 40, holdMs: 15 * 60000 }), 'Open now: 5 titles (40 checks). Buffering holds the first title\'s checks for 15 minutes, and the rest take about 1 hour after that.');
+	for (const holdMs of [0, null, undefined]) {
+		assert.strictEqual(pace({ holdMs }), 'Open now: 3 titles (23 checks), about 30 minutes at this pace.', String(holdMs));
+		assert.strictEqual(pace({ open: 1, openChecks: 9, holdMs }), 'Open now: 1 title (9 checks), which goes out within a minute of Give it up.', String(holdMs));
+	}
+	const AT = 1790000000000;
+	assert.strictEqual(pace({ holdMs: HOLD, pausedUntil: AT }), 'Open now: 3 titles (23 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.', 'a hold in force first');
+	assert.strictEqual(pace({ holdMs: HOLD, rightsUntil: AT + 60000 }), 'Open now: 3 titles (23 checks), each waiting for its rights, the first back <t:1790000060:R>.', 'then the rights');
+	assert.strictEqual(pace({ pausedUntil: AT, rightsUntil: AT + 15 * 60000 }), 'Open now: 3 titles (23 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.', 'the rights back by the time the hold lets the first title out');
+	assert.strictEqual(pace({ pausedUntil: AT, rightsUntil: AT + 25 * 60000 }), 'Open now: 3 titles (23 checks), each waiting for its rights, the first back <t:1790001500:R>.', 'the rights back after that');
+	assert.strictEqual(pace({ open: 1, openChecks: 9, pausedUntil: AT, rightsUntil: AT + 25 * 60000 }), 'Open now: 1 title (9 checks), waiting for its rights, back <t:1790001500:R>.');
+	assert.strictEqual(pace({ open: 0, openChecks: 0, holdMs: HOLD }), 'None of its titles is open now.');
+	assert.strictEqual(pace({ known: false, open: null, openChecks: null, allChecked: null, holdMs: HOLD }), 'How many of its titles are open shows once it is connected.');
+});
+
+test('while the slot leaves, leave shows how far it got with Stop leaving: the first form that holds', async () => {
+	const leave = require('../commands/apmedia.js/leave.js');
+	const SINCE = 1790000000000;
+	const NOW = SINCE + 20 * 60000;
+	const leaving = (over) => leaveAnswer({ leaving: true, since: SINCE, titles: 1, checks: 9, next: SINCE + 30 * 60000, open: 2, openChecks: 14, ...over });
+	const line = (over) => leave.statusText(leaving(over), NOW);
+	const HEAD = `${LEAVE_ICON} \`ZackPlex\` started leaving <t:1790000000:R>: 1 title (9 checks) sent`;
+	assert.strictEqual(line({}), `${HEAD}, 2 open titles to go, the next <t:1790001800:R>.`);
+	assert.strictEqual(line({ next: SINCE }), `${HEAD}, 2 open titles to go, the next <t:1790001200:R>.`, 'a next already past reads as now');
+	assert.strictEqual(line({ open: 1, titles: 3, checks: 21 }), `${LEAVE_ICON} \`ZackPlex\` started leaving <t:1790000000:R>: 3 titles (21 checks) sent, 1 open title to go, the next <t:1790001800:R>.`);
+	const PAUSED = `${HEAD}, 2 open titles to go; Buffering pauses it until <t:1790002700:t>, and the next title goes 15 minutes after that.`;
+	assert.strictEqual(line({ pausedUntil: SINCE + 45 * 60000 }), PAUSED);
+	assert.strictEqual(line({ rightsUntil: SINCE + 50 * 60000 }), `${HEAD}, 2 open titles to go, each waiting for its rights, the first back <t:1790003000:R>.`);
+	assert.strictEqual(line({ open: 1, openChecks: 9, rightsUntil: SINCE + 50 * 60000 }), `${HEAD}, 1 open title to go, waiting for its rights, back <t:1790003000:R>.`);
+	assert.strictEqual(line({ open: 3, openChecks: 23, rightsUntil: SINCE + 50 * 60000 }), `${HEAD}, 3 open titles to go, each waiting for its rights, the first back <t:1790003000:R>.`);
+	const WAITING = 45 * 60000;
+	assert.strictEqual(line({ holdMs: WAITING }), `${HEAD}, 2 open titles to go, the next <t:1790001800:R>, and Buffering holds its checks for 45 minutes.`);
+	assert.strictEqual(line({ holdMs: 30 * 60000, next: SINCE }), `${HEAD}, 2 open titles to go, the next <t:1790001200:R>, and Buffering holds its checks for 30 minutes.`, 'a next already past reads as now');
+	assert.strictEqual(line({ holdMs: WAITING, pausedUntil: SINCE + 45 * 60000 }), PAUSED, 'a hold in force first');
+	assert.strictEqual(line({ holdMs: WAITING, rightsUntil: SINCE + 50 * 60000 }), `${HEAD}, 2 open titles to go, each waiting for its rights, the first back <t:1790003000:R>.`, 'then the rights');
+	assert.strictEqual(line({ pausedUntil: SINCE + 45 * 60000, rightsUntil: SINCE + 60 * 60000 }), PAUSED, 'the rights back by the time the hold lets the next title out');
+	assert.strictEqual(line({ pausedUntil: SINCE + 45 * 60000, rightsUntil: SINCE + 61 * 60000 }), `${HEAD}, 2 open titles to go, each waiting for its rights, the first back <t:1790003660:R>.`, 'the rights back after that');
+	assert.strictEqual(line({ holdMs: WAITING, goalSent: true }), `${HEAD}, 2 open titles to go, the next <t:1790001800:R>, and Buffering holds its checks for 45 minutes. Its goal has gone out.`);
+	for (const holdMs of [0, null, undefined]) assert.strictEqual(line({ holdMs }), `${HEAD}, 2 open titles to go, the next <t:1790001800:R>.`, String(holdMs));
+	assert.strictEqual(line({ holdMs: WAITING, open: 0, openChecks: 0 }), `${HEAD}; no open title is left to send, and the rest go as items open them.`);
+	assert.strictEqual(line({ open: 0, openChecks: 0 }), `${HEAD}; no open title is left to send, and the rest go as items open them.`);
+	assert.strictEqual(line({ open: 0, openChecks: 0, allChecked: true }), `${HEAD}; every title on its list is checked, so it leaves the seed within a minute.`, 'every title checked, ahead of nothing open');
+	assert.strictEqual(line({ connected: false }), `${HEAD}; it waits for the room, since \`ZackPlex\` is not connected now.`);
+	assert.strictEqual(line({ known: false, open: null, openChecks: null, allChecked: null }), `${HEAD}; it waits for the room, since \`ZackPlex\` is not connected now.`);
+	for (const state of ['stale', 'orphaned']) {
+		assert.strictEqual(line({ state, connected: false, known: false, open: null, openChecks: null, allChecked: null }), `${HEAD}; nothing goes out while \`ZackPlex\` is ${state}.`, state);
+	}
+	assert.strictEqual(line({ goalSent: true }), `${HEAD}, 2 open titles to go, the next <t:1790001800:R>. Its goal has gone out.`);
+	assert.strictEqual(line({ goalSent: true, state: 'stale', connected: false, known: false }), `${HEAD}; nothing goes out while \`ZackPlex\` is stale. Its goal has gone out.`);
+	assert.ok(!line({ goalSent: false, allChecked: true, open: 0 }).includes('goal'));
+
+	const next = Date.now() + 10 * 60000;
+	const game = leaveGame(leaving({ next }));
+	const r = first(await runSlash(owner(), 'leave', { slot: 'ZackPlex' }));
+	assert.strictEqual(r.content, `${HEAD}, 2 open titles to go, the next <t:${Math.floor(next / 1000)}:R>.`);
+	const row = r.components[0].toJSON().components;
+	assert.deepStrictEqual(row.map((b) => b.label), ['Stop leaving']);
+	assert.strictEqual(buttons._leaves.get(/^apmedia:leave:([^:]+):stop$/.exec(row[0].custom_id)[1]).mode, 'stop');
+	game.answer = leaving({ next, holdMs: WAITING });
+	assert.strictEqual(first(await runSlash(owner(), 'leave', { slot: 'ZackPlex' })).content, `${HEAD}, 2 open titles to go, the next <t:${Math.floor(next / 1000)}:R>, and Buffering holds its checks for 45 minutes.`);
+});
+
+// The bug: with Buffering in force both texts put the first title 15 minutes after the hold's end,
+// while a hold whose end lets no held check go (another player's collect checked them, or a longer
+// Rights Expired keeps them) sends it at that end.
+test('a Buffering whose end lets no held check go pauses the leave until that end alone, and rights back later name their own time', () => {
+	const leave = require('../commands/apmedia.js/leave.js');
+	const MIN = 60000;
+	const AT = 1790000000000;
+	const pace = (over) => leave.questionText(leaveAnswer(over)).slice(QUESTION.length + CHANNEL_SENTENCE.length + 2);
+	const ALONE = 'Open now: 3 titles (23 checks), waiting for Buffering to end at <t:1790000000:t>.';
+	assert.strictEqual(pace({ pausedUntil: AT, pausedReleases: false }), ALONE);
+	assert.strictEqual(pace({ open: 1, openChecks: 9, pausedUntil: AT, pausedReleases: false }), 'Open now: 1 title (9 checks), going out when Buffering ends at <t:1790000000:t>.');
+	assert.strictEqual(pace({ pausedUntil: AT, pausedReleases: false, rightsUntil: AT }), ALONE, 'the rights back by the hold\'s end');
+	assert.strictEqual(pace({ pausedUntil: AT, pausedReleases: false, rightsUntil: AT + 10 * MIN }), 'Open now: 3 titles (23 checks), each waiting for its rights, the first back <t:1790000600:R>.', 'the rights back after it');
+	for (const pausedReleases of [true, null, undefined]) {
+		assert.strictEqual(pace({ pausedUntil: AT, pausedReleases }), 'Open now: 3 titles (23 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.', String(pausedReleases));
+		assert.strictEqual(pace({ pausedUntil: AT, pausedReleases, rightsUntil: AT + 10 * MIN }), 'Open now: 3 titles (23 checks), the first going out 15 minutes after Buffering ends at <t:1790000000:t>.', String(pausedReleases));
+	}
+
+	const SINCE = AT;
+	const UNTIL = SINCE + 45 * MIN;
+	const line = (over) => leave.statusText(leaveAnswer({ leaving: true, since: SINCE, titles: 1, checks: 9, next: SINCE + 30 * MIN, open: 2, openChecks: 14, pausedUntil: UNTIL, ...over }), SINCE + 20 * MIN);
+	const LEFT = `${LEAVE_ICON} \`ZackPlex\` started leaving <t:1790000000:R>: 1 title (9 checks) sent, 2 open titles to go`;
+	assert.strictEqual(line({ pausedReleases: false }), `${LEFT}; Buffering pauses it until <t:1790002700:t>.`);
+	assert.strictEqual(line({ pausedReleases: false, rightsUntil: UNTIL }), `${LEFT}; Buffering pauses it until <t:1790002700:t>.`, 'the rights back by the hold\'s end');
+	assert.strictEqual(line({ pausedReleases: false, rightsUntil: UNTIL + MIN }), `${LEFT}, each waiting for its rights, the first back <t:1790002760:R>.`, 'the rights back after it');
+	assert.strictEqual(line({ pausedReleases: false, goalSent: true }), `${LEFT}; Buffering pauses it until <t:1790002700:t>. Its goal has gone out.`);
+	for (const pausedReleases of [true, null, undefined]) {
+		assert.strictEqual(line({ pausedReleases }), `${LEFT}; Buffering pauses it until <t:1790002700:t>, and the next title goes 15 minutes after that.`, String(pausedReleases));
+	}
+});
+
+test('leave sits after switch in the slash spec, help stays last, and the usage names it', () => {
+	const names = apmedia._internal.SUBCOMMANDS.map((s) => s.name);
+	assert.strictEqual(names[names.indexOf('switch') + 1], 'leave');
+	assert.strictEqual(names[names.length - 1], 'help');
+	assert.deepStrictEqual(apmedia._internal.SUBCOMMANDS.find((s) => s.name === 'leave'), {
+		name: 'leave', description: 'Owner: give up a slot, its open titles sent 4 an hour',
+		options: [{ name: 'slot', type: 'STRING', description: 'The slot to give up', required: true, autocomplete: true }]
+	});
+	assert.ok(apmedia.command.usage.includes('|switch|leave|help>'), apmedia.command.usage);
+	assert.strictEqual(apmedia._internal.HANDLERS.leave, require('../commands/apmedia.js/leave.js'));
+	assert.ok(!apmedia._internal.PUBLIC.has('leave'));
+});
+
+test('the help names leave in the OWNER block right after the apworld line, within an embed at any prefix', () => {
+	for (const p of ['!', '!!!!!']) {
+		const help = apmedia._internal.helpEmbed({ config: { commandPrefix: p } }).data.description;
+		const lines = help.split('\n');
+		const at = lines.indexOf(`> \`${p}apmedia apworld\`: The world file to install in Archipelago.`);
+		assert.ok(at > lines.indexOf('**\u{1F527} OWNER**') && lines.indexOf('**\u{1F527} OWNER**') > 0, p);
+		assert.strictEqual(lines[at + 1], `> \`${p}apmedia leave <slot>\`: Give up a slot: the bot sends its open titles itself, 4 an hour, hinted ones first.`, p);
+		assert.ok(help.length <= 4096, `${help.length} characters at ${p}`);
+	}
+});
+
+test('the owner\'s slot choices for leave are every slot, and a player\'s their own', async () => {
+	const { game } = use();
+	await apmedia.command.slash.autocomplete(focus(owner(), 'leave', 'slot', ''));
+	assert.deepStrictEqual(game.calls.find((c) => c[0] === 'slotNames'), ['slotNames', '', null]);
+	game.calls.length = 0;
+	await apmedia.command.slash.autocomplete(focus(ana(), 'leave', 'slot', 'za'));
+	assert.deepStrictEqual(game.calls.find((c) => c[0] === 'slotNames'), ['slotNames', 'za', ANA]);
 });
 
 // ---- autocomplete -----------------------------------------------------------------------------

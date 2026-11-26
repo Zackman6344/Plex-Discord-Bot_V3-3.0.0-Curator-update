@@ -2,6 +2,7 @@
 // title whose checkpoints a gap holds back (the ones /apmedia status counts) and up to five open titles
 // to watch next. The owner may name any slot; on someone else's the reply leaves out the commands the
 // game's sentences give, since redeem, ff, snackbar buy and switch take only the caller's own slots.
+// A title another player's collect checked says so, with the checkpoints it still has to earn.
 //
 //   !apmedia progress                     what to watch next on the only linked slot
 //   !apmedia progress <title>             one title in full
@@ -44,6 +45,12 @@ function heardLine(heard) {
 	return `> Heard through ${clock(heard.throughMs)}.`;
 }
 
+function collectLine(left) {
+	const n = Number(left) || 0;
+	if (n <= 0) return '> Another player\'s collect checked it.';
+	return `> Another player's collect checked it; ${n} ${n === 1 ? 'checkpoint is' : 'checkpoints are'} left to earn.`;
+}
+
 function waitingLine(w) {
 	const parts = [];
 	if (w.pending > 0) parts.push(`${common.plural(w.pending, 'check')} to send`);
@@ -70,7 +77,7 @@ function progressText(out, own = true) {
 	const s = out.standing;
 	const text = s.text || {};
 	const said = (sentence) => (own ? sentence : withoutCommands(sentence));
-	const lines = [`${ICONS[s.status] || ICONS.ready} ${common.bold(s.title)} on ${common.slot(out.slot)}${DOT}${duration(s.runtimeMs)}${DOT}${STATES[s.status] || s.status}`];
+	const lines = [`${ICONS[s.status] || ICONS.ready} ${common.bold(s.title)} on ${common.slot(out.slot)}${DOT}${duration(s.runtimeMs)}${DOT}${STATES[s.status] || s.status}${s.collected ? `${DOT}collected` : ''}`];
 	if (s.status === 'locked' && text.opener) lines.push(`> ${said(text.opener)}`);
 	const cp = s.checkpoints;
 	if (cp && cp.total > 0) {
@@ -78,6 +85,7 @@ function progressText(out, own = true) {
 			? `> Checkpoints: ${cp.earned} of ${cp.total} earned; the next is at ${duration(cp.next.atMs)}.`
 			: `> Checkpoints: ${cp.total} of ${cp.total} earned.`);
 	}
+	if (s.collected) lines.push(collectLine(s.collectedLeft));
 	if (s.tracks) lines.push(`> Tracks: ${s.tracks.done} of ${s.tracks.total} done.`);
 	if (s.heard) {
 		lines.push(heardLine(s.heard));

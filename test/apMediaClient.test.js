@@ -23,7 +23,7 @@ const { ArchipelagoClient, CLIENT_VERSION } = require('../helpers/archipelagoCli
 const dataCache = require('../helpers/archipelagoData.js');
 const contracts = require('../helpers/apMediaContracts.js');
 const logger = require('../helpers/logger.js');
-const { startApMediaServer } = require('./helpers/apMediaServer.js');
+const { startApMediaServer, connectRaw } = require('./helpers/apMediaServer.js');
 const { waitFor } = require('./helpers/apServer.js');
 
 const PLEX = 1;
@@ -35,7 +35,7 @@ const item = (id, location = -2, player = 0, flags = 1) => ({ item: id, location
 // Every event the client can raise, in the order it raised them.
 function record(client) {
 	const events = [];
-	for (const name of ['connected', 'items', 'checked', 'invalid', 'fatal', 'orphaned', 'stale']) {
+	for (const name of ['connected', 'items', 'checked', 'invalid', 'fatal', 'orphaned', 'stale', 'scouted']) {
 		client.on(name, (payload) => events.push({ name, payload }));
 	}
 	return events;
@@ -440,6 +440,87 @@ test('RoomUpdate: nothing checked raises nothing, and the base still reads the p
 	assert.deepStrictEqual(named(events, 'checked'), [{ ids: [loc(2)] }]);
 	assert.ok(client.checkedLocations.has(loc(2)) && !client.missingLocations.has(loc(2)));
 	assert.strictEqual(client.lookupTables().playerName(PLEX), 'Zack (afk)');
+});
+
+// --- a scout and a room line (wave 3) ------------------------------------------------------
+
+test('scout() sends one LocationScouts of the missing locations it is given, with create_as_hint 0, and LocationInfo comes back as scouted', async (t) => {
+	const server = await serve(t, {
+		locations: { [PLEX]: [loc(1), loc(2), loc(3)] },
+		checked: { [PLEX]: [loc(1)] },
+		placements: { [loc(2)]: { item: 77, player: 2, flags: 1 } },
+	});
+	const { client, events } = connect(t, server);
+	await waitFor(() => client.isReady && client.inventoryKnown, 'the connection');
+	assert.strictEqual(client.scout([loc(1), loc(2), String(loc(2)), loc(3), loc(99), 'x']), true);
+	await waitFor(() => named(events, 'scouted').length === 1, 'the LocationInfo');
+	assert.deepStrictEqual(server.received.filter((p) => p.cmd === 'LocationScouts'), [{ cmd: 'LocationScouts', locations: [loc(2), loc(3)], create_as_hint: 0 }]);
+	assert.deepStrictEqual(named(events, 'scouted')[0].locations.map(({ item, location, player, flags }) => [item, location, player, flags]), [
+		[77, loc(2), 2, 1],
+		[0, loc(3), PLEX, 0],
+	]);
+	assert.strictEqual(client.scout([loc(1), loc(99)]), true, 'nothing missing to ask about, and nothing sent');
+	assert.strictEqual(client.scout(new Set([loc(3)])), true);
+	await waitFor(() => named(events, 'scouted').length === 2, 'the second LocationInfo');
+	assert.deepStrictEqual(server.received.filter((p) => p.cmd === 'LocationScouts').map((p) => p.locations), [[loc(2), loc(3)], [loc(3)]]);
+});
+
+test('scout() sends nothing while not connected, and a LocationInfo without a list reads as an empty one', async () => {
+	const { client, sent, events } = offline();
+	assert.strictEqual(client.scout([loc(1)]), false);
+	assert.deepStrictEqual(sent, []);
+	await feed(client, [{ cmd: 'LocationInfo' }, { cmd: 'LocationInfo', locations: 'x' }]);
+	assert.deepStrictEqual(named(events, 'scouted'), [{ locations: [] }, { locations: [] }]);
+});
+
+test('the stand-in room closes a socket that scouts a location outside its world, as MultiServer does, and handles nothing after it in the frame', async (t) => {
+	const server = await serve(t, { locations: { [PLEX]: [loc(1), loc(2)] } });
+	const { client } = connect(t, server);
+	await waitFor(() => client.isReady, 'the connection');
+	const watcher = await connectRaw(server.port, { name: 'Watcher', game: 'ChecksFinder' });
+	t.after(() => watcher.close());
+	client.socket.send(JSON.stringify([
+		{ cmd: 'LocationScouts', locations: [loc(1), loc(55)], create_as_hint: 0 },
+		{ cmd: 'LocationChecks', locations: [loc(2)] },
+	]));
+	await waitFor(() => watcher.packets.some((p) => p.type === 'Part'), 'the Part line');
+	assert.ok(!server.checkedOf(PLEX).has(loc(2)), 'the checks behind the scout were dropped');
+	assert.ok(!server.frames.some((f) => f.packets.some((p) => p.cmd === 'LocationInfo')));
+});
+
+test('say() sends one Say of printable ASCII cut to 400 characters, and refuses a text the server would run as a command', async (t) => {
+	const server = await serve(t);
+	const { client } = connect(t, server);
+	assert.strictEqual(client.say('Too early.'), false, 'not connected yet');
+	await waitFor(() => client.isReady, 'the connection');
+	assert.strictEqual(client.say('Leaving this seed: the bot sends my open titles\' checks itself now.'), true);
+	assert.strictEqual(client.say('x'.repeat(450)), true);
+	const ch = (code) => String.fromCharCode(code);
+	const refused = ['!hint', ' !hint', '"!hint"', '\'!release\'', `${ch(92)}!release`, `two${ch(10)}lines`, `a${ch(9)}b`, `bell${ch(7)}`, `caf${ch(0xe9)}`, '', '   ', null, 42];
+	for (const text of refused) assert.strictEqual(client.say(text), false, JSON.stringify(text));
+	await waitFor(() => server.said.length === 2, 'the two lines');
+	assert.deepStrictEqual(server.received.filter((p) => p.cmd === 'Say').map((p) => p.text), [
+		'Leaving this seed: the bot sends my open titles\' checks itself now.',
+		'x'.repeat(400),
+	]);
+	assert.deepStrictEqual(server.said.map(({ slot, command }) => [slot, command]), [[PLEX, false], [PLEX, false]]);
+});
+
+test('the stand-in room broadcasts a Say as chat to every client but a NoText one, as MultiServer does', async (t) => {
+	const server = await serve(t, { slots: [{ name: SLOT, game: contracts.GAME }, { name: 'Watcher', game: 'ChecksFinder', alias: 'Wat' }] });
+	const { client } = connect(t, server);
+	await waitFor(() => client.isReady, 'the connection');
+	const watcher = await connectRaw(server.port, { name: 'Watcher', game: 'ChecksFinder' });
+	t.after(() => watcher.close());
+	watcher.socket.send(JSON.stringify([{ cmd: 'Say', text: 'hello room' }, { cmd: 'Say', text: '!hint Sword' }]));
+	await waitFor(() => server.said.length === 2, 'the two lines');
+	assert.deepStrictEqual(server.said, [{ slot: 2, text: 'hello room', command: false }, { slot: 2, text: '!hint Sword', command: true }]);
+	await waitFor(() => watcher.packets.filter((p) => p.type === 'Chat').length === 2, 'the chat lines');
+	assert.deepStrictEqual(watcher.packets.filter((p) => p.type === 'Chat').map((p) => [p.data[0].text, p.message, p.slot]), [
+		['Wat (Watcher): hello room', 'hello room', 2],
+		['Wat (Watcher): !hint Sword', '!hint Sword', 2],
+	]);
+	assert.ok(!server.frames.some((f) => f.to === server.clientsOn(PLEX)[0].id && f.packets.some((p) => p.type === 'Chat')), 'the game client carries NoText');
 });
 
 // --- what the server refuses --------------------------------------------------------------

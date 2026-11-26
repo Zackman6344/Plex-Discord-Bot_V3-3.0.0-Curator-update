@@ -4,6 +4,11 @@
 // open with a Hinted block: every title somebody waits on, whatever its state, with what they
 // wait for and a strict gap that holds it. Long lists are paged behind buttons only the asker can
 // turn.
+//
+// A title another player's collect checked says so, with the checkpoints it still has to earn. With
+// the waiting switch on, the slot's own player's slash list (a private reply) marks each open title
+// that holds other players' key items: how many and for whom, never which item. The game decides
+// who sees marks from the asker handed to it; a prefix reply is public, so it hands none.
 
 const common = require('./common.js');
 
@@ -11,6 +16,12 @@ const WHICH = Object.freeze(['ready', 'locked', 'done']);
 const HINTED_VIEWS = new Set(['ready', 'locked']);
 const STATE = Object.freeze({ ready: 'open', locked: 'locked', done: 'done' });
 const HINTS_SHOWN = 3;
+const PLAYERS_SHOWN = 3;
+const KEY = '\u{1F511}';
+const WAITING_NOTES = Object.freeze({
+	pending: () => `${KEY} What other players wait on in your titles shows once the room answers: ask again in a moment.`,
+	offline: (res) => `${KEY} What other players wait on shows once ${common.slot(res.slot)} is connected.`,
+});
 const VIEW = Object.freeze({
 	ready: 'Ready to watch or hear now:',
 	locked: 'Locked until an item from the multiworld opens them:',
@@ -54,18 +65,31 @@ function opener(row) {
 	return ` \u00B7 opened by ${common.esc(row.unit)}${row.step > 1 ? ` (the ${common.ordinal(row.step)})` : ''}`;
 }
 
+function collected(row) {
+	const left = Number(row.left) || 0;
+	return left > 0 ? ` \u00B7 collected, ${common.plural(left, 'checkpoint')} left` : ' \u00B7 collected';
+}
+
+/** How many key items, and for whom, three named at most: a ready row's mark and the end of status's summary line. */
+function waitingText(waiting) {
+	const players = Array.isArray(waiting.players) ? waiting.players : [];
+	return `${common.plural(waiting.items, 'key item')} for ${common.named(players.slice(0, PLAYERS_SHOWN).map(common.slot), players.length)}`;
+}
+
 function rowLine(row, group, which) {
 	let label = row.title;
 	// The heading names the show already.
 	if (row.kind === 'episode' && group.kind === 'show' && label.startsWith(`${group.name} `)) label = label.slice(group.name.length + 1);
 	let line = `\u2022 ${common.esc(label)}${songsText(row.songs)} \u00B7 ${row.runtime}`;
 	if (row.tracks && row.tracks.done > 0) line += ` \u00B7 ${row.tracks.done} of ${row.tracks.total} tracks`;
+	if (row.collected) line += collected(row);
 	if (which === 'locked' && row.unit) line += opener(row);
 	if (row.hinted) {
 		const who = (row.hintedFor || []).map(common.slot);
 		line += ` \u00B7 \u{1F4A1} ${who.length ? `hinted for ${who.join(', ')}` : 'hinted'}`;
 	}
 	if (row.expiredUntil) line += ` \u00B7 \u26D4 Rights expired until ${stamp(row.expiredUntil)}`;
+	if (row.waiting) line += ` \u00B7 ${KEY} ${waitingText(row.waiting)}`;
 	return line;
 }
 
@@ -81,6 +105,7 @@ function hintText(h) {
 /** One title of the Hinted block, from list()'s `hinted` row. */
 function hintRow(row) {
 	let line = `\u2022 ${common.esc(row.title)} \u00B7 ${STATE[row.status] || row.status}`;
+	if (row.collected) line += collected(row);
 	if (row.status === 'locked' && row.unit) line += opener(row);
 	const hints = Array.isArray(row.hints) ? row.hints : [];
 	if (hints.length) line += ` \u00B7 ${common.named(hints.slice(0, HINTS_SHOWN).map(hintText), hints.length)}`;
@@ -93,6 +118,8 @@ function listPages(res) {
 	const head = [res.message, `**${VIEW[res.which] || VIEW.ready}**`];
 	// Buffering holds whatever any title earns, so it heads every page.
 	if (res.buffering) head.splice(1, 0, `\u23F3 Buffering: ${common.plural(res.buffering.held, 'check')} held until ${stamp(res.buffering.until)}.`);
+	const note = WAITING_NOTES[res.waitingNote];
+	if (note) head.splice(1, 0, note(res));
 	const hinted = HINTED_VIEWS.has(res.which) && Array.isArray(res.hinted) && res.hinted.length
 		? [{ title: `**\u{1F4A1} Hinted** (${res.hinted.length})`, rows: res.hinted.map(hintRow) }]
 		: [];
@@ -114,9 +141,9 @@ async function run(ctx) {
 	if (!WHICH.includes(which)) return ctx.say(`Show which titles? ${WHICH.map((w) => `\`${w}\``).join(', ')}.`);
 	const r = common.slotFor(ctx, input.slot, { others: true });
 	if (!r.ok) return ctx.say(r.message);
-	const res = ctx.game.list(r.key, which);
+	const res = ctx.game.list(r.key, which, { waitingFor: common.isSlash(ctx) ? ctx.userId : null });
 	if (!res.ok) return ctx.say(res.message);
 	return common.sendPages(ctx, listPages(res));
 }
 
-module.exports = { names: ['list'], run, listPages, rowLine, hintRow };
+module.exports = { names: ['list'], run, listPages, rowLine, hintRow, waitingText };

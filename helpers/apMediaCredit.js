@@ -170,6 +170,15 @@ function entryLocations(entry) {
 	return { main: info.main.slice(), checkpoints: info.checkpoints.map((cp) => ({ ...cp })), durationMs: info.durationMs };
 }
 
+/**
+ * One hit per track of an album or playlist part (a book's per part), in tr order. hitsFor by a
+ * track's ratingKey cannot stand in: it hands back the hits of every entry that holds the key.
+ * @returns {object[]} a new array of the entry's frozen hits; empty for a movie or an episode
+ */
+function trackHits(entry) {
+	return entry && typeof entry === 'object' ? derive(entry).positions.slice() : [];
+}
+
 function push(map, key, value) {
 	const was = map.get(key);
 	if (!was) map.set(key, [value]);
@@ -751,6 +760,50 @@ function idSet(checked) {
 	return set;
 }
 
+// Buffer.from reads any text as base64 ('not base64!' gives 6 bytes), so a stored own is tested first.
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+/**
+ * The location ids of the band BASE_ID + 1..MAX_CHECKS as a base64 bitset: BASE_ID + j sets bit
+ * (j - 1) mod 8, least significant first, of byte floor((j - 1) / 8), so 60,000 ids take 7,500 bytes,
+ * 10,000 characters. Ids outside the band are left out and trailing zero bytes trimmed: the empty
+ * set packs to ''.
+ * @param {Iterable<number|string>} ids a Set or an array
+ * @returns {string}
+ */
+function packIds(ids) {
+	const bytes = Buffer.alloc(Math.ceil(contracts.MAX_CHECKS / 8));
+	let used = 0;
+	for (const value of ids instanceof Set || Array.isArray(ids) ? ids : []) {
+		const id = idOf(value);
+		const j = id === null ? 0 : id - contracts.BASE_ID;
+		if (j < 1 || j > contracts.MAX_CHECKS) continue;
+		const at = (j - 1) >> 3;
+		bytes[at] |= 1 << ((j - 1) & 7);
+		used = Math.max(used, at + 1);
+	}
+	return bytes.subarray(0, used).toString('base64');
+}
+
+/**
+ * The ids packIds packed; anything that is not base64 reads as the empty set.
+ * @param {*} text
+ * @returns {Set<number>}
+ */
+function unpackIds(text) {
+	const out = new Set();
+	if (typeof text !== 'string' || !BASE64.test(text)) return out;
+	const bytes = Buffer.from(text, 'base64');
+	for (let at = 0; at < bytes.length; at++) {
+		if (!bytes[at]) continue;
+		for (let bit = 0; bit < 8; bit++) {
+			const j = at * 8 + bit + 1;
+			if (bytes[at] & (1 << bit) && j <= contracts.MAX_CHECKS) out.add(contracts.BASE_ID + j);
+		}
+	}
+	return out;
+}
+
 function hasId(set, id) {
 	return set.has(id) || set.has(String(id));
 }
@@ -831,6 +884,7 @@ module.exports = {
 	indexSlot,
 	wholeHit,
 	entryLocations,
+	trackHits,
 	hitsFor,
 	hitsForMetadata,
 	locationsFor,
@@ -850,5 +904,7 @@ module.exports = {
 	entryDone,
 	progress,
 	entryStatus,
+	packIds,
+	unpackIds,
 	parseDuration,
 };

@@ -46,7 +46,7 @@ const BINDING_FIELDS = new Set([
 	'key', 'watchId', 'slot', 'userId', 'boundAt', 'boundBy', 'seedName', 'state', 'stateDetail',
 	'pending', 'banked', 'redeemed', 'wildUsed', 'goalSent', 'announce', 'welcomed', 'lastCredit', 'lastTarget', 'heard',
 	'itemsSeen', 'held', 'holdUntil', 'holdMs', 'expired', 'armed', 'speedRestore', 'ffUsed', 'rcUsed', 'snackSpent',
-	'bought', 'trades', 'told', 'switches',
+	'bought', 'trades', 'told', 'switches', 'own', 'ownNoted', 'ownSeed', 'ownAt', 'leave', 'plexLists',
 ]);
 const SWITCH_NAME = /^[a-z]{1,16}$/;
 const SWITCHES_MAX = 16;
@@ -67,6 +67,13 @@ const ACCOUNT_FIELDS = new Set(['userId', 'accountId', 'name', 'linkedAt', 'link
 const MARK_FIELDS = new Set(['accountId', 'newestViewedAt', 'seen']);
 const ARCHIVE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ARCHIVE_MAX = 20;
+// apMediaCredit.packIds of the whole location band (60,000 ids, 7,500 bytes).
+const OWN_MAX = 10000;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const PLAYLIST_ID = /^\d{1,20}$/;
+const PLAYLIST_TITLE_MAX = 100;
+const PLAYLIST_ERROR_MAX = 40;
+const PLAYLIST_SKIP_MAX = 200;
 
 function clone(value) {
 	return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -258,6 +265,57 @@ function speedRestoreOf(value) {
 	return { kind: 'speed', workId, previous, until };
 }
 
+/** The slot's own checks as apMediaCredit.packIds wrote them; '' is a known own with nothing in it, null unknown. */
+function ownOf(value) {
+	return typeof value === 'string' && value.length <= OWN_MAX && BASE64.test(value) ? value : null;
+}
+
+/** A polite exit in progress: {at, by, next, titles, checks, said, idle, seed}, or null; seed null is no tag. */
+function leaveOf(value) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+	const at = Number(value.at);
+	if (!Number.isFinite(at) || at <= 0) return null;
+	return {
+		at,
+		by: textOrNull(value.by),
+		next: timeOf(value.next) ?? at,
+		titles: countOf(value.titles),
+		checks: countOf(value.checks),
+		said: value.said === true,
+		idle: value.idle === true,
+		seed: textOrNull(value.seed),
+	};
+}
+
+function cut(value, max) {
+	return typeof value === 'string' && value ? [...value].slice(0, max).join('') : null;
+}
+
+/** One Plex playlist the bot keeps, or null for a list that holds no id, no triedAt and no ownCheck. */
+function playlistOf(value) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+	const raw = typeof value.id === 'string' || typeof value.id === 'number' ? String(value.id) : '';
+	const id = PLAYLIST_ID.test(raw) ? raw : null;
+	const triedAt = timeOf(value.triedAt);
+	const ownCheck = value.ownCheck === true;
+	if (id === null && triedAt === null && !ownCheck) return null;
+	return { id, count: countOf(value.count), title: cut(value.title, PLAYLIST_TITLE_MAX), triedAt, ownCheck };
+}
+
+/** The slot's Plex playlists (I18): {watch, listen, skip, at, error, failures, removing}, or null. */
+function plexListsOf(value) {
+	if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+	return {
+		watch: playlistOf(value.watch),
+		listen: playlistOf(value.listen),
+		skip: idList(value.skip).slice(0, PLAYLIST_SKIP_MAX),
+		at: timeOf(value.at),
+		error: cut(value.error, PLAYLIST_ERROR_MAX),
+		failures: countOf(value.failures),
+		removing: value.removing === true,
+	};
+}
+
 function boughtOf(value) {
 	const v = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 	return { fastForward: countOf(v.fastForward), remoteControl: countOf(v.remoteControl) };
@@ -391,6 +449,14 @@ function shapeBinding(input, now) {
 		trades: countOf(input.trades),
 		told: toldOf(input.told, now()),
 		switches: switchesOf(input.switches),
+		own: ownOf(input.own),
+		ownNoted: idList(input.ownNoted),
+		// The seed own was seeded on and the lastCredit.at it is in step with; null is no tag. Code
+		// that keeps no own (a rollback) changes neither, so the game finds such an own out of date.
+		ownSeed: textOrNull(input.ownSeed),
+		ownAt: timeOf(input.ownAt),
+		leave: leaveOf(input.leave),
+		plexLists: plexListsOf(input.plexLists),
 		...extras(input, BINDING_FIELDS),
 	};
 }

@@ -113,7 +113,7 @@ test('a new binding gets every default and is keyed by watch and lower-cased slo
 		goalSent: false, announce: true, welcomed: false, lastCredit: null, lastTarget: null, heard: {},
 		itemsSeen: null, held: [], holdUntil: null, holdMs: 0, expired: {}, armed: [], speedRestore: null,
 		ffUsed: 0, rcUsed: 0, snackSpent: 0, bought: { fastForward: 0, remoteControl: 0 }, trades: 0,
-		told: { titles: {}, songsAt: null, episodesAt: null }, switches: {},
+		told: { titles: {}, songsAt: null, episodesAt: null }, switches: {}, own: null, ownNoted: [], ownSeed: null, ownAt: null, leave: null, plexLists: null,
 	});
 	assert.strictEqual(apStore.bindingKey(2, 'ZACK'), '2::zack');
 	assert.deepStrictEqual(store.bindings.find(2, 'zack'), b);
@@ -291,6 +291,96 @@ test('a locked title played under strict before any line told of it keeps how fa
 	assert.deepStrictEqual(b.told.titles, { 'movie|rk:11': { locked: [300000, 0, c.t] } });
 	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store;
 	assert.deepStrictEqual(reopened.bindings.get(b.key).told.titles, b.told.titles);
+});
+
+// Wave 3: own (I24), ownNoted, leave (I31) and plexLists (I18).
+test('own keeps a base64 bitset of at most 10,000 characters, the empty one included, and ownNoted is an id list', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	for (const bad of ['not base64!', 'A'.repeat(10001), 42, {}, ['AQ=='], 'AQ=\r\n', true]) {
+		assert.strictEqual(store.bindings.put(binding({ own: bad })).own, null, String(bad).slice(0, 20));
+	}
+	assert.strictEqual(store.bindings.put(binding({ own: '' })).own, '', 'nothing checked yet is a known own');
+	assert.strictEqual(store.bindings.put(binding({ own: 'A'.repeat(10000) })).own, 'A'.repeat(10000));
+	const b = store.bindings.put(binding({ own: 'AQ==', ownNoted: [1347000001, '1347000002', 1347000001, -1, 'x', 1.5, null] }));
+	assert.deepStrictEqual([b.own, b.ownNoted], ['AQ==', [1347000001, 1347000002]]);
+	assert.deepStrictEqual(store.bindings.put(binding({ ownNoted: 'AQ==' })).ownNoted, []);
+	store.bindings.put(b);
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store;
+	assert.deepStrictEqual([reopened.bindings.get(b.key).own, reopened.bindings.get(b.key).ownNoted], ['AQ==', [1347000001, 1347000002]]);
+});
+
+test('ownSeed and ownAt keep the seed and the credit time own was last in step with, and junk reads as no tag', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	const b = store.bindings.put(binding({ own: 'AQ==', ownSeed: 'Seed_PLEX', ownAt: c.t }));
+	assert.deepStrictEqual([b.ownSeed, b.ownAt], ['Seed_PLEX', c.t]);
+	assert.deepStrictEqual([store.bindings.put(binding({ ownSeed: '', ownAt: -1 })).ownSeed, store.bindings.put(binding({ ownAt: 'soon' })).ownAt], [null, null]);
+	assert.strictEqual(store.bindings.put(binding({ ownAt: 0 })).ownAt, 0, 'a seed with no credit yet');
+	assert.strictEqual(store.bindings.put(binding({ ownSeed: 7 })).ownSeed, '7');
+	store.bindings.put(b);
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store;
+	assert.deepStrictEqual([reopened.bindings.get(b.key).ownSeed, reopened.bindings.get(b.key).ownAt], ['Seed_PLEX', c.t]);
+});
+
+test('leave keeps its state and repairs a hand edit: titles and checks count only whole numbers above 0', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	const leave = { at: c.t, by: OWNER, next: c.t + 900000, titles: 2, checks: 15, said: true, idle: false, seed: 'Seed_PLEX' };
+	const b = store.bindings.put(binding({ leave }));
+	assert.deepStrictEqual(b.leave, leave);
+	for (const bad of [-3, 12.5, 'x']) {
+		const shaped = store.bindings.put(binding({ leave: { ...leave, titles: bad, checks: bad } })).leave;
+		assert.deepStrictEqual([shaped.titles, shaped.checks], [0, 0], String(bad));
+	}
+	assert.deepStrictEqual(store.bindings.put(binding({ leave: { at: c.t, next: 'later', said: 'yes', idle: 1, by: 42 } })).leave,
+		{ at: c.t, by: '42', next: c.t, titles: 0, checks: 0, said: false, idle: false, seed: null }, 'no seed: a leave with no tag');
+	for (const bad of [{ at: 0 }, { at: -1 }, { at: 'soon' }, {}, [], 'leaving', true, null]) {
+		assert.strictEqual(store.bindings.put(binding({ leave: bad })).leave, null, JSON.stringify(bad));
+	}
+	store.bindings.put(b);
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store;
+	assert.deepStrictEqual(reopened.bindings.get(b.key).leave, leave);
+});
+
+test('plexLists keeps its lists, skip, times, error and flags, reads a list holding nothing as none, and drops junk', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	const plexLists = {
+		watch: { id: '9001', count: 3, title: 'Zack Watch', triedAt: null, ownCheck: false },
+		listen: { id: null, count: 0, title: null, triedAt: c.t, ownCheck: false },
+		skip: [23004, '23005', 23004, -1, 'x'],
+		at: c.t,
+		error: 'HTTP_503',
+		failures: 2,
+		removing: true,
+	};
+	const b = store.bindings.put(binding({ plexLists }));
+	assert.deepStrictEqual(b.plexLists, { ...plexLists, skip: [23004, 23005] });
+	const ownCheck = { id: null, count: 0, title: null, triedAt: null, ownCheck: true };
+	assert.deepStrictEqual(store.bindings.put(binding({ plexLists: { watch: ownCheck } })).plexLists,
+		{ watch: ownCheck, listen: null, skip: [], at: null, error: null, failures: 0, removing: false });
+	const junk = store.bindings.put(binding({
+		plexLists: {
+			watch: { id: 'abc', count: -1, title: 'x'.repeat(130), triedAt: 'soon', ownCheck: 'yes' },
+			listen: { id: 9002, count: 2.5, title: 7, triedAt: c.t, ownCheck: false },
+			skip: Array.from({ length: 230 }, (_, i) => 30000 + i),
+			at: 'x',
+			error: 'E'.repeat(60),
+			failures: 'x',
+			removing: 'yes',
+		},
+	})).plexLists;
+	assert.deepStrictEqual(junk.watch, null, 'no id, no triedAt and no ownCheck: no list');
+	assert.deepStrictEqual(junk.listen, { id: '9002', count: 0, title: null, triedAt: c.t, ownCheck: false });
+	assert.strictEqual(junk.skip.length, 200);
+	assert.deepStrictEqual([junk.at, junk.error, junk.failures, junk.removing], [null, 'E'.repeat(40), 0, false]);
+	assert.strictEqual(store.bindings.put(binding({ plexLists: { watch: { id: '1'.repeat(21), title: 'y'.repeat(130) } } })).plexLists.watch, null);
+	assert.strictEqual(store.bindings.put(binding({ plexLists: { watch: { id: '12', title: 'y'.repeat(130) } } })).plexLists.watch.title, 'y'.repeat(100));
+	for (const bad of [null, 'lists', [], 5]) assert.strictEqual(store.bindings.put(binding({ plexLists: bad })).plexLists, null, String(bad));
+	store.bindings.put(b);
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store;
+	assert.deepStrictEqual(reopened.bindings.get(b.key).plexLists, b.plexLists);
 });
 
 test('told forgets a line told or a reach written more than 7 days ago and keeps the 500 most recent titles', () => {

@@ -72,6 +72,29 @@ test('progressText: no checkpoint line without checkpoints; heard lines without 
 	assert.ok(!open.includes('It opens'));
 });
 
+// The owner's slot= reads a friend's progress too, so the line names no reader.
+test('progressText: a title another player\'s collect checked says so after its checkpoints, with how many are left to earn', () => {
+	const head = (status, word) => `${status} **The Matrix (1999)** on \`Zack\`${DOT}${formatDuration(8160000)}${DOT}${word}${DOT}collected`;
+	const lines = (left, over = {}) => progress.progressText({ slot: 'Zack', standing: standing({ collected: true, collectedLeft: left, ...over }) }).split('\n');
+	assert.deepStrictEqual(lines(3), [
+		head('\u{1F513}', 'open'),
+		`> Checkpoints: 2 of 8 earned; the next is at ${formatDuration(2700000)}.`,
+		'> Another player\'s collect checked it; 3 checkpoints are left to earn.',
+	]);
+	assert.deepStrictEqual(lines(1).slice(2), ['> Another player\'s collect checked it; 1 checkpoint is left to earn.']);
+	assert.deepStrictEqual(lines(0, { status: 'done', checkpoints: { total: 8, earned: 8, next: null } }), [
+		head('\u2705', 'done'),
+		'> Checkpoints: 8 of 8 earned.',
+		'> Another player\'s collect checked it.',
+	]);
+	assert.deepStrictEqual(lines(0, { checkpoints: { total: 0, earned: 0, next: null }, tracks: { done: 4, total: 4 } }).slice(1), [
+		'> Another player\'s collect checked it.',
+		'> Tracks: 4 of 4 done.',
+	], 'before the tracks, where the checkpoints line would be');
+	const own = progress.progressText({ slot: 'Zack', standing: standing({ collected: false, collectedLeft: null }) });
+	assert.ok(!own.includes('collect'), own);
+});
+
 test('picksText: one line per kind of pick, the count and the footer', () => {
 	const picks = [
 		standing({ title: 'Gap', heard: { throughMs: 600000, furthestMs: 2617000, gap: { fromMs: 600000, toMs: 1127000 }, heldBack: [{ atMs: 900000 }] } }),

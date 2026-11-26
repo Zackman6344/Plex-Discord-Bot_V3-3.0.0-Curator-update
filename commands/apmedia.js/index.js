@@ -2,8 +2,9 @@
 //
 // This file holds the slash spec, autocomplete, the sub-help and the dispatch. The subcommands
 // live in yaml.js, apworld.js, account.js, link.js, unlink.js, retry.js, status.js, list.js,
-// progress.js, check.js, redeem.js, ff.js, snackbar.js, announce.js and switch.js, each exporting
-// { names, run(ctx) }, and are required explicitly so a stray file can never become a subcommand.
+// progress.js, check.js, redeem.js, ff.js, snackbar.js, announce.js, switch.js and leave.js, each
+// exporting { names, run(ctx) }, and are required explicitly so a stray file can never become a
+// subcommand.
 // helpers/apMediaGame.js does the work and trusts its caller, so every permission check is made
 // here, before it is called.
 //
@@ -34,6 +35,7 @@ const ff = require('./ff.js');
 const snackbar = require('./snackbar.js');
 const announce = require('./announce.js');
 const switches = require('./switch.js');
+const leave = require('./leave.js');
 
 const EPHEMERAL = 64;
 const CONTENT_MAX = 2000;
@@ -42,11 +44,11 @@ const MAX_CHOICES = 25;
 // The world file is for the owner to pass on; everything else is about one person's slot or account.
 const PUBLIC = new Set(['apworld']);
 // Where the owner may name anybody's slot; redeem, ff, snackbar and announce are the bound player's own.
-const OTHERS = new Set(['unlink', 'retry', 'status', 'list', 'progress', 'check']);
+const OTHERS = new Set(['unlink', 'retry', 'status', 'list', 'progress', 'check', 'leave']);
 
 // No prototype: `!apmedia constructor` would otherwise find Object and throw instead of answering.
 const HANDLERS = Object.create(null);
-for (const mod of [yaml, apworld, account, link, unlink, retry, status, list, progress, check, redeem, ff, snackbar, announce, switches]) {
+for (const mod of [yaml, apworld, account, link, unlink, retry, status, list, progress, check, redeem, ff, snackbar, announce, switches, leave]) {
 	for (const name of mod.names) HANDLERS[name] = mod;
 }
 
@@ -169,6 +171,7 @@ const SUBCOMMANDS = [
 			{ name: 'on', type: 'BOOLEAN', description: 'On or off (empty: show it)' },
 			SLOT(ONE_SLOT)
 		] },
+	{ name: 'leave', description: 'Owner: give up a slot, its open titles sent 4 an hour', options: [SLOT('The slot to give up', true)] },
 	{ name: 'help', description: 'Every /apmedia command, shown only to you' }
 ];
 
@@ -251,6 +254,7 @@ function helpEmbed(bot) {
 			'**\u{1F527} OWNER**\n' +
 			`> \`${p}apmedia account [@user <plex name|id|none>] [shared=yes]\`: The server's Plex accounts by DM, or link one to someone; they accept with a button before anything is read. An account somebody else has needs shared=yes.\n` +
 			`> \`${p}apmedia apworld\`: The world file to install in Archipelago.\n` +
+			`> \`${p}apmedia leave <slot>\`: Give up a slot: the bot sends its open titles itself, 4 an hour, hinted ones first.\n` +
 			`> \`${p}apmedia link <slot> @user\` / \`${p}apmedia yaml for=@user ...\`: Do it for someone else.`
 		);
 }
@@ -359,7 +363,7 @@ function unknownText(p, word) {
 module.exports = {
 	name: 'apmedia',
 	command: {
-		usage: '<yaml|apworld|account|link|unlink|retry|status|list|progress|check|redeem|ff|snackbar|announce|switch|help>',
+		usage: '<yaml|apworld|account|link|unlink|retry|status|list|progress|check|redeem|ff|snackbar|announce|switch|leave|help>',
 		description: 'Plex Media: your Plex to-watch list as an Archipelago game. Type "!apmedia ?" for more help.',
 		slash: {
 			description: 'Plex Media: your Plex to-watch list as an Archipelago game',

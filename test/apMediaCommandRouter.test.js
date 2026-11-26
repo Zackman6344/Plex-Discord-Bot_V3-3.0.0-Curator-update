@@ -2,7 +2,7 @@
 //
 // What has to hold: the dispatcher defers /apmedia privately for every subcommand but apworld, so
 // the first reply already lands where nobody else sees it; an apmedia:page:, apmedia:consent:,
-// apmedia:decline:, apmedia:unlink: or apmedia:send: click is answered by
+// apmedia:decline:, apmedia:unlink:, apmedia:send: or apmedia:leave: click is answered by
 // helpers/apMediaButtons.js after the !ap next pages and before tagInference, and a click that is
 // not one of its own goes on to the next handler as before.
 //
@@ -144,6 +144,12 @@ test('apmedia decline, unlink and send clicks are answered by the same handler, 
 	const someoneElse = button(`apmedia:decline:100000000000000002.${(1791500000000).toString(36)}`);
 	await dispatch(someoneElse);
 	assert.deepStrictEqual(someoneElse.calls, privately('Only <@100000000000000002> can answer this.'));
+});
+
+test('an apmedia leave click is answered by the same handler, privately', async () => {
+	const leave = button('apmedia:leave:gone:go');
+	await dispatch(leave);
+	assert.deepStrictEqual(leave.calls, [['reply', { content: 'This question has expired: `/apmedia leave` asks again.', flags: EPHEMERAL, allowedMentions: { parse: [] } }]]);
 });
 
 test('the !ap next pages still answer first, and their ids are not taken for apmedia ones', async () => {

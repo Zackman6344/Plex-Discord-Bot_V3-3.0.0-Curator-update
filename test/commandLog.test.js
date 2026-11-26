@@ -268,3 +268,48 @@ test('text typed into autocomplete rides on the next slash invocation of that co
         'play x', 'play a/rogue-protocol', 'play a/rogue-protocol [typed "rouge prot"]', 'play a/rogue-protocol', 'play a/old'
     ].sort(), 'not on prefix or for another user; not when the args already hold it; gone after two minutes');
 });
+
+// ---- waiting-on marks ------------------------------------------------------------------------
+// A ready list row's mark and the status line that sums them say which of a slot's locations hold
+// another player's key item, a peek the owner allowed only in that player's private replies.
+
+const KEY = String.fromCodePoint(0x1F511);
+const MARKED_ROW = `\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 ${KEY} 2 key items for \`Link\` and \`Zelda\``;
+const SUMMARY = `> ${KEY} Other players wait on 3 of your open titles: 5 key items for \`Link\` and \`Zelda\`.`;
+const NOT_LOGGED = '[waiting-on marks not logged]';
+
+test('a line that shows a waiting-on mark is logged as a placeholder, and the lines around it as they were', () => {
+    const id = commandLog.startInvocation({ command: 'apmedia', path: 'slash', args: 'list' });
+    const page = { type: 1, components: [{ type: 2, style: 2, custom_id: 'apmedia:page:abc:1', label: 'Next' }] };
+    commandLog.recordOutput({ id, kind: 'interaction-reply', payload: { content: `Head\n${MARKED_ROW}\nTail` } });
+    commandLog.recordOutput({ id, kind: 'interaction-reply', payload: { content: `Head\n${MARKED_ROW}\nTail`, components: [page] } });
+    commandLog.recordOutput({ id, payload: `Head\n${MARKED_ROW}\nTail` });
+    const outputs = commandLog.readInvocations({}).invocations[0].outputs;
+    assert.deepStrictEqual(outputs.map((o) => o.content), [`Head ${NOT_LOGGED} Tail`, `Head ${NOT_LOGGED} Tail`, `Head ${NOT_LOGGED} Tail`]);
+    assert.deepStrictEqual(outputs.map((o) => o.components), [0, 1, 0]);
+    const written = fs.readFileSync(pathMod.join(DIR, fs.readdirSync(DIR)[0]), 'utf8');
+    assert.ok(!written.includes('Zelda') && !written.includes('key item'), written);
+});
+
+test('an embed title or description line that shows a waiting-on mark is logged as a placeholder', () => {
+    const summary = commandLog.summarise({
+        embeds: [{ title: `${KEY} 1 key item for \`Link\``, description: `> 0 of 19 done, goal: finish 15.\n${SUMMARY}\n> Plex account: none.` }]
+    });
+    assert.deepStrictEqual(summary.embeds[0], { title: NOT_LOGGED, description: `> 0 of 19 done, goal: finish 15. ${NOT_LOGGED} > Plex account: none.`, fields: 0 });
+    assert.strictEqual(commandLog.summarise({ content: SUMMARY }).content, NOT_LOGGED);
+});
+
+test('the waiting notes, the !ap password line, a PIN prompt and a line without the mark are logged as before', () => {
+    for (const text of [
+        `${KEY} What other players wait on in your titles shows once the room answers: ask again in a moment.`,
+        `${KEY} What other players wait on shows once \`ZackPlex\` is connected.`,
+        `${KEY} **Room** (#0) \u2014 password set; reconnecting.`,
+        `${KEY} Enter the PIN for **Ana**.`,
+        'Three key items are not a mark without the key.'
+    ]) {
+        assert.strictEqual(commandLog.summarise({ content: text }).content, text);
+        assert.strictEqual(commandLog.summarise(text).content, text);
+    }
+    const note = `${KEY} What other players wait on shows once \`ZackPlex\` is connected.`;
+    assert.strictEqual(commandLog.summarise({ content: `${note}\n3 key items wait.` }).content, `${note} 3 key items wait.`, 'the words on a line without the key');
+});

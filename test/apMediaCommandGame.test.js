@@ -20,7 +20,13 @@
 // and the friend's Plex history is read only after an Accept that stands; the owner's unlink of a
 // friend's slot names the friend whose next link picks the kept progress up, and the friend's own
 // keeps its texts; a refusal no retry can fix gets no retry in the unlink question; and a relink
-// after a keep counts the Plex history another slot read meanwhile.
+// after a keep counts the Plex history another slot read meanwhile. Wave 3 (the merge gate): a title
+// another player's collect checked reads collected in the slash list and status; with waiting on,
+// only the slot's own player sees its marks; and the owner gives up a friend's slot through the real
+// buttons, one title a tick, until Stop leaving, while the friend is refused. A Buffering that waits
+// for the slot's next check is named in the question, in Give it up's reply and in the status line,
+// and the first title reaches the room at the time the reply gives; one open title waiting for its
+// rights reads in the singular in all three.
 //
 // Harness: the real command module through the slash()/prefix() fakes of test/bookCommand.test.js;
 // the real game (createGame), never started, over the real apMediaStore in memory
@@ -62,7 +68,7 @@ const saved = { apMediaEnabled: config.apMediaEnabled, archipelagoEnabled: confi
 const restores = [];
 
 function clearButtons() {
-	for (const held of [buttons._lists, buttons._questions, buttons._files, buttons._sends]) held.clear();
+	for (const held of [buttons._lists, buttons._questions, buttons._files, buttons._sends, buttons._leaves]) held.clear();
 }
 
 test.beforeEach(() => {
@@ -916,4 +922,183 @@ test('a play made while a slot was unlinked with keep, and read meanwhile for an
 	assert.strictEqual(matrixEarned(h, key, 1), H.MATRIX.ids.length, 'the Matrix counts for the restored ZackPlex');
 	assert.strictEqual(reads.length, 1, 'one read of the history it missed');
 	assert.strictEqual(h.store.bindings.get(key).banked.length, 8, 'and 1917 came back banked');
+});
+
+// --- wave 3 at the merge gate: the real game behind the renders, the leave and its buttons -------
+
+const KEY = String.fromCodePoint(0x1F511);
+const LEAVE_ICON = String.fromCodePoint(0x1F6AA);
+const lineOf = (content, line) => content.split('\n').includes(line);
+
+test('a title another player\'s collect checked reads collected in the owner\'s slash list and status', async (t) => {
+	const h = await running(t);
+	const owner = person(OWNER, 'Owner');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex' });
+	h.server.checkFromElsewhere(1, [H.loc(47)]);
+	await H.waitFor(() => {
+		const rt = H.runtime(h, key);
+		return rt && rt.checked && rt.checked.has(H.loc(47));
+	}, 'the check from elsewhere');
+	await h.game._internal.idle();
+	const list = await slash(owner, 'list', {});
+	assert.ok(lineOf(list.content, '\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 collected, 8 checkpoints left'), list.content);
+	const status = await slash(owner, 'status', {});
+	assert.ok(lineOf(status.content, '> 0 of 19 done, goal: finish 15 (1 so far). 3 ready, 16 locked.'), status.content);
+});
+
+test('with waiting on, the slot\'s own player sees its marks in their slash list and status, and the owner over their slot sees none', async (t) => {
+	const h = await running(t, { server: { placements: { [H.loc(48)]: { item: 77, player: 2, flags: 1 } } } });
+	const owner = person(OWNER, 'Owner');
+	const ana = person(ANA, 'Ana');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex', user: ana });
+	assert.match((await slash(ana, 'switch', { name: 'waiting', on: true })).content, /^Waiting-on marks are on for `ZackPlex`/);
+	await H.waitFor(() => {
+		const r = h.game.list(key, 'ready', { waitingFor: ANA });
+		return r.ok && r.groups.some((g) => g.rows.some((row) => row.waiting));
+	}, 'the scout');
+	for (const r of [await slash(owner, 'list', { slot: 'ZackPlex' }), await slash(owner, 'status', { slot: 'ZackPlex' })]) {
+		assert.ok(!r.content.includes(KEY), r.content);
+	}
+	const hers = await slash(ana, 'list', {});
+	assert.ok(lineOf(hers.content, `\u2022 The Matrix (1999) \u00B7 2h16m \u00B7 ${KEY} 1 key item for \`Watcher\``), hers.content);
+	const herStatus = await slash(ana, 'status', {});
+	assert.ok(lineOf(herStatus.content, `> ${KEY} Other players wait on 1 of your open titles: 1 key item for \`Watcher\`.`), herStatus.content);
+});
+
+test('the owner gives up a friend\'s slot through the real command and buttons: a title a tick, Stop leaving, and the friend refused', async (t) => {
+	const trapTimers = H.handTimers();
+	const h = await running(t, { game: { trapTimers } });
+	const owner = person(OWNER, 'Owner');
+	const ana = person(ANA, 'Ana');
+	await linked(h, owner, { slot: 'ZackPlex', user: ana });
+	await H.settledPosts(h);
+
+	const asked = await slash(owner, 'leave', { slot: 'ZackPlex' });
+	assert.match(asked.content, /^\u{1F6AA} Give up `ZackPlex`\? /u);
+	assert.ok(asked.content.endsWith(' Open now: 3 titles (23 checks), about 30 minutes at this pace.'), asked.content);
+	const [go, cancel] = asked.components[0].toJSON().components;
+	assert.deepStrictEqual([go.label, cancel.label], ['Give it up', 'Cancel']);
+	const give = press(go.custom_id, OWNER);
+	assert.strictEqual(await buttons.handle(give, null, null, {}), true);
+	assert.deepStrictEqual(give.calls.map((c) => c[0]), ['deferUpdate', 'editReply']);
+	assert.strictEqual(give.calls[1][1].content, `${LEAVE_ICON} \`ZackPlex\` is leaving: the first title goes out within a minute.`);
+	await h.game._internal.idle();
+
+	const before = H.sentChecks(h).length;
+	h.clock += MIN;
+	trapTimers.fire(60000);
+	await H.waitFor(() => H.sentChecks(h).length > before, 'the first title');
+	await h.game._internal.idle();
+	const sent = H.sentChecks(h).slice(before);
+	assert.strictEqual(sent.length, 1, 'one LocationChecks');
+	assert.deepStrictEqual([...sent[0].locations].sort((a, b) => a - b), H.MATRIX.ids, 'the first title in list order, whole');
+	const posted = await H.settledPosts(h);
+	assert.ok(!posted.some((p) => String(p).includes('\u2705')), posted.join('\n'));
+
+	const again = await slash(owner, 'leave', { slot: 'ZackPlex' });
+	assert.match(again.content, /^\u{1F6AA} `ZackPlex` started leaving <t:\d+:R>: 1 title \(9 checks\) sent, 2 open titles to go, the next <t:\d+:R>\.$/u);
+	const [stop] = again.components[0].toJSON().components;
+	assert.strictEqual(stop.label, 'Stop leaving');
+	const staying = press(stop.custom_id, OWNER);
+	await buttons.handle(staying, null, null, {});
+	assert.strictEqual(staying.calls[1][1].content, `${LEAVE_ICON} \`ZackPlex\` is staying: the bot stops sending its titles itself.`);
+	await h.game._internal.idle();
+
+	const after = H.sentChecks(h).length;
+	h.clock += 15 * MIN;
+	trapTimers.fire(60000);
+	await h.game._internal.idle();
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	assert.strictEqual(H.sentChecks(h).length, after, 'nothing goes after Stop leaving');
+
+	const refused = await slash(ana, 'leave', { slot: 'ZackPlex' });
+	assert.strictEqual(refused.content, '\u26D4 Only the bot owner can give up a slot.');
+	assert.ok(!refused.components || refused.components.length === 0);
+});
+
+const MATRIX_KEY = 'movie|plex://movie/5d7768b2';
+const H2003_IDS = [63, 64, 65, 66, 67, 68, 69].map(H.loc);
+
+/** The minute's tick with the clock at `at`, once the stand-in room has had time to take what it sent. */
+async function tickAt(h, trapTimers, at) {
+	h.clock = at;
+	trapTimers.fire(60000);
+	await h.game._internal.trapsIdle();
+	await new Promise((resolve) => setTimeout(resolve, 40));
+	await h.game._internal.idle();
+}
+
+const sentSince = (h, from) => H.sentChecks(h).slice(from).map((p) => [...p.locations].sort((a, b) => a - b));
+
+// The bug: with a Buffering waiting for the slot's next check, the question said "about 30 minutes
+// at this pace" and Give it up "the first title goes out within a minute", while the first title's
+// checks reached the room 46 minutes on.
+test('the owner gives up a friend\'s slot whose Buffering waits for its next check: the question and Give it up name the hold, and the first title reaches the room once it ends', async (t) => {
+	const trapTimers = H.handTimers();
+	const h = await running(t, { game: { trapTimers } });
+	const owner = person(OWNER, 'Owner');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex', user: person(ANA, 'Ana') });
+	await H.settledPosts(h);
+	h.store.bindings.patch(key, { holdMs: 45 * MIN });
+
+	const asked = await slash(owner, 'leave', { slot: 'ZackPlex' });
+	assert.ok(asked.content.endsWith(' Open now: 3 titles (23 checks). Buffering holds the first title\'s checks for 45 minutes, and the rest take about 30 minutes after that.'), asked.content);
+	const give = press(asked.components[0].toJSON().components[0].custom_id, OWNER);
+	await buttons.handle(give, null, null, {});
+	const start = h.clock;
+	const due = start + 46 * MIN;
+	assert.strictEqual(give.calls[1][1].content, `${LEAVE_ICON} \`ZackPlex\` is leaving: Buffering holds the first title's checks for 45 minutes, so they reach the room about <t:${Math.floor(due / 1000)}:t>.`);
+	await h.game._internal.idle();
+	const head = `${LEAVE_ICON} \`ZackPlex\` started leaving <t:${Math.floor(start / 1000)}:R>:`;
+	const waiting = (await slash(owner, 'leave', { slot: 'ZackPlex' })).content;
+	assert.ok(waiting.startsWith(`${head} 0 titles (0 checks) sent, 3 open titles to go, the next <t:`) && waiting.endsWith(':R>, and Buffering holds its checks for 45 minutes.'), waiting);
+
+	const before = H.sentChecks(h).length;
+	await tickAt(h, trapTimers, start + MIN);
+	assert.deepStrictEqual(h.store.bindings.get(key).held, H.MATRIX.ids, 'the first title, held whole');
+	assert.strictEqual((await slash(owner, 'leave', { slot: 'ZackPlex' })).content,
+		`${head} 1 title (9 checks) sent, 2 open titles to go; Buffering pauses it until <t:${Math.floor(due / 1000)}:t>, and the next title goes 15 minutes after that.`);
+	await tickAt(h, trapTimers, due - MIN);
+	assert.strictEqual(H.sentChecks(h).length, before, 'nothing reaches the room before the time Give it up named');
+	await tickAt(h, trapTimers, due);
+	await H.waitFor(() => H.sentChecks(h).length > before, 'the held title');
+	assert.deepStrictEqual(sentSince(h, before), [H.MATRIX.ids], 'the first title, whole, once the hold ends');
+	await tickAt(h, trapTimers, due + 15 * MIN);
+	await tickAt(h, trapTimers, due + 30 * MIN);
+	await H.waitFor(() => H.sentChecks(h).length >= before + 3, 'the rest');
+	assert.deepStrictEqual(sentSince(h, before + 1), [H.HALLOWEEN.ids, H2003_IDS], 'the rest within the 30 minutes the question gave');
+});
+
+// The bug: with one open title whose rights were out, the question and the status line read "1 title
+// (9 checks), each waiting for its rights, the first back".
+test('the owner gives up a friend\'s slot whose one open title waits for its rights: the question, Give it up and the status line read the singular', async (t) => {
+	const trapTimers = H.handTimers();
+	const h = await running(t, { game: { trapTimers } });
+	const owner = person(OWNER, 'Owner');
+	const { key } = await linked(h, owner, { slot: 'ZackPlex', user: person(ANA, 'Ana') });
+	for (const title of [H.HALLOWEEN.key, 'movie|rk:2003']) await h.game.creditManual(key, title);
+	await H.waitFor(() => [...H.HALLOWEEN.ids, ...H2003_IDS].every((id) => h.server.checkedOf(1).has(id)), 'both Halloweens in the room');
+	await h.game._internal.idle();
+	await H.settledPosts(h);
+	const back = h.clock + 45 * MIN;
+	h.store.bindings.patch(key, { expired: { [MATRIX_KEY]: back } });
+	const rights = `waiting for its rights, back <t:${Math.floor(back / 1000)}:R>`;
+
+	const asked = await slash(owner, 'leave', { slot: 'ZackPlex' });
+	assert.ok(asked.content.endsWith(` Open now: 1 title (9 checks), ${rights}.`), asked.content);
+	const give = press(asked.components[0].toJSON().components[0].custom_id, OWNER);
+	await buttons.handle(give, null, null, {});
+	const start = h.clock;
+	assert.strictEqual(give.calls[1][1].content, `${LEAVE_ICON} \`ZackPlex\` is leaving: its one open title waits for its rights, back <t:${Math.floor(back / 1000)}:R>.`);
+	await h.game._internal.idle();
+
+	const before = H.sentChecks(h).length;
+	await tickAt(h, trapTimers, start + MIN);
+	assert.strictEqual((await slash(owner, 'leave', { slot: 'ZackPlex' })).content,
+		`${LEAVE_ICON} \`ZackPlex\` started leaving <t:${Math.floor(start / 1000)}:R>: 0 titles (0 checks) sent, 1 open title to go, ${rights}.`);
+	await tickAt(h, trapTimers, back - MIN);
+	assert.strictEqual(H.sentChecks(h).length, before, 'nothing while its rights are out');
+	await tickAt(h, trapTimers, back);
+	await H.waitFor(() => H.sentChecks(h).length > before, 'the title');
+	assert.deepStrictEqual(sentSince(h, before), [H.MATRIX.ids], 'it goes once its rights are back');
 });
