@@ -51,6 +51,9 @@ the protocol keeps a duplicate of the real one to itself.
   reply    {"id": n, "ok": true, "results": [{"slot": int, "verified": bool, "locations":
             [[location, sphere|null, name|null], ...], "open": int, "hidden"?: int,
             "reason"?: str} | {"slot": int, "error": str}]}
+  request  {"id": n, "op": "receivers", "slots": [slot, ...]}
+  reply    {"id": n, "ok": true, "results": [{"slot": int, "receivers": [[location, receiver], ...]} |
+            {"slot": int, "error": str}]}
   request  {"id": n, "op": "ping"}  ->  {"id": n, "ok": true}
 
 `received` holds every slot's NetworkItems from the room tracker, less the finder, whichever slots
@@ -61,10 +64,15 @@ come from the data package inside the multidata.
 `finished` names the slots that have goaled or released, and comes only from somebody who asked
 `!ap next` to leave out what nobody can use any more. An unchecked location whose item goes to one
 of them, or to an item-link group whose members are all among them, is then left out of
-`locations` and `open` alike, and `hidden` counts it. It is the one answer here that depends on
-what a location holds, so a request without the field is answered exactly as before, with no
-`hidden` at all. Logic is judged the same either way: a left-out location's item still sits there
-for any rule that reads it.
+`locations` and `open` alike, and `hidden` counts it. A request without the field is answered
+exactly as before, with no `hidden` at all. Logic is judged the same either way: a left-out
+location's item still sits there for any rule that reads it.
+
+`receivers` is the other answer that depends on what a location holds, and it is asked only for a
+slot whose player turned on `!ap trackerhide`. It lists every location of each asked slot, checked
+or not, with the slot its item goes to, read from the multidata's `locations` (an item-link group's
+own number for a link item), and no item. The bot works out from it which of those items only go
+to finished slots, and writes that list where the slot's tracker reads it.
 
 Usage
 -----
@@ -659,6 +667,23 @@ class Logic:
 
         return {address for address in unchecked if done(receivers.get(address))}
 
+    def receivers_of(self, slots):
+        """Every location of each slot asked about, with the slot its item goes to, by location id.
+        From the multidata alone, so a seed that could not be rebuilt answers it too."""
+        results = []
+        for slot in slots:
+            try:
+                player = int(slot)
+            except (TypeError, ValueError):
+                results.append({"slot": slot, "error": "not a slot number"})
+                continue
+            table = self.receivers.get(player)
+            if table is None:
+                results.append({"slot": player, "error": "not a slot in this multiworld"})
+            else:
+                results.append({"slot": player, "receivers": sorted([address, receiver] for address, receiver in table.items())})
+        return results
+
     def answer(self, query, state, fallback_reason, finished=None):
         player = int(query["slot"])
         if player not in self.seed_locations:
@@ -733,6 +758,8 @@ def serve(logic, unavailable):
                 send({"id": request_id, "ok": True})
             elif op == "inLogic":
                 send({"id": request_id, "ok": True, "results": logic.answer_all(request, unavailable)})
+            elif op == "receivers":
+                send({"id": request_id, "ok": True, "results": logic.receivers_of(request.get("slots") or ())})
             else:
                 send({"id": request_id, "ok": False, "error": f"unknown op {op!r}"})
         except Exception as err:

@@ -23,6 +23,7 @@
 //   'line'    { type, group, text, flags, packet }  — one rendered log line
 //   'status'  { state, detail }                     — connecting/connected/disconnected/error
 //   'statuses'{ goaled }                            — goal statuses read back from the server
+//   'stored'  { key, value }                        — a data storage key's new value (SetReply)
 //   'fatal'   { reason }                            — connect refused; no point retrying
 
 const EventEmitter = require('events');
@@ -667,12 +668,31 @@ class ArchipelagoClient extends EventEmitter {
     }
 
     _send(packet) {
-        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
         try {
             this.socket.send(JSON.stringify([packet]));
+            return true;
         } catch (err) {
             logger.warn(`[AP:${this.label}] send failed:`, err.message);
+            return false;
         }
+    }
+
+    /**
+     * Replace one data storage key's value with `value`, null included. The server takes a `Set`
+     * from any connected client for a key outside `_read_`, and it moves no item and no check, so
+     * the observer stays inert. With `wantReply`, the server's SetReply comes back as a 'stored'
+     * event.
+     * @returns {boolean} whether the packet reached an open socket, which is not yet the server
+     */
+    storeValue(key, value, { wantReply = false } = {}) {
+        return this._send({
+            cmd: 'Set',
+            key,
+            default: null,
+            want_reply: !!wantReply,
+            operations: [{ operation: 'replace', value }]
+        });
     }
 
     async _handlePacket(packet) {
@@ -730,6 +750,7 @@ class ArchipelagoClient extends EventEmitter {
                 if (packet.key) {
                     this._absorbStatuses({ [packet.key]: packet.value });
                     this._absorbHints({ [packet.key]: packet.value });
+                    this.emit('stored', { key: packet.key, value: packet.value });
                 }
                 break;
             case 'RoomUpdate':

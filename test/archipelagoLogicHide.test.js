@@ -1,4 +1,5 @@
-// `!ap nexthide` against the real scripts/ap-logic-worker.py.
+// `!ap nexthide` against the real scripts/ap-logic-worker.py, and the placements `!ap trackerhide`
+// asks it for.
 //
 // The fake worker in archipelagoLogic.test.js speaks the protocol as the JS side believes it to be,
 // so it cannot catch the two sides disagreeing about a field name. This runs the real Python, with
@@ -164,6 +165,25 @@ test('each slot in one request is judged by its own placements', async (t) => {
 	const [a, b] = await worker.inLogic([{ slot: 1, checked: [] }, { slot: 2, checked: [201] }], {}, { finished: [2, 3] });
 	assert.strictEqual(a.hidden, 3);
 	assert.deepStrictEqual([b.slot, b.open, b.hidden], [2, 1, 0], '202 holds A\'s item, and A is still playing');
+});
+
+test('receivers lists every location of a slot with the slot its item goes to, and no item', async (t) => {
+	if (unavailable) return t.skip(unavailable);
+	const [a, b, missing] = await worker.receivers([1, 2, 7]);
+	assert.deepStrictEqual(a, { slot: 1, receivers: [[101, 1], [102, 2], [103, 3], [104, 9]] },
+		'104\'s item is the link\'s, under the group\'s own number');
+	assert.deepStrictEqual(b, { slot: 2, receivers: [[201, 2], [202, 1]] });
+	assert.deepStrictEqual(missing, { slot: 7, error: 'not a slot in this multiworld' });
+	assert.ok(!/500\d|600\d/.test(JSON.stringify([a, b])), 'no item id crosses the pipe');
+});
+
+test('receivers is read off the multidata, so a seed the worker could not rebuild still answers it', async (t) => {
+	if (unavailable) return t.skip(unavailable);
+	assert.match(worker.info.rebuildError, /no seed number/);
+	const [junk] = await worker.receivers(['x']);
+	assert.deepStrictEqual(junk, { slot: 'x', error: 'not a slot number' });
+	const [a] = await worker.receivers([1]);
+	assert.strictEqual(a.receivers.length, 4);
 });
 
 test('answerAll asks the real worker about the goaled and released slots, and names what is left', async (t) => {

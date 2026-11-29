@@ -16,6 +16,7 @@ const leaderboard = require('../helpers/leaderboard.js');
 const nextPages = require('../helpers/archipelagoNextButtons.js');
 const nextPrefs = require('../helpers/archipelagoNextPrefs.js');
 const apLogic = require('../helpers/archipelagoLogic.js');
+const apTrackerHide = require('../helpers/archipelagoTrackerHide.js');
 
 const BOT_ROOT = path.join(__dirname, '..');
 
@@ -37,6 +38,16 @@ const LOGIC_UNAVAILABLE = {
     'rebuild-failed': 'the seed could not be rebuilt; the bot log says why',
     stopped: 'it was stopped while loading; ask again',
     unverified: 'the rebuild did not match this slot'
+};
+
+// Why `!ap trackerhide` has no list written yet. The list comes off the same logic worker, so the
+// reasons are the ones above, said about the seed rather than about a question asked.
+const TRACKER_UNAVAILABLE = {
+    ...LOGIC_UNAVAILABLE,
+    disabled: 'no Archipelago install is set in /config',
+    failed: 'the seed could not be loaded; the bot log says why',
+    stopped: 'the seed was stopped while loading',
+    unrecorded: 'the bot could not save its record of the list'
 };
 
 // Slot names come from players' own YAML, so they reach a reply as text nobody here wrote.
@@ -353,6 +364,11 @@ module.exports = {
                         choices: claims.HINT_PING_MODES.map(mode => ({ name: mode, value: mode })) },
                     { name: 'id', type: 'INTEGER', required: false, description: WATCH_ID_HELP }
                 ] },
+                { name: 'trackerhide', description: 'Have your Divinity tracker hide checks whose items only go to finished slots', options: [
+                    { name: 'slot', type: 'STRING', required: true, description: 'A Divinity Original Sin 2 slot you have claimed' },
+                    { name: 'enabled', type: 'BOOLEAN', required: false, description: 'Keep the list? Empty shows what the slot has' },
+                    { name: 'id', type: 'INTEGER', required: false, description: WATCH_ID_HELP }
+                ] },
                 { name: 'pings', description: 'Choose how much a claimed slot pings you', options: [
                     { name: 'slot', type: 'STRING', required: true, description: 'A slot you have claimed' },
                     { name: 'mode', type: 'STRING', required: true, description: 'How much to ping',
@@ -469,6 +485,7 @@ module.exports = {
                     `\`${prefix}ap nexthide [on|off]\` — have your own \`${prefix}ap next\` leave out checks whose items go to slots that have goaled or released. Off until you turn it on.`,
                     `\`${prefix}ap hints [id] [slot]\` — hints nobody has collected yet, priority ones first.`,
                     `\`${prefix}ap hintpings [id] <slot name> <${claims.HINT_PING_MODES.join('|')}>\` — be told when someone wants an item out of your world. Starts off.`,
+                    `\`${prefix}ap trackerhide [id] <slot name> <on|off>\` — for a Divinity Original Sin 2 slot you have claimed, keep a list in the room of its checks whose items only go to slots that have goaled or released, so the DOS2 PopTracker pack hides them. Anyone in the room can read the list. Off until you turn it on.`,
                     `\`${prefix}ap goals [@user]\` — multiworlds goaled. Releases don't count.`,
                     `\`${prefix}ap leaderboard\` — who has goaled the most.`,
                     `\`${prefix}ap password <id> [password]\` — set or clear the room password (the command message is deleted).`,
@@ -497,7 +514,7 @@ module.exports = {
             // Claims and their ping settings are what players manage for themselves. Gating them
             // behind the owner would mean the owner hand-registering everyone in a 29-slot async.
             // Acting on someone else's claim is still owner-only, checked per action below.
-            const selfService = ['claim', 'unclaim', 'pings', 'hintpings', 'nexthide'].includes(action);
+            const selfService = ['claim', 'unclaim', 'pings', 'hintpings', 'nexthide', 'trackerhide'].includes(action);
             if (!readOnly && !selfService && !isOwner(msg)) {
                 return say('🔒 Only the bot owner can change Archipelago watches.');
             }
@@ -1193,6 +1210,75 @@ module.exports = {
 
                     const updated = monitor.setClaimHintPings(id, slot, mode);
                     return say(`✅ ${slotLabel(updated.slot)} — hints for your world send ${claims.HINT_PING_HELP[claims.hintPingMode(updated)]}.`);
+                }
+
+                if (action === 'trackerhide') {
+                    const id = idFrom();
+                    if (id === null) return badId();
+
+                    // `on` or `off` comes off the end of the line, as the mode does for `hintpings`,
+                    // and the rest is the slot name. A line of one word is all slot name, so a slot
+                    // can be asked about by itself, and the reply then says what it has.
+                    const rawToggle = opt('enabled');
+                    const tail = !interaction && words.length > argBase + 1 ? words[words.length - 1] : '';
+                    const toggle = rawToggle !== null ? !!rawToggle
+                        : truthy(tail) ? true
+                        : falsy(tail) ? false
+                        : null;
+                    const slot = !interaction && toggle !== null ? slotArg(argBase, -1) : slotArg(argBase);
+                    if (!slot) return say(`Usage: \`${prefix}ap trackerhide [id] <slot name> <on|off>\``);
+
+                    const list = monitor.listClaims(id);
+                    if (list === null) return say(`No watch with ID ${id}.`);
+                    const held = list.find(c => claims.sameSlot(c.slot, slot));
+                    if (!held) {
+                        return say(`Nobody has claimed ${slotLabel(slot)} on watch #${id}. \`${prefix}ap claim ${id} <slot name>\` takes one.`);
+                    }
+                    if (held.userId !== callerId && !isOwner(msg)) {
+                        return say(`🔒 ${slotLabel(held.slot)} is claimed by <@${held.userId}> — only they or the bot owner can change it.`);
+                    }
+
+                    // Turning it off is always allowed: that is how a list kept before the room was
+                    // read goes.
+                    const described = monitor.describeSlot(id, held.slot);
+                    const known = !!(described && described.known && described.game);
+                    if (known && !apTrackerHide.readsKey(described.game) && toggle !== false) {
+                        return say(`${slotLabel(held.slot)} plays ${escapeName(described.game)}. Only the Divinity Original Sin 2 tracker pack reads this list.`);
+                    }
+
+                    const label = slotLabel(held.slot);
+                    const status = monitor.trackerHideStatus(id, held.slot);
+                    const connected = !!(status && status.connected);
+                    if (toggle === null) {
+                        const n = (value) => Number(value).toLocaleString('en-US');
+                        if (!claims.hidesInTracker(held)) {
+                            return say(`🗺️ ${label}: the bot keeps no list for your tracker. \`${prefix}ap trackerhide ${id} ${held.slot} on\` starts one.`);
+                        }
+                        const stop = `\`${prefix}ap trackerhide ${id} ${held.slot} off\` stops it.`;
+                        if (status && status.written) {
+                            const w = status.written;
+                            return say(`🗺️ ${label}: the bot keeps the list for your tracker ` +
+                                `(${n(w.listed)} of its ${n(w.total)} checks, for ${n(w.finished)} finished slot${w.finished === 1 ? '' : 's'}, ` +
+                                `written <t:${Math.floor(w.at / 1000)}:t>). ${stop}`);
+                        }
+                        if (status && status.problem) {
+                            const why = TRACKER_UNAVAILABLE[status.problem] || 'the bot log says why';
+                            return say(`🗺️ ${label}: on, but the bot could not write the list yet (${why}). It tries again by itself. ${stop}`);
+                        }
+                        return say(`🗺️ ${label}: on. The bot writes the list ${connected
+                            ? 'as soon as the seed\'s placements have loaded'
+                            : 'once it is connected to the room'}. ${stop}`);
+                    }
+
+                    const updated = monitor.setTrackerHide(id, held.slot, toggle);
+                    if (!updated) return say(`Nobody has claimed ${slotLabel(slot)} on watch #${id}.`);
+                    if (toggle) {
+                        return say(`✅ ${label}: the bot now keeps a list in the room of your checks whose items only go to slots ` +
+                            'that have goaled or released, and your DOS2 tracker hides them. Anyone connected to the room can read that list.' +
+                            (known ? '' : '\n⚠️ I haven\'t read the room yet, so I couldn\'t check that this slot plays Divinity Original Sin 2.'));
+                    }
+                    return say(`✅ ${label}: the bot no longer keeps that list, and clears it from the room` +
+                        `${connected ? '' : ' once it is connected again'}. Your tracker shows every check again.`);
                 }
 
                 if (action === 'hints') {

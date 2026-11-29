@@ -88,6 +88,8 @@ let roomCounter = 0;
  * @param {Object} [options.hints]   slot -> Hint[], held by reference like the server's
  * @param {Object} [options.statuses] slot -> client status, held by reference like the server's
  * @param {boolean} [options.channelDown] the channel cannot be fetched from the start
+ * @param {string[]} [options.slots] slot names, numbered from 1; slot 2 stays the watcher
+ * @param {Object} [options.slotInfo] Connected.slot_info, for each slot's game and item links
  */
 async function setup(t, options = {}) {
     const seed = options.seed || `Seed_CU_${++roomCounter}`;
@@ -105,12 +107,13 @@ async function setup(t, options = {}) {
     Object.assign(monitor.catchupTiming, { settleMs: 150, retryMs: 500, loadingRetryMs: 50 }, options.timing || {});
 
     const server = await ap.startFakeServer({
-        slots: ['SlotA', 'Watcher'],
+        slots: options.slots || ['SlotA', 'Watcher'],
         watchSlot: 2,
         seedName: seed,
         answerGet: options.answerGet !== false,
         statuses: options.statuses || {},
-        hints: options.hints || null
+        hints: options.hints || null,
+        slotInfo: options.slotInfo || {}
     });
     const roomUrl = `${ORIGIN}/room/ROOM${String(roomCounter).padStart(6, '0')}`;
     const trackerPath = `/tracker/TRACKER${roomCounter}AB`;

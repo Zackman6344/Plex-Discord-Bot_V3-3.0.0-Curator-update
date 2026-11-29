@@ -524,6 +524,18 @@ class LogicWorker {
         return reply.results || [];
     }
 
+    /**
+     * Who each location's item goes to, for every location of each slot: the multidata's placements
+     * less the items themselves. Only `!ap trackerhide` asks, for a slot whose player turned it on.
+     * @param {number[]} slots
+     * @returns {Promise<Array<{slot: number, receivers: Array<[number, number]>}|{slot: number, error: string}>>}
+     *   one result per slot, in order, each `receivers` entry [location, receiving slot]
+     */
+    async receivers(slots) {
+        const reply = await this.request({ op: 'receivers', slots });
+        return reply.results || [];
+    }
+
     stop() {
         if (!this.child || this.state === 'exited') return;
         this.stopping = true;
