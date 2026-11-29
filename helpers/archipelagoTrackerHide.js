@@ -9,10 +9,13 @@
 // item for a finished slot, so the monitor writes it only for a claimed slot whose player turned it
 // on, and clears it when they turn it off.
 //
-// This file holds the parts that need no socket: the key's name and value, the placements the logic
-// worker hands over, kept per seed, and the record of which keys each watch has written. The record
-// is what lets a key be cleared when the setting went off while the watch was disconnected, or
-// before a restart.
+// This file holds the parts that need no socket: the key's name and value, the placements read off
+// the seed's multidata, kept per seed, and the record of the keys written into each multiworld.
+// The record is per seed rather than per watch, because the key belongs to the room: two watches of
+// one room write the same key, and a watch that goes leaves the key in the room for whichever
+// watch of that room comes next to clear. Each entry keeps the finished slots its key was last
+// written with, so a later write can only add to them: a slot cannot un-finish, and a watch that
+// heard a release may be gone by the next write.
 
 const path = require('path');
 const { createStore } = require('./jsonStore.js');
@@ -27,7 +30,7 @@ const store = createStore({
 	key: 'written',
 	shape: 'object',
 	label: 'tracker key record',
-	// Keys carry a server-supplied seed name.
+	// Keyed by a server-supplied seed name.
 	nullPrototype: true,
 	// A lost record leaves a key in the room that nothing will ever clear.
 	durable: true
@@ -79,9 +82,12 @@ function valueFor({ seed, finished, locations, now = Date.now() }) {
 	};
 }
 
-// Placements never change for a seed, so the worker is asked once per seed and slot while the bot
-// runs. Kept in memory only: they come off the multidata, which the bot keeps a copy of already.
+// Placements never change for a seed, so they are read once per seed and slot while the bot runs.
+// Kept in memory only: they come off the multidata, which the bot keeps a copy of already.
 const placements = new Map();
+// Slots the multidata has no placements for, such as an item-link group's number: asking again
+// would only hear the same.
+const unreadables = new Map();
 
 function placementKey(seed, slot) {
 	return `${String(seed)}|${Number(slot)}`;
@@ -96,8 +102,17 @@ function keepReceivers(seed, slot, receivers) {
 	placements.set(placementKey(seed, slot), receivers);
 }
 
-function recordKey(watchId, seed) {
-	return `${Number(watchId)}::${String(seed)}`;
+/** Why the multidata has no placements for a slot, or null. */
+function unreadable(seed, slot) {
+	return unreadables.get(placementKey(seed, slot)) || null;
+}
+
+function markUnreadable(seed, slot, why) {
+	unreadables.set(placementKey(seed, slot), String(why || 'no placements'));
+}
+
+function entryKey(team, slot) {
+	return `${Number(team)}:${Number(slot)}`;
 }
 
 // Slot 0 is the server itself, and Number() turns null, false and '' into it.
@@ -106,71 +121,86 @@ function slotNumber(value) {
 	return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-/** The slots this watch has written a key for on this seed, and not cleared since. */
-function written(watchId, seed) {
-	const list = store.load()[recordKey(watchId, seed)];
-	return new Set(Array.isArray(list) ? list.map(slotNumber).filter(n => n !== null) : []);
+function teamNumber(value) {
+	const n = typeof value === 'string' ? Number(value) : value;
+	return Number.isInteger(n) && n >= 0 ? n : null;
 }
 
-function saveList(watchId, seed, slots) {
+/**
+ * The keys written into one multiworld on one team and not yet seen cleared: slot -> the finished
+ * slots each was last written with.
+ * @returns {Map<number, Set<number>>}
+ */
+function recorded(seed, team) {
+	const out = new Map();
+	const entries = store.load()[String(seed)];
+	if (!entries || typeof entries !== 'object') return out;
+	for (const [key, finished] of Object.entries(entries)) {
+		const match = /^(\d+):(\d+)$/.exec(key);
+		if (!match || Number(match[1]) !== Number(team)) continue;
+		const slot = slotNumber(Number(match[2]));
+		if (slot === null) continue;
+		out.set(slot, new Set(Array.isArray(finished) ? finished.map(slotNumber).filter(n => n !== null) : []));
+	}
+	return out;
+}
+
+/**
+ * Record that a key is about to be written with these finished slots, added to the ones it was
+ * written with before. Called before the write, so a key is never in the room without a record
+ * that can clear it.
+ * @returns {boolean} false when the record could not be saved; the key must not be written then
+ */
+function noteWritten(seed, team, slot, finished) {
+	const s = slotNumber(slot);
+	const t = teamNumber(team);
+	if (s === null || t === null || !seed) return false;
 	const all = store.load();
-	const key = recordKey(watchId, seed);
-	const previous = all[key];
-	if (slots.size === 0) delete all[key];
-	else all[key] = [...slots].sort((a, b) => a - b);
+	const seedKey = String(seed);
+	const entries = all[seedKey] && typeof all[seedKey] === 'object' ? all[seedKey] : null;
+	const before = entries ? entries[entryKey(t, s)] : undefined;
+	const merged = new Set(Array.isArray(before) ? before.map(slotNumber).filter(n => n !== null) : []);
+	for (const n of finished || []) {
+		const f = slotNumber(n);
+		if (f !== null) merged.add(f);
+	}
+	const list = [...merged].sort((a, b) => a - b);
+	if (Array.isArray(before) && before.length === list.length && before.every((n, i) => n === list[i])) return true;
+	const target = entries || Object.create(null);
+	if (!entries) all[seedKey] = target;
+	target[entryKey(t, s)] = list;
 	if (store.persist()) return true;
-	if (previous === undefined) delete all[key];
-	else all[key] = previous;
+	if (before === undefined) delete target[entryKey(t, s)];
+	else target[entryKey(t, s)] = before;
+	if (!entries) delete all[seedKey];
 	return false;
 }
 
 /**
- * Record that this watch is about to write a slot's key. Called before the write, so a key is never
- * in the room without a record that can clear it.
- * @returns {boolean} false when the record could not be saved; the key must not be written then
- */
-function noteWritten(watchId, seed, slot) {
-	const n = slotNumber(slot);
-	if (n === null) return false;
-	const slots = written(watchId, seed);
-	if (slots.has(n)) return true;
-	slots.add(n);
-	return saveList(watchId, seed, slots);
-}
-
-/**
- * Forget a slot's key once the server has confirmed it cleared.
+ * Forget a key once the server has confirmed it cleared.
  * @returns {boolean} false when the record could not be saved; the next connect clears it again
  */
-function noteCleared(watchId, seed, slot) {
-	const n = slotNumber(slot);
-	const slots = written(watchId, seed);
-	if (n === null || !slots.has(n)) return true;
-	slots.delete(n);
-	return saveList(watchId, seed, slots);
-}
-
-/**
- * Drop every seed's record for a watch, for when the watch itself goes. Its id can name another
- * room later.
- * @returns {number} how many records went
- */
-function forgetWatch(watchId) {
+function noteCleared(seed, team, slot) {
 	const all = store.load();
-	const prefix = `${Number(watchId)}::`;
-	const gone = Object.keys(all).filter(key => key.startsWith(prefix));
-	if (gone.length === 0) return 0;
-	const saved = gone.map(key => [key, all[key]]);
-	for (const key of gone) delete all[key];
-	if (store.persist()) return gone.length;
-	for (const [key, list] of saved) all[key] = list;
-	return 0;
+	const seedKey = String(seed);
+	const entries = all[seedKey];
+	const key = entryKey(team, slot);
+	if (!entries || typeof entries !== 'object' || !(key in entries)) return true;
+	const before = entries[key];
+	delete entries[key];
+	const emptied = Object.keys(entries).length === 0;
+	if (emptied) delete all[seedKey];
+	if (store.persist()) return true;
+	if (emptied) all[seedKey] = entries;
+	entries[key] = before;
+	return false;
 }
 
-/** Test seam: drop the in-memory copies so the next read comes off disk and the worker is asked again. */
+/** Test seam: drop the in-memory copies so the next read comes off disk and the multidata is read again. */
 function reset() {
 	store.reset();
 	placements.clear();
+	unreadables.clear();
 }
 
 module.exports = {
@@ -181,10 +211,11 @@ module.exports = {
 	valueFor,
 	heldReceivers,
 	keepReceivers,
-	written,
+	unreadable,
+	markUnreadable,
+	recorded,
 	noteWritten,
 	noteCleared,
-	forgetWatch,
 	reset,
 	GAMES,
 	VERSION,

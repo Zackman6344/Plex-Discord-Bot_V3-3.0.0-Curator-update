@@ -245,13 +245,15 @@ test('goal status comes from the server, and filters items sent to finished slot
     // and answer them.
     await new Promise((r) => setTimeout(r, 200));
 
-    // Both key spellings are asked for, so a wrong guess in either direction still works.
+    // Only the server's own read-only spelling. The bare one is ordinary data storage that any
+    // client in the room can Set, so a 30 written there would have counted as a goal.
     const get = received.find((p) => p.cmd === 'Get');
     const notify = received.find((p) => p.cmd === 'SetNotify');
     assert.ok(get, 'the client should read client status at connect');
     assert.ok(notify, 'and subscribe to changes');
     assert.ok(get.keys.includes('_read_client_status_0_2'));
-    assert.ok(get.keys.includes('client_status_0_2'));
+    assert.ok(!get.keys.includes('client_status_0_2'), 'the writable spelling is not asked for');
+    assert.ok(!notify.keys.includes('client_status_0_2'), 'nor subscribed to');
 
     assert.strictEqual(c.hasGoaled(2), true, 'Alice goaled before we connected');
     assert.strictEqual(c.hasGoaled(1), false, 'Zack is still playing');
@@ -277,8 +279,13 @@ test('goal status comes from the server, and filters items sent to finished slot
     });
     assert.strictEqual(toZack.recipientFinished, false);
 
-    // A goal announced while watching counts too, under the unprefixed key spelling.
+    // A forged 30 under the writable spelling counts for nothing...
     live.send(JSON.stringify([{ cmd: 'SetReply', key: 'client_status_0_1', value: 30, original_value: 20 }]));
+    await new Promise((r) => setTimeout(r, 120));
+    assert.strictEqual(c.hasGoaled(1), false, 'any client can Set the bare key');
+
+    // ...and a goal announced while watching, under the server's own key, does.
+    live.send(JSON.stringify([{ cmd: 'SetReply', key: '_read_client_status_0_1', value: 30, original_value: 20 }]));
     await new Promise((r) => setTimeout(r, 120));
     assert.strictEqual(c.hasGoaled(1), true, 'a live status change is picked up');
 

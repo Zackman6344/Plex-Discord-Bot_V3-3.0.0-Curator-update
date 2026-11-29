@@ -175,7 +175,7 @@ Two signature styles coexist in the codebase:
 | `archipelagoSpheres.js`    | Sphere data for a seed, from the extracted multidata table or a spoiler log, and the sphere 1 fallback `!ap next` answers with when the seed's own logic is unavailable. |
 | `archipelagoNextPrefs.js`  | Each person's own `!ap next` settings, persisted to `data/archipelago_next.json` and keyed by Discord user id. One so far, `hideFinished` (`!ap nexthide`), off for anyone who never set it. See "Leaving out what goes to finished slots" below. |
 | `archipelagoReleases.js`   | The slots each watch heard released, per seed, in `data/archipelago_releases.json` (durable). The only copy of a release, since the server keeps none; the monitor writes one as it is heard and puts the list back into the client on every connect. See "Releases the bot heard are kept" below. |
-| `archipelagoTrackerHide.js` | The data storage key `!ap trackerhide` keeps for a Divinity Original Sin 2 slot's tracker, `plexbot_finished_<team>_<slot>`: its name and value, the placements the logic worker hands over, and the record of which keys each watch has written, in `data/archipelago_trackerhide.json` (durable). See "A tracker's list of checks for finished slots" below. |
+| `archipelagoTrackerHide.js` | The data storage key `!ap trackerhide` keeps for a Divinity Original Sin 2 slot's tracker, `plexbot_finished_<team>_<slot>`: its name and value, the placements read off the seed's multidata, and the record of the keys written into each multiworld, in `data/archipelago_trackerhide.json` (durable). See "A tracker's list of checks for finished slots" below. |
 | `archipelagoClaims.js`     | Which Discord user holds which slot in which watch, persisted to `data/archipelago_claims.json`. Storage and lookup only; whether a line is worth a ping is decided by `archipelagoMonitor.shouldPing`. See "Slot claims" below. |
 | `archipelagoCatchup.js`    | Which lines each watch has already posted, per watch and seed, persisted to `data/archipelago_catchup.json`, plus the pure `buildCatchup` that diffs a tracker read against that record and renders the missed lines exactly as the live relay would. See "Catching up after downtime" below. |
 | `jsonStore.js`             | One small JSON file holding one collection: env-overridable path, test gate, lazy cache, atomic write, and a corrupt file moved aside to `<file>.corrupt-<timestamp>` rather than overwritten. The claims, goals, roles, catch-up, `!ap next` settings, release and `!ap trackerhide` record stores are built on it, and so are the audiobook catalog and bookmarks. Two opt-in options: `feature` names the feature in its log lines (default `'Archipelago'`, so the five Archipelago stores log byte for byte as before), and `durable` fsyncs each write before the rename, keeps an hourly `<file>.bak`, and loads from that backup when the main file is damaged. The bookmarks, the Plex Media bindings and account links, the Archipelago releases and the `!ap trackerhide` record set `durable`, each the only copy of what it holds. |
@@ -942,7 +942,7 @@ The two halves are tracked differently, because the server stores one and only a
 
 **Goals** are read back from data storage on every `Connected`, since a watch outlives its socket and a hosted room restarts often:
 
-- `Get` with a `client_status` key per slot, and `SetNotify` on the same keys
+- `Get` with a `_read_client_status` key per slot, and `SetNotify` on the same keys
 - `Retrieved` and `SetReply` parsed for `ClientStatus.CLIENT_GOAL` (30)
 - a `PrintJSON` of type `Goal` also marks the slot
 
@@ -954,9 +954,9 @@ The tracker's JSON API at `/api/tracker/<id>` looks like the right source and is
 
 **The caveat:** a player can have every location checked and still be waiting on an item to actually goal. Items sent to them do still matter in that window, and this filter hides them. `archipelagoInferFinished` is the switch for anyone who would rather see those.
 
-The status key is requested under both `_read_client_status_{team}_{slot}` and `client_status_{team}_{slot}`, because the protocol docs give the read-only prefix for the sibling keys but not consistently for this one. Against archipelago.gg the prefixed form answers and the bare form returns null.
+**Only `_read_client_status_{team}_{slot}` is read, and only it counts.** The server keeps that key itself (`on_client_status_change` writes it) and refuses a `Set` on anything starting `_read_`. The bare `client_status_{team}_{slot}` used to be requested too, as a guess at the protocol docs, which give the read-only prefix for the sibling keys but not consistently for this one. No server writes the bare key (against archipelago.gg it returns null), but it is ordinary data storage that any client in the room can `Set`, and a 30 written there counted as a goal: in the relay filter, in the goal tally and its roles, and in what `!ap trackerhide` tells a tracker to hide. Reviewed on 2026-11-29 against the installed 0.6.x `MultiServer`, whose `Set` handler refuses only the `_read_` prefix. `_statusKeys` now asks for the `_read_` form alone, `_absorbStatuses` matches it anchored, and `test/archipelagoConnect.test.js` sends a forged bare 30 that must not count.
 
-**That null is a trap worth knowing about.** Both spellings arrive in one `Retrieved`, so every slot answers once with a status and once with null. Reading the null as "not goaled" deleted the status parsed one key earlier, which left the goal set empty and disabled the whole filter with no error anywhere. `_absorbStatuses` now skips null and undefined, and `test/archipelago.test.js` pins that exact response shape.
+**A null answer is not a status.** While both spellings were asked for, both arrived in one `Retrieved`, so every slot answered once with a status and once with null. Reading the null as "not goaled" deleted the status parsed one key earlier, which left the goal set empty and disabled the whole filter with no error anywhere. `_absorbStatuses` skips null and undefined, and `test/archipelago.test.js` pins that response shape.
 
 ### Store durability
 
@@ -1229,10 +1229,10 @@ waiting-on marks and the third tier of a polite exit's order, both from one `Loc
 seed per process, sent with `create_as_hint: 0`, which the room keeps nothing of. The answer stays
 in memory and no item from it is shown: the marks give counts and receivers' names in the slot's
 own player's private replies, and the order is never shown ("Waiting-on marks" and "A polite
-exit" under "Plex Media world (Archipelago)"). `!ap trackerhide` reads, from the logic worker, which
-slot each location of a claimed Divinity Original Sin 2 slot gives its item to, and keeps a list in
-the room of the ones that only go to finished slots, for that slot's own player's tracker ("A
-tracker's list of checks for finished slots").
+exit" under "Plex Media world (Archipelago)"). `!ap trackerhide` reads, off the seed's multidata,
+which slot each location of a claimed Divinity Original Sin 2 slot gives its item to, and keeps a
+list in the room of the ones that only go to finished slots, for that slot's own player's tracker
+("A tracker's list of checks for finished slots").
 
 #### Hinted locations
 
@@ -1885,88 +1885,122 @@ placements from `LocationScouts`, is what this was checked against.
 **The key** is `plexbot_finished_<team>_<slot>`, from the slot's own team and slot numbers
 (`keyFor` in `helpers/archipelagoTrackerHide.js`). **The value** is
 `{"version": 1, "seed", "updated", "finished_slots", "for_finished"}` (`valueFor`): the room's seed
-name, unix seconds, the finished slot numbers sorted, and the listed location ids ascending. The
+name, unix seconds, the finished player slots sorted, and the listed location ids ascending. The
 list covers every location of the slot, checked or not. The pack counts only unchecked ones, so a
-check needs no rewrite. A location is listed when its receiver is in `goaledOrReleased(client)`, or
-is an item-link group whose members all are (`goesNowhere`), the rule `!ap nexthide` applies. A fully
-checked slot does not count, since it may still be waiting on an item. The list can only grow
-within a seed, because a slot cannot un-finish.
+check needs no rewrite. A location is listed when its receiver is finished, or is an item-link
+group whose members all are (`goesNowhere`), the rule `!ap nexthide` applies. A fully checked slot
+does not count, since it may still be waiting on an item. An item-link group is left out of
+`finished_slots`: a real server reports every group as goaled from the start (`always_goal`), and
+`goesNowhere` judges a group by its members anyway.
 
-**Who it is written for** is `trackerSlots(state)`: claims on the watch with `trackerHide: true`
-whose slot is in the room and plays a game in `GAMES`, which holds `Divinity Original Sin 2` alone.
-A key no tracker reads would only tell the room something. Every client in the room can `Get` any
-key, and the list says which of the slot's locations hold an item for a finished slot, so it is the
-player's own setting, as `!ap nexthide` is. `claims.setTrackerHide` sets it on the claim. A re-claim
-by the same person keeps it, and a new holder of the slot starts without it, as with `hintPings`.
+**The key belongs to the room, and a room can be watched from two channels, so everything about it
+is worked out over every watch of the multiworld** (`trackerStates(seed, team)`), and any connected
+watch of the room writes it. Both then write the same list, and nothing one watch does on its own
+can shrink or clear what the other still wants:
 
-**The placements come from the logic worker's `receivers` op**: every location of the slot with the
-slot its item goes to, read off the multidata's `locations`, with no item ids. A seed the worker
-could not rebuild answers it too. `trackerReceivers` keeps the answer in memory per seed and slot
-(`keepReceivers`), so the worker is asked once per seed and slot while the bot runs. It calls
-`logic.acquire`, which replaces a worker serving another seed, as a `!ap next` about this seed would.
-A prewarm never takes the worker, so once a second room's seed held it the key would never be
-written; the cost of taking it is one rebuild for the other seed's next `!ap next`, at most once per
-run of the bot. A seed not generated here gets no key. `LocationScouts` from a connection as the
-slot would cover one, at the price of a second client joining the room on that slot, and is not
-built.
+- **Who wants it** (`trackerWanted`): a claim on the slot, on any watch of the room, with
+  `trackerHide: true`, whose slot is in the room, is no item-link group, and plays a game in
+  `GAMES`, which holds `Divinity Original Sin 2` alone. A key no tracker reads would only tell the
+  room something. **Somebody else holding the slot on another watch with it off vetoes it**
+  (`trackerDisputed`): claims are per watch and anyone may claim an unclaimed slot, so without the
+  veto a second claimant elsewhere could publish the list the player keeps off. The same person's
+  own claims never veto each other.
+- **Which slots are finished** (`trackerFinished`): `goaledOrReleased` over every watch of the room,
+  this team only, so a release one watch heard and the other missed counts for both.
+- **What the key held before**: the record keeps the finished slots each key was last written
+  with, and every write adds to them, so a list only grows within a seed, even after the watch that
+  heard a release has gone. A slot cannot un-finish.
+
+**Where the placements come from.** `logic.readReceivers(seed, slots)` runs the logic worker in a
+one-shot mode, `--receivers`, that reads the seed's multidata, answers with every location of each
+slot and the slot its item goes to (an item-link group's own number for a link item, and no item
+ids), and exits: about a third of a second on the tests' stand-in install. **It never touches the
+worker `acquire()` hands out**, which serves `!ap next` for one seed at a time. The first build
+asked that worker instead, and review found what that cost: a tracker read stopped another room's
+worker and could abort an `!ap next` already under way there; a read that was itself stopped was not
+remembered, so every status change in the room took the worker again; and the 10-minute retry
+restarted a worker that failed to start while stopping the other seed's each time. The answer is
+kept in memory per seed and slot (`keepReceivers`), reads of one seed are shared by its watches
+(`trackerReads`), and a slot the multidata has no placements for is remembered and never read again
+(`markUnreadable`). A read that fails waits 10 minutes before the next (`trackerBackoff`,
+`trackerTiming.retryMs`), whatever asks in between; status changes ask often, one for every player
+joining or leaving. A seed not generated here gets no key. `LocationScouts` from a connection as
+the slot would cover one, at the price of a second client joining the room on that slot, and is
+not built.
 
 **When it is written.** `syncTrackerKeys(state)` runs on every `statuses` event (the first after a
-connect is the room's goals read back), on a Goal or Release line, when the setting changes, and on
-a claim or unclaim. A run writes a slot's key when the finished slots differ from the ones this
-connection last wrote it with (`state.trackerKeys`, emptied on every connect), so each connect writes
-every key once: data storage outlives a room restart, and a value an older build wrote gets
-replaced. Nothing is written before `client.roomStateReadAt`. Connected empties the goal set, and a
-value written before the read lands would leave the goaled slots out. The releases kept in
-`data/archipelago_releases.json` are back in the client by then. Runs go one at a time per state on
-a chain of their own (`trackerChain`), never on the posting pipeline, because one can wait minutes
-for a cold worker. A run asked for while one is already queued joins it. A run that could not write
-a wanted slot, for want of placements or of a saved record, tries again after 10 minutes
-(`trackerTiming.retryMs`, as long as the worker remembers a failed start) unless something asks
-first.
+connect is the room's goals read back), on a Goal or Release line, and, for every watch of the
+room (`syncTrackerRoom`), when the setting changes or a claim moves. A run writes a slot's key when
+the finished slots differ from the ones this connection last wrote it with (`state.trackerKeys`,
+emptied on every connect), so each connect writes every key once: data storage outlives a room
+restart, and a value an older build wrote gets replaced. Nothing is written before
+`client.roomStateReadAt`. Connected empties the goal set, and a value written before the read lands
+would leave the goaled slots out. The releases kept in `data/archipelago_releases.json` are back in
+the client by then. Runs go one at a time per state on a chain of their own (`trackerChain`), never
+on the posting pipeline. A run asked for while one is already queued joins it. One that could not
+write a wanted slot, for want of placements or of a saved record, tries again after
+`trackerTiming.retryMs` unless something asks first, and a record that cannot be saved is not tried
+again inside that time either, so it logs once per 10 minutes rather than once per status change.
 
 **Clearing.** Turning it off, unclaiming the slot, or its claim changing hands writes `null` over the
-key, which the pack reads as no value and hides nothing for. `data/archipelago_trackerhide.json`
-(durable) records per `<watchId>::<seed>` the slots this watch has written a key for. **A slot is
-noted before its key is written, and a key whose note cannot be saved is not sent**, so no key is in
-the room without a record that can clear it. A clear asks for a reply, and its slot leaves the
-record only when the server's `SetReply` (the client's `stored` event) confirms the null. A clear
-lost with the socket is therefore sent again on the next connect, and so is one for a setting turned
-off while the watch was disconnected. `!ap unwatch`, and the configured room cleared or pointed at
-another room, send their clears before the socket closes, best effort; a watch that is not connected
-then leaves its keys in the room. An unwatch, and the configured room being cleared, also forget the
-watch's record. A re-point keeps the old seed's, so pointing back at that room clears them.
-Switching `archipelagoEnabled` off clears nothing: the claims stay, and the keys are written again
-when it comes back on.
+key once no watch of the room wants it, which the pack reads as no value and hides nothing for.
+`data/archipelago_trackerhide.json` (durable) records per seed the keys written into that
+multiworld, `"<team>:<slot>"` with the finished slots each held. **A key is noted before it is
+written, and a key whose note cannot be saved is not sent**, so no key is in the room without a
+record that can clear it. A clear asks for a reply, and the key leaves the record only when the
+server's `SetReply` (the client's `stored` event) confirms the null, so a clear lost with the socket
+is sent again on the next connect, and so is one for a setting turned off while the watch was
+disconnected. The record is per seed rather than per watch. A watch that goes, by `!ap unwatch` or
+the configured room being cleared or pointed elsewhere, sends its clears before the socket closes,
+best effort and only for keys no other watch of the room still wants, and leaves the record for
+whichever watch of that room is connected now or connects later, which sends the clear again and
+sees it confirmed. Switching `archipelagoEnabled` off clears nothing: the claims stay, and the keys
+are written again when it comes back on.
 
-**`!ap trackerhide [id] <slot name> [on|off]`**, or `/ap trackerhide slot enabled id`, is open to the
-slot's claimant and to the owner, as `hintpings` is. It refuses a slot the room says plays another
-game, except to turn it off. With neither `on` nor `off` it says what the slot has: the last write
-(`N of its M checks, for K finished slots, written <time>`), why nothing has been written
-(`TRACKER_UNAVAILABLE` in `commands/archipelago.js`, the `!ap next` reasons said about the seed), or
-when it will be. The bot log has one line per write,
+**`!ap trackerhide [id] <slot name> [on|off]`**, or `/ap trackerhide slot enabled id`. **Only the
+slot's own claimant can turn it on**: the list is theirs to publish, as the pack's contract asks.
+The owner can turn it off or ask how it stands, as with `hintpings`; anyone else is refused. Only
+the words `on` and `off` switch it, because slot names have spaces in them and the wider switch
+vocabulary the rest of `!ap` takes would read `!ap trackerhide Zack 1` as "turn Zack on". A line of
+one word is all slot name, and the slash form never splits its `slot`. Turning it on refuses a slot
+the room says plays another game, an item-link group, and a claimed name the room does not have.
+Turning it off is always allowed, which is how a list kept for such a slot goes. The reply to `on`
+waits up to 10 seconds (`TRACKER_REPLY_WAIT_MS`) for the first write, so it says how it went: how
+many checks the list names, why it cannot be written (`TRACKER_UNAVAILABLE`, the `!ap next` reasons
+said about the seed, and `disputed` for the veto), or that it waits for the room. A reason trying
+again cannot fix (`TRACKER_FINAL`: a seed not generated here, a slot with no placements, a veto)
+promises no retry. With neither word it says what the slot has: the last write by any watch of the
+room (`N of its M checks, for K finished slots, written <time>`), or why there is none. The bot log
+has one line per write,
 `tracker key for <slot>: N of M locations hold items only for the K finished slot(s): <numbers>`,
 at debug for a reconnect's rewrite of the same list. The numbers are what the reference writer's
-`--finished` takes, to check N against it.
+`--finished` takes, pasted as they stand, to check N against it.
 
-**Proven, and by what.** `test/archipelagoTrackerHide.test.js` (10 checks) pins the key, the value,
-the record on disk and the claim setting. `test/archipelagoTrackerHideRoom.test.js` (20) asserts the
-packets a real client sends the stand-in server: the first write, a release, a live goal, nothing
-for a slot not turned on or of another game, nothing before the goals are read, the rewrite after a
-fresh boot from the stored release and after the same client re-dials a dropped socket, a clear and
-its confirmation, a clear the server never confirms, a key whose record cannot be saved, an
-unclaim, a claim changing hands, an unwatch, the retry, and the command's replies. Each of 15
-mutants of the monitor, the helper and the claim setting, every one breaking one rule above, fails
-at least one of those two files. `test/archipelagoLogicHide.test.js` runs `receivers` on the real
-worker. On 2026-11-29, against a
-local Archipelago 0.6.8 server on the pack's two-slot test seed (TestDOS2, containersanity
-"everything", 5,647 locations, and TestOther), the bot's monitor and real logic worker, outside the
-bot with Discord faked, wrote the key 18 s after connecting with 0 of 5,647 listed. A real
-`/release TestOther` rewrote it with 153. `relay-client.mjs --finished TestOther --dry-run` counted
-153 of 5,647 as well, and the list it then wrote was the bot's entry for entry (same sha256). A
-fresh start from the saved stores wrote the same 153 from the stored release, and turning it off
-cleared the key, confirmed by the server's own `SetReply`. **Not run yet:** the bot itself in
-Discord, a room on archipelago.gg, and PopTracker reading a value the bot wrote; on 2026-11-28 it
-read the reference writer's identical 153 ("Phase 21" of BUGTESTING.md).
+**Proven, and by what.** `test/archipelagoTrackerHide.test.js` (12 checks) pins the key, the value,
+the record on disk (per seed, and only growing) and the claim setting.
+`test/archipelagoTrackerHideRoom.test.js` (30) asserts the packets a real client sends the stand-in
+server: the first write, a release, a live goal, a forged status that changes nothing, nothing for a
+slot not turned on, of another game or an item link, nothing before the goals are read, the rewrite
+after a fresh boot from the stored release and after the same client re-dials a dropped socket, a
+clear and its confirmation, a clear the server never confirms, an unclaim, a claim changing hands,
+an unwatch and the next watch's confirmed clear, two watches of one room (the key goes only once
+neither wants it, a release only one of them heard stays after it goes, and the veto), both
+back-offs, a slot with no placements, and the command's replies. Two of them assert that the logic
+worker `!ap next` uses is never asked. Each of 36 mutants of the monitor, the client, the command,
+the helper and the claim setting, every one breaking one rule above, fails at least one test.
+`test/archipelagoLogicHide.test.js` runs the one-shot read on the real worker against a stand-in
+install, beside a serving worker it leaves alone. On 2026-11-29, against a local Archipelago 0.6.8
+server on the pack's two-slot test seed (TestDOS2, containersanity "everything", 5,647 locations,
+and TestOther), the bot's monitor and the real one-shot read, outside the bot with Discord faked,
+wrote the key 0.9 s after connecting, listing 0 of 5,647, with no worker started. A real
+`/release TestOther` rewrote it with 153. `relay-client.mjs --finished TestOther --dry-run`
+counted 153 of 5,647 as well, and the list it then wrote was the bot's entry for entry (the same
+sha256 as the first build's run that morning). After `/release TestDOS2` too, the bot listed all
+5,647 in 27,546 bytes, and the reference writer, given the log's `1, 2` pasted as it stands,
+counted the same. A fresh start from the saved stores rewrote the 5,647, and turning it off cleared
+the key, confirmed by the server's own `SetReply`. **Not run yet:** the bot itself in Discord, a
+room on archipelago.gg, and PopTracker reading a value the bot wrote; on 2026-11-28 it read the
+reference writer's identical 153 ("Phase 21" of BUGTESTING.md).
 
 ### Data package caching
 
@@ -1984,13 +2018,13 @@ read the reference writer's identical 153 ("Phase 21" of BUGTESTING.md).
 | `helpers/archipelagoGoals.js` | Lifetime goal tally, keyed by seed and slot. |
 | `helpers/archipelagoRoles.js` | Participant and goal-count Discord roles. |
 | `helpers/archipelagoData.js` | Data package disk cache. |
-| `helpers/archipelagoLogic.js` | Locates, starts, talks to and stops the logic worker behind `!ap next`, and keeps the bot's copy of each seed it can rebuild. |
+| `helpers/archipelagoLogic.js` | Locates, starts, talks to and stops the logic worker behind `!ap next`, keeps the bot's copy of each seed it can rebuild, and runs the worker's one-shot multidata read for `!ap trackerhide` (`readReceivers`) apart from that worker. |
 | `helpers/archipelagoNextButtons.js` | The ◀ ▶ page buttons on a one-slot `!ap next` reply, and the pages they turn. |
 | `helpers/archipelagoNextPrefs.js` | Each person's own `!ap next` settings (`!ap nexthide`). |
 | `helpers/archipelagoReleases.js` | The releases each watch heard, per seed, kept across restarts. |
-| `helpers/archipelagoTrackerHide.js` | The `!ap trackerhide` key's name and value, the placements the logic worker hands over (kept in memory per seed and slot), and the record of which keys each watch has written. The monitor decides when to write and clear. |
+| `helpers/archipelagoTrackerHide.js` | The `!ap trackerhide` key's name and value, the placements read off the seed's multidata (kept in memory per seed and slot), and the record of the keys written into each multiworld. The monitor decides when to write and clear. |
 | `helpers/archipelagoSpheres.js` | Sphere data and the sphere 1 fallback. |
-| `scripts/ap-logic-worker.py` | Rebuilds a seed's logic from the Archipelago install that generated it, from the bot's copy of its yamls, and answers what is in logic. Started by the bot, on the install's own Python version; writes nothing into the install. |
+| `scripts/ap-logic-worker.py` | Rebuilds a seed's logic from the Archipelago install that generated it, from the bot's copy of its yamls, and answers what is in logic. With `--receivers` it rebuilds nothing: it reads the multidata, answers who each listed slot's locations give their items to, and exits. Started by the bot, on the install's own Python version; writes nothing into the install. |
 | `scripts/extract-spheres.py` | Run by hand: lifts a multidata's sphere table into `data/archipelago/spheres/<seed_name>.json` for the fallback. Needed only when the logic worker cannot run; `!ap next` then prints the command with the paths filled in. |
 | `data/archipelago/seeds/<seed name>/` | The bot's copy of a seed generated here: `players/` (the yamls its Generate log names), `AP_<seed name>.zip` and `seed.json`. Made the first time the seed is seen, reused after that, never deleted by the bot. Gitignored with the rest of `data/archipelago/`. Overridable with `PLEXBOT_AP_SEEDS_DIR`, which under the test runner is required for any copy to be made. |
 | `data/archipelago_watches.json` | Watches added with `!ap watch`, never the configured room, and `nextId`, the next watch id, which stays when the last watch goes ("Watch ids"). Gitignored: it holds the room URL, the Discord channel and user ids, and a room password in plain text if one was set. Overridable with `PLEXBOT_AP_WATCHES_FILE`, which is required under the test runner so a test run cannot read or rewrite the real one. |
@@ -2000,7 +2034,7 @@ read the reference writer's identical 153 ("Phase 21" of BUGTESTING.md).
 | `data/archipelago_catchup.json` | Per `<watchId>::<seed>`: the item, goal and hint keys already posted or filtered, when the baseline was taken, the last successful post, and the finished slots at that moment. Gitignored. Deleting it costs one silent baseline per watch on the next catch-up, and anything missed before that is not posted. Records for a watch are dropped when it is unwatched, and a new seed on the same watch replaces the old one's. Overridable with `PLEXBOT_AP_CATCHUP_FILE`. |
 | `data/archipelago_next.json` | Per Discord user id, that person's `!ap next` settings: `{ "hideFinished": true }`. Gitignored. Deleting it turns `!ap nexthide` back off for everybody. Overridable with `PLEXBOT_AP_NEXT_FILE`, required under the test runner on the same terms as the watch file. |
 | `data/archipelago_releases.json` | Per `<watchId>::<seed>`, the slot numbers that watch heard released, which the server keeps no record of. Durable, with an hourly `.bak`, both gitignored. Deleting it forgets every release heard so far: `!ap nexthide` lists those slots' checks again and `resolveSlot` calls them finished rather than released, for the rest of their seeds. A watch's lists are dropped when it is unwatched. Overridable with `PLEXBOT_AP_RELEASES_FILE`, required under the test runner on the same terms as the watch file. |
-| `data/archipelago_trackerhide.json` | Per `<watchId>::<seed>`, the slots that watch has written a `!ap trackerhide` key for and not yet seen cleared. Durable, with an hourly `.bak`, both gitignored. Deleting it leaves any key the bot wrote in its room for good, since nothing then knows to clear it. A watch's records are dropped when it is unwatched. Overridable with `PLEXBOT_AP_TRACKERHIDE_FILE`, required under the test runner on the same terms as the watch file. |
+| `data/archipelago_trackerhide.json` | Per seed, the `!ap trackerhide` keys written into that multiworld and not yet seen cleared, as `"<team>:<slot>"` with the finished slots each was last written with. Per seed rather than per watch, so a watch that goes leaves it for the next watch of the room. Durable, with an hourly `.bak`, both gitignored with their `.tmp` files. Deleting it leaves any key the bot wrote in its room for good, since nothing then knows to clear it. Nothing prunes a finished seed's entries, a few bytes each. Overridable with `PLEXBOT_AP_TRACKERHIDE_FILE`, required under the test runner on the same terms as the watch file. |
 
 ---
 

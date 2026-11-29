@@ -848,12 +848,10 @@ function makeState(watch) {
         forceNext: false,
         // Epoch ms throughout, for `!ap list`.
         catchupStatus: { lastRunAt: null, lastPosted: 0, lastError: null, failingSince: null },
-        // `!ap trackerhide`: the finished slots each key was last written with on this connection,
-        // and what the last attempt for each slot came to, for the command's reply. The writes run
-        // on a chain of their own, because one can wait minutes for the logic worker and the
-        // posting pipeline must not.
+        // `!ap trackerhide`: the finished slots each key was last written with on this connection.
+        // The writes run on a chain of their own, because one can wait seconds for the seed's
+        // placements to be read, and the posting pipeline must not.
         trackerKeys: new Map(),
-        trackerNotes: new Map(),
         trackerChain: Promise.resolve(),
         trackerQueued: false,
         trackerRetry: null
@@ -1576,13 +1574,13 @@ function syncConfigWatch() {
             dropPipeline(CONFIG_WATCH_ID);
             catchup.forgetWatch(CONFIG_WATCH_ID);
             releases.forgetWatch(CONFIG_WATCH_ID);
-            trackerHide.forgetWatch(CONFIG_WATCH_ID);
             // With no state for id 0, listClaims(0) answers null and `!ap claims` / `!ap unclaim`
             // report "No watch with ID 0", so claims left here would be unreachable from the
             // command surface and would attach to whatever room /config names next.
             const dropped = releaseClaimsFor(existing, CONFIG_WATCH_ID);
             logger.info('Archipelago configured room cleared — its settings are no longer complete' +
                 (dropped > 0 ? `, ${dropped} slot claim(s) released with it` : ''));
+            syncTrackerSeed(existing.client.seedName, existing.client.team);
             notifyWatchChange(CONFIG_WATCH_ID, 'removed');
         }
         return null;
@@ -1629,8 +1627,8 @@ function syncConfigWatch() {
     // removeWatch cannot cover this, because refuseIfManaged rejects the managed watch.
     // A slot or password change is the same room, so only the target is grounds for dropping.
     if (roomChanged) {
-        // Sent before the socket is rebuilt for the new room. The old seed's record stays, so the
-        // keys are cleared again should /config ever point back at that room.
+        // Sent before the socket is rebuilt for the new room. The old seed's record stays, so
+        // another watch of that room, or /config pointing back at it, clears them again.
         clearTrackerKeysFor(existing);
         const dropped = releaseClaimsFor(existing, CONFIG_WATCH_ID);
         if (dropped > 0) {
@@ -1658,7 +1656,10 @@ function syncConfigWatch() {
     existing.client.colorize = desired.color;
     existing.client.markers = desired.markers;
     if (roomChanged) releaseLogicFor(existing);
+    const oldSeed = existing.client.seedName;
+    const oldTeam = existing.client.team;
     if (needsReconnect) restartWatch(CONFIG_WATCH_ID, { sameRoom: !roomChanged });
+    if (roomChanged) syncTrackerSeed(oldSeed, oldTeam);
     return existing.watch;
 }
 
@@ -1880,13 +1881,15 @@ function removeWatch(id) {
     dropPipeline(id);
     catchup.forgetWatch(id);
     releases.forgetWatch(id);
-    trackerHide.forgetWatch(id);
     // Claims are keyed by watch id. Ids are not handed out again, but a watch file moved aside as
     // unreadable starts the count over, and a claim left here would then ping for whichever room
     // takes this id next. The state is already gone, so the role sync borrows this one purely for
     // its channel and guild.
     const releasedClaims = releaseClaimsFor(state, id);
     persist();
+    // The tracker keys' record belongs to the multiworld, not to this watch: another watch of the
+    // room clears what no watch wants any more, now or whenever one connects.
+    syncTrackerSeed(state.client.seedName, state.client.team);
     notifyWatchChange(id, 'removed');
     return { ...state.watch, releasedClaims };
 }
@@ -2133,8 +2136,9 @@ function claimSlot(id, slot, userId) {
     // Picks up any goal the room already reports for the slot just claimed, then grants the
     // participant role and whatever count role that leaves them on.
     syncGoalsAndRoles(state, userId);
-    // A slot that changed hands starts with `!ap trackerhide` off, so its key goes.
-    syncTrackerKeys(state);
+    // A slot that changed hands starts with `!ap trackerhide` off, so its key goes unless another
+    // watch of the room still has it on.
+    syncTrackerRoom(state);
     return { claim, verified: !!canonical };
 }
 
@@ -2147,7 +2151,7 @@ function releaseSlot(id, slot) {
     if (removed) {
         syncRoles(state, new Set([removed.userId])).catch(err =>
             logger.warn(`[AP:${state.watch.label}] role sync after unclaim failed: ${err.message || err}`));
-        syncTrackerKeys(state);
+        syncTrackerRoom(state);
     }
     return removed;
 }
@@ -2754,6 +2758,14 @@ function describeSlot(watchId, name) {
     return { known: true, canonical, slotId, game };
 }
 
+/** Whether a name in a watch's room is an item-link group's, as far as the watch has read the room. */
+function isGroupSlot(watchId, name) {
+    const state = states.get(Number(watchId));
+    if (!state || !knowsRoom(state)) return false;
+    const slotId = state.client.slotIdFor(state.client.canonicalSlotName(name));
+    return slotId !== null && slotId !== undefined && state.client.isGroup(slotId);
+}
+
 /**
  * Whether one slot of a watch's room goaled or released, for the Plex Media game: a released slot's
  * checks all count as its own. Read straight off the client, never through resolveSlot, which
@@ -2794,24 +2806,70 @@ function doneSlots(watchId) {
 // For a claimed slot whose player turned it on, and whose game's tracker reads it (Divinity
 // Original Sin 2's PopTracker pack), the bot keeps `plexbot_finished_<team>_<slot>` in the room's
 // data storage: the slot's locations whose item only goes to slots that have goaled or released.
-// archipelagoTrackerHide.js has the name, the value and the record of what each watch wrote.
+// archipelagoTrackerHide.js has the name, the value and the record of what was written.
+//
+// The key belongs to the room, and a room can be watched from two channels, so what goes into it
+// is worked out over every watch of the multiworld: who wants it, and which slots are finished.
+// Any connected watch of the room writes it, and both write the same list.
 
-/** The claimed slots of this watch with `!ap trackerhide` on, whose game reads the key: slot number -> slot name. */
-function trackerSlots(state) {
-    const client = state.client;
+/** The current states following one multiworld's team, less `without`. */
+function trackerStates(seed, team, without = null) {
+    const out = [];
+    for (const state of states.values()) {
+        if (state === without || !state.client) continue;
+        if (state.client.seedName !== seed || state.client.team !== team) continue;
+        out.push(state);
+    }
+    return out;
+}
+
+/** Every claim on the multiworld's Divinity slots, across its watches: slot -> who has it on and off. */
+function trackerClaims(seed, team, without = null) {
+    const bySlot = new Map();
+    for (const state of trackerStates(seed, team, without)) {
+        const client = state.client;
+        for (const claim of claims.forWatch(state.watch.id)) {
+            const slotId = client.slotIdFor(claim.slot);
+            if (slotId === null || slotId === undefined) continue;
+            // A group's number has no locations of its own, and reads as goaled.
+            if (client.isGroup(slotId) || !trackerHide.readsKey(client.slotGames.get(slotId))) continue;
+            let entry = bySlot.get(slotId);
+            if (!entry) bySlot.set(slotId, entry = { name: claim.slot, on: new Set(), off: new Set() });
+            (claims.hidesInTracker(claim) ? entry.on : entry.off).add(String(claim.userId));
+        }
+    }
+    return bySlot;
+}
+
+// Somebody else holding the slot on another watch of the room, with it off, outweighs it: the list
+// is its player's to publish, and two claimants who disagree leave it unpublished.
+function trackerDisputed(entry) {
+    return [...entry.off].some(user => !entry.on.has(user));
+}
+
+/** The slots of the multiworld's team whose key should be in the room: slot number -> slot name. */
+function trackerWanted(seed, team, without = null) {
     const out = new Map();
-    for (const claim of claims.forWatch(state.watch.id)) {
-        if (!claims.hidesInTracker(claim)) continue;
-        const slotId = client.slotIdFor(claim.slot);
-        if (slotId === null || slotId === undefined) continue;
-        if (!trackerHide.readsKey(client.slotGames.get(slotId))) continue;
-        out.set(slotId, claim.slot);
+    for (const [slot, entry] of trackerClaims(seed, team, without)) {
+        if (entry.on.size > 0 && !trackerDisputed(entry)) out.set(slot, entry.name);
+    }
+    return out;
+}
+
+/** The player slots any watch of the multiworld's team has seen goal or release. */
+function trackerFinished(seed, team) {
+    const out = new Set();
+    for (const state of trackerStates(seed, team)) {
+        for (const slot of goaledOrReleased(state.client)) {
+            // An item-link group always reads as goaled, and goesNowhere expands one anyway.
+            if (!state.client.isGroup(slot)) out.add(slot);
+        }
     }
     return out;
 }
 
 /**
- * Bring this watch's tracker keys in line with its claims. Queued behind any run already going,
+ * Bring this watch's tracker keys in line with its room. Queued behind any run already going,
  * and a request made while one is already queued joins it rather than adding another: every run
  * reads the claims and the finished slots afresh.
  */
@@ -2829,48 +2887,88 @@ function syncTrackerKeys(state) {
     return state.trackerChain;
 }
 
+/** Every watch of the multiworld this state follows, or the state alone before its room has said which one. */
+function syncTrackerRoom(state) {
+    const seed = state.client.seedName;
+    const runs = seed ? trackerStates(seed, state.client.team).map(syncTrackerKeys) : [syncTrackerKeys(state)];
+    return Promise.all(runs);
+}
+
+function syncTrackerSeed(seed, team) {
+    if (seed) for (const state of trackerStates(seed, team)) syncTrackerKeys(state);
+}
+
 // In state.trackerKeys for a slot whose clear went out on this connection, so the status changes
 // that follow do not send it again while its SetReply is on the way.
 const TRACKER_CLEARED = 'cleared';
 
-// Once per watch, seed, slot and reason, since every goal and reconnect asks again.
+// How long a read of the placements that failed, or a record that could not be saved, waits for
+// another try, whatever asks first. Status changes ask often: every player joining or leaving.
+const trackerTiming = { retryMs: 10 * 60 * 1000 };
+const trackerBackoff = new Map();
+
+function backedOff(key) {
+    const until = trackerBackoff.get(key);
+    return !!until && Date.now() < until;
+}
+
+// What each key's last attempt came to, for the command's reply, keyed like the key itself.
+const trackerNotes = new Map();
+const trackerNoteKey = (seed, team, slot) => `${seed}|${team}|${slot}`;
+
+// Once per multiworld, slot and reason, since every goal and reconnect asks again.
 const trackerProblemsLogged = new Set();
 
-function noteTrackerProblem(state, slot, name, reason, detail) {
-    state.trackerNotes.set(slot, { problem: reason, at: Date.now() });
-    const key = `${state.watch.id}|${state.client.seedName}|${slot}|${reason}`;
+function noteTrackerProblem(state, seed, team, slot, name, reason, detail) {
+    trackerNotes.set(trackerNoteKey(seed, team, slot), { problem: reason, at: Date.now() });
+    const key = `${trackerNoteKey(seed, team, slot)}|${reason}`;
     if (trackerProblemsLogged.has(key)) return;
     trackerProblemsLogged.add(key);
     logger.warn(`[AP:${state.watch.label}] cannot write the tracker key for ${name}: ${detail || reason}`);
 }
 
+// One read of a seed's placements at a time, which two watches of one room share.
+const trackerReads = new Map();
+
 /**
- * Who each of a slot's locations gives its item to, from the logic worker, kept per seed once read.
- * A worker serving another seed is replaced for it, the same as a `!ap next` about this seed would,
- * since asking only when it is free would never ask once a second seed holds it.
+ * Read the placements of the slots that have none kept yet, off the seed's multidata
+ * (logic.readReceivers), never from the logic worker `!ap next` uses.
+ * @returns {Promise<{ok: boolean, reason?: string, detail?: string}>} reason `waiting` while a failed
+ *   read is backed off
  */
-async function trackerReceivers(state, seed, slot, name) {
-    const held = trackerHide.heldReceivers(seed, slot);
-    if (held) return held;
-    const got = await logic.acquire(seed, { label: state.watch.label });
-    if (!got.ok) {
-        noteTrackerProblem(state, slot, name, got.reason || 'failed', got.detail);
-        return null;
-    }
-    let answer;
-    try {
-        [answer] = await got.worker.receivers([slot]);
-    } catch (err) {
-        noteTrackerProblem(state, slot, name, 'failed', err.message || String(err));
-        return null;
-    }
-    if (!answer || !Array.isArray(answer.receivers)) {
-        noteTrackerProblem(state, slot, name, 'failed', (answer && answer.error) || 'the logic worker sent no placements');
-        return null;
-    }
-    const pairs = answer.receivers.map(([location, receiver]) => [Number(location), Number(receiver)]);
-    trackerHide.keepReceivers(seed, slot, pairs);
-    return pairs;
+async function trackerReadPlacements(state, seed, slots) {
+    const running = trackerReads.get(seed);
+    if (running) await running;
+    const missing = slots.filter(slot => !trackerHide.heldReceivers(seed, slot) && !trackerHide.unreadable(seed, slot));
+    if (missing.length === 0) return { ok: true };
+    if (backedOff(`read|${seed}`)) return { ok: false, reason: 'waiting' };
+    const read = logic.readReceivers(seed, missing, { label: state.watch.label })
+        .then((result) => {
+            if (!result || !result.ok) {
+                trackerBackoff.set(`read|${seed}`, Date.now() + trackerTiming.retryMs);
+                return result || { ok: false, reason: 'failed', detail: 'no answer' };
+            }
+            trackerBackoff.delete(`read|${seed}`);
+            for (const answer of result.results || []) {
+                const slot = Number(answer && answer.slot);
+                if (!Number.isInteger(slot)) continue;
+                if (Array.isArray(answer.receivers)) {
+                    trackerHide.keepReceivers(seed, slot, answer.receivers.map(([location, receiver]) => [Number(location), Number(receiver)]));
+                } else {
+                    trackerHide.markUnreadable(seed, slot, answer.error);
+                }
+            }
+            return { ok: true };
+        })
+        .catch((err) => {
+            trackerBackoff.set(`read|${seed}`, Date.now() + trackerTiming.retryMs);
+            return { ok: false, reason: 'failed', detail: err.message || String(err) };
+        })
+        .finally(() => {
+            if (trackerReads.get(seed) === read) trackerReads.delete(seed);
+        });
+    trackerReads.set(seed, read);
+    return read;
 }
 
 // Whether this state can write to the room now: its socket is up and has read the room's goals.
@@ -2887,53 +2985,73 @@ const trackerLogged = new Map();
 
 async function writeTrackerKeys(state) {
     const client = state.client;
-    const id = state.watch.id;
     const seed = client.seedName;
     if (!seed || !trackerReady(state, seed)) return;
-
-    const wanted = trackerSlots(state);
+    const team = client.team;
     let owed = false;
-    // Cleared with a reply asked for, and forgotten only once the server confirms
+
+    // Clears first. One asks for a reply, and its record goes only once the server confirms
     // (noteTrackerKeyStored), so a clear lost with the socket is sent again on the next connect.
-    for (const slot of trackerHide.written(id, seed)) {
+    let wanted = trackerWanted(seed, team);
+    for (const slot of trackerHide.recorded(seed, team).keys()) {
         if (wanted.has(slot) || state.trackerKeys.get(slot) === TRACKER_CLEARED) continue;
-        if (client.storeValue(trackerHide.keyFor(client.team, slot), null, { wantReply: true })) {
+        if (client.storeValue(trackerHide.keyFor(team, slot), null, { wantReply: true })) {
             state.trackerKeys.set(slot, TRACKER_CLEARED);
-            state.trackerNotes.delete(slot);
-            trackerLogged.delete(`${id}|${seed}|${slot}`);
+            trackerNotes.delete(trackerNoteKey(seed, team, slot));
+            trackerLogged.delete(trackerNoteKey(seed, team, slot));
             logger.info(`[AP:${state.watch.label}] clearing the tracker key for slot ${slot}`);
         }
     }
 
+    const missing = [...wanted.keys()].filter(slot => !trackerHide.heldReceivers(seed, slot) && !trackerHide.unreadable(seed, slot));
+    if (missing.length > 0) {
+        const read = await trackerReadPlacements(state, seed, missing);
+        if (!read.ok && read.reason !== 'waiting') {
+            for (const slot of missing) noteTrackerProblem(state, seed, team, slot, wanted.get(slot), read.reason || 'failed', read.detail);
+        }
+        // The read takes seconds, and the room may have moved on meanwhile.
+        if (!trackerReady(state, seed)) return;
+        wanted = trackerWanted(seed, team);
+    }
+
+    const recorded = trackerHide.recorded(seed, team);
+    const seen = trackerFinished(seed, team);
     for (const [slot, name] of wanted) {
-        const receivers = await trackerReceivers(state, seed, slot, name);
+        const receivers = trackerHide.heldReceivers(seed, slot);
         if (!receivers) {
+            const why = trackerHide.unreadable(seed, slot);
+            if (why) noteTrackerProblem(state, seed, team, slot, name, 'no-placements', why);
+            else owed = true;
+            continue;
+        }
+        const recordBackoff = `record|${trackerNoteKey(seed, team, slot)}`;
+        if (backedOff(recordBackoff)) {
             owed = true;
             continue;
         }
-        // A cold worker can take minutes, and the room may have moved on in the meantime.
-        if (!trackerReady(state, seed)) return;
-        if (!trackerSlots(state).has(slot)) continue;
 
-        const done = goaledOrReleased(client);
-        const finished = [...done].sort((a, b) => a - b);
+        // What the key held before counts too: a watch that heard a release may be gone since.
+        const finished = [...new Set([...seen, ...(recorded.get(slot) || [])])].sort((a, b) => a - b);
         const signature = finished.join(',');
         if (state.trackerKeys.get(slot) === signature) continue;
 
+        const done = new Set(finished);
         const locations = trackerHide.locationsFor(receivers, receiver => goesNowhere(client, receiver, done));
-        if (!trackerHide.noteWritten(id, seed, slot)) {
-            noteTrackerProblem(state, slot, name, 'unrecorded',
+        if (!trackerHide.noteWritten(seed, team, slot, finished)) {
+            trackerBackoff.set(recordBackoff, Date.now() + trackerTiming.retryMs);
+            noteTrackerProblem(state, seed, team, slot, name, 'unrecorded',
                 'the record of written keys could not be saved, so nothing was written that could not be cleared later');
             owed = true;
             continue;
         }
+        trackerBackoff.delete(recordBackoff);
         const value = trackerHide.valueFor({ seed, finished, locations });
         // The socket went between the check and here; the next connect writes it.
-        if (!client.storeValue(trackerHide.keyFor(client.team, slot), value)) return;
+        if (!client.storeValue(trackerHide.keyFor(team, slot), value)) return;
         state.trackerKeys.set(slot, signature);
-        state.trackerNotes.set(slot, { at: Date.now(), listed: locations.length, total: receivers.length, finished: finished.length });
+        trackerNotes.set(trackerNoteKey(seed, team, slot), { at: Date.now(), listed: locations.length, total: receivers.length, finished: finished.length });
 
-        const logKey = `${id}|${seed}|${slot}`;
+        const logKey = trackerNoteKey(seed, team, slot);
         // The slot numbers are what `tools/relay-client.mjs --finished` takes, to check the count.
         const line = `[AP:${state.watch.label}] tracker key for ${name}: ${locations.length} of ${receivers.length} ` +
             `locations hold items only for the ${finished.length} finished slot(s)${finished.length ? `: ${finished.join(', ')}` : ''}`;
@@ -2947,10 +3065,6 @@ async function writeTrackerKeys(state) {
     if (owed) scheduleTrackerRetry(state);
 }
 
-// How long a key that could not be written waits for another try when nothing else asks first. The
-// logic worker remembers a failed start for as long, so trying sooner would only hear the same.
-const trackerTiming = { retryMs: 10 * 60 * 1000 };
-
 function scheduleTrackerRetry(state) {
     if (state.trackerRetry) return;
     state.trackerRetry = later(() => {
@@ -2959,60 +3073,73 @@ function scheduleTrackerRetry(state) {
     }, trackerTiming.retryMs);
 }
 
-/** The server confirmed a key's new value. A clear of a slot still off lets its record go. */
+/** The server confirmed a key's new value. A clear of a slot no watch wants lets its record go. */
 function noteTrackerKeyStored(state, key, value) {
     if (value !== null) return;
     const client = state.client;
     const slot = trackerHide.slotOfKey(key, client.team);
     if (slot === null || !client.seedName) return;
     // Turned back on since: its next write needs the record.
-    if (trackerSlots(state).has(slot)) return;
-    trackerHide.noteCleared(state.watch.id, client.seedName, slot);
+    if (trackerWanted(client.seedName, client.team).has(slot)) return;
+    trackerHide.noteCleared(client.seedName, client.team, slot);
 }
 
 /**
- * Clear every key this watch wrote on its seed, as it goes: an unwatch, the configured room
- * re-pointed or cleared. Best effort, since the socket closes straight after; a watch that is not
- * connected leaves its keys in the room.
+ * Clear, before a watch's socket closes, every key of its multiworld that no other watch of the
+ * room still wants once this one is gone: an unwatch, the configured room re-pointed or cleared.
+ * Best effort, with no reply asked for, since the socket closes straight after. The record stays,
+ * so another watch of the room, now or later, sends the clear again and sees it confirmed.
  */
 function clearTrackerKeysFor(state) {
     const client = state && state.client;
     const seed = client && client.seedName;
     if (!seed || state.status !== 'connected') return;
-    for (const slot of trackerHide.written(state.watch.id, seed)) {
-        client.storeValue(trackerHide.keyFor(client.team, slot), null);
+    const team = client.team;
+    const kept = trackerWanted(seed, team, state);
+    for (const slot of trackerHide.recorded(seed, team).keys()) {
+        if (!kept.has(slot)) client.storeValue(trackerHide.keyFor(team, slot), null);
     }
 }
 
 /**
  * Turn `!ap trackerhide` on or off for a claimed slot, and bring the room's key in line straight
- * away when the watch is connected.
- * @returns {Object|null} the claim as it now stands; null without such a watch or claim
+ * away when a watch of the room is connected.
+ * @param {{waitMs?: number}} [options] how long to wait for that to finish, so the reply can say how
+ *   it went; 0 returns at once
+ * @returns {Promise<Object|null>} the claim as it now stands; null without such a watch or claim
  * @throws when the claims file cannot be written, with nothing changed
  */
-function setTrackerHide(id, slot, on) {
+async function setTrackerHide(id, slot, on, { waitMs = 0 } = {}) {
     const state = states.get(id);
     if (!state) return null;
     const claim = claims.setTrackerHide(id, slot, on);
-    if (claim) syncTrackerKeys(state);
+    if (!claim) return null;
+    const runs = syncTrackerRoom(state);
+    if (waitMs > 0) await Promise.race([runs, new Promise(resolve => later(resolve, waitMs))]);
     return claim;
 }
 
 /**
- * Where one slot's tracker key stands on a watch, for the command's replies.
+ * Where one slot's tracker key stands, for the command's replies.
  * @returns {{connected: boolean, written: {at: number, listed: number, total: number, finished: number}|null,
- *   problem: string|null}|null} null without such a watch. `written` is this connection's last
- *   write, or the one before a reconnect; `problem` is why the last attempt wrote nothing.
+ *   problem: string|null}|null} null without such a watch. `written` is the last write into the room
+ *   by any of its watches; `problem` is why the last attempt wrote nothing, `disputed` when somebody
+ *   else holds the slot on another watch of the room with it off.
  */
 function trackerHideStatus(id, slot) {
     const state = states.get(Number(id));
     if (!state) return null;
-    const slotId = state.client.slotIdFor(state.client.canonicalSlotName(slot) || slot);
-    const note = slotId === null || slotId === undefined ? null : state.trackerNotes.get(slotId) || null;
+    const client = state.client;
+    const seed = client.seedName;
+    const slotId = client.slotIdFor(client.canonicalSlotName(slot) || slot);
+    const known = !!seed && slotId !== null && slotId !== undefined;
+    const entry = known ? trackerClaims(seed, client.team).get(slotId) : null;
+    const note = known ? trackerNotes.get(trackerNoteKey(seed, client.team, slotId)) || null : null;
+    const disputed = !!(entry && entry.on.size > 0 && trackerDisputed(entry));
     return {
         connected: state.status === 'connected',
-        written: note && !note.problem ? note : null,
-        problem: note && note.problem ? note.problem : null
+        written: !disputed && note && !note.problem ? note : null,
+        problem: disputed ? 'disputed' : (note && note.problem ? note.problem : null)
     };
 }
 
@@ -3108,6 +3235,7 @@ module.exports = {
     listWatches,
     getWatch,
     describeSlot,
+    isGroupSlot,
     slotFinished,
     doneSlots,
     setTrackerHide,

@@ -27,6 +27,7 @@ function fresh(t) {
 }
 
 const onDisk = () => JSON.parse(fs.readFileSync(trackerHide.TRACKERHIDE_FILE, 'utf8')).written;
+const asObject = (map) => Object.fromEntries([...map].map(([slot, finished]) => [slot, [...finished].sort((a, b) => a - b)]));
 
 test('the key is named for the slot\'s own team and slot, and read back for that team only', () => {
 	assert.strictEqual(trackerHide.keyFor(0, 1), 'plexbot_finished_0_1');
@@ -63,52 +64,74 @@ test('a location is listed only when its receiver is done', () => {
 	assert.deepStrictEqual(trackerHide.locationsFor(null, () => true), []);
 });
 
-test('placements are kept per seed and slot until reset', () => {
+test('placements are kept per seed and slot until reset, and so is a slot with none', () => {
 	trackerHide.reset();
 	assert.strictEqual(trackerHide.heldReceivers('SeedA', 1), null);
 	trackerHide.keepReceivers('SeedA', 1, [[1001, 2]]);
 	assert.deepStrictEqual(trackerHide.heldReceivers('SeedA', 1), [[1001, 2]]);
 	assert.strictEqual(trackerHide.heldReceivers('SeedA', 2), null);
 	assert.strictEqual(trackerHide.heldReceivers('SeedB', 1), null);
+	trackerHide.markUnreadable('SeedA', 9, 'not a slot in this multiworld');
+	assert.strictEqual(trackerHide.unreadable('SeedA', 9), 'not a slot in this multiworld');
+	assert.strictEqual(trackerHide.unreadable('SeedA', 1), null);
 	trackerHide.reset();
 	assert.strictEqual(trackerHide.heldReceivers('SeedA', 1), null);
+	assert.strictEqual(trackerHide.unreadable('SeedA', 9), null);
 });
 
-test('the record of written keys is per watch and seed, on disk, and goes with the watch', (t) => {
+test('the record is per multiworld and team, on disk, with the finished slots each key was written with', (t) => {
 	fresh(t);
-	assert.strictEqual(trackerHide.noteWritten(1, 'SeedA', 3), true);
-	assert.strictEqual(trackerHide.noteWritten(1, 'SeedA', 1), true);
-	assert.strictEqual(trackerHide.noteWritten(1, 'SeedA', 1), true, 'a second note is a no-op');
-	assert.strictEqual(trackerHide.noteWritten(1, 'SeedB', 5), true);
-	assert.strictEqual(trackerHide.noteWritten(2, 'SeedA', 3), true);
-	assert.deepStrictEqual(onDisk(), { '1::SeedA': [1, 3], '1::SeedB': [5], '2::SeedA': [3] });
+	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 3, [7]), true);
+	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 1, []), true);
+	assert.strictEqual(trackerHide.noteWritten('SeedA', 1, 3, [2]), true);
+	assert.strictEqual(trackerHide.noteWritten('SeedB', 0, 5, [4, 2]), true);
+	assert.deepStrictEqual(onDisk(), {
+		SeedA: { '0:3': [7], '0:1': [], '1:3': [2] },
+		SeedB: { '0:5': [2, 4] }
+	});
 
 	trackerHide.reset();
-	assert.deepStrictEqual([...trackerHide.written(1, 'SeedA')].sort(), [1, 3], 'read back off disk');
-	assert.strictEqual(trackerHide.noteCleared(1, 'SeedA', 3), true);
-	assert.deepStrictEqual(onDisk()['1::SeedA'], [1]);
-	assert.strictEqual(trackerHide.noteCleared(1, 'SeedA', 1), true);
-	assert.ok(!('1::SeedA' in onDisk()), 'an emptied list leaves no record behind');
-	assert.strictEqual(trackerHide.noteCleared(1, 'SeedA', 1), true, 'clearing what is not there is fine');
-
-	assert.strictEqual(trackerHide.forgetWatch(1), 1);
-	assert.deepStrictEqual(onDisk(), { '2::SeedA': [3] });
-	assert.strictEqual(trackerHide.forgetWatch(1), 0);
+	assert.deepStrictEqual(asObject(trackerHide.recorded('SeedA', 0)), { 1: [], 3: [7] }, 'read back off disk, this team only');
+	assert.deepStrictEqual(asObject(trackerHide.recorded('SeedA', 1)), { 3: [2] });
+	assert.deepStrictEqual(asObject(trackerHide.recorded('SeedC', 0)), {});
 });
 
-test('slot 0 and anything that is not a slot number are never recorded', (t) => {
+test('a key\'s finished slots only ever grow, whatever a later write is given', (t) => {
+	fresh(t);
+	trackerHide.noteWritten('SeedA', 0, 3, [7, 2]);
+	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 3, [5]), true);
+	assert.deepStrictEqual(onDisk().SeedA['0:3'], [2, 5, 7], 'a watch that never heard 2 or 7 cannot take them off');
+	const before = fs.statSync(trackerHide.TRACKERHIDE_FILE).mtimeMs;
+	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 3, [2]), true);
+	assert.strictEqual(fs.statSync(trackerHide.TRACKERHIDE_FILE).mtimeMs, before, 'nothing new is no write');
+});
+
+test('a clear leaves the record, and the seed with it once its last key goes', (t) => {
+	fresh(t);
+	trackerHide.noteWritten('SeedA', 0, 3, [7]);
+	trackerHide.noteWritten('SeedA', 0, 1, []);
+	assert.strictEqual(trackerHide.noteCleared('SeedA', 0, 3), true);
+	assert.deepStrictEqual(onDisk(), { SeedA: { '0:1': [] } });
+	assert.strictEqual(trackerHide.noteCleared('SeedA', 0, 1), true);
+	assert.deepStrictEqual(onDisk(), {}, 'an emptied seed leaves nothing behind');
+	assert.strictEqual(trackerHide.noteCleared('SeedA', 0, 1), true, 'clearing what is not there is fine');
+});
+
+test('slot 0, a bad team and anything that is not a slot number are never recorded', (t) => {
 	fresh(t);
 	for (const slot of [0, -1, 1.5, 'x', null, undefined]) {
-		assert.strictEqual(trackerHide.noteWritten(1, 'SeedA', slot), false, String(slot));
+		assert.strictEqual(trackerHide.noteWritten('SeedA', 0, slot, []), false, String(slot));
 	}
-	assert.strictEqual(trackerHide.written(1, 'SeedA').size, 0);
+	assert.strictEqual(trackerHide.noteWritten('SeedA', -1, 3, []), false);
+	assert.strictEqual(trackerHide.noteWritten('', 0, 3, []), false);
+	assert.strictEqual(trackerHide.recorded('SeedA', 0).size, 0);
 });
 
 test('a record that cannot be saved says so and changes nothing, so the key is not written', (t) => {
 	fresh(t);
 	fs.mkdirSync(`${trackerHide.TRACKERHIDE_FILE}.tmp`, { recursive: true });
-	assert.strictEqual(trackerHide.noteWritten(1, 'SeedA', 3), false);
-	assert.strictEqual(trackerHide.written(1, 'SeedA').size, 0);
+	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 3, [7]), false);
+	assert.strictEqual(trackerHide.recorded('SeedA', 0).size, 0);
 });
 
 test('trackerhide starts off, a re-claim keeps it, and a new holder of the slot starts without it', (t) => {

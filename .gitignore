@@ -18,6 +18,8 @@
 # archipelago_next.json holds each person's own !ap next settings, keyed by Discord user ID.
 # archipelago_releases.json records which slots each watch heard released, per seed; the .bak
 # beside it is its hourly backup.
+# archipelago_trackerhide.json records which !ap trackerhide keys the bot wrote into each
+# multiworld; the .bak beside it is its hourly backup, and the .tmp files only exist mid-write.
 /data/config.overrides.json
 /data/logs/
 /data/archipelago_watches.json
@@ -29,6 +31,10 @@
 /data/archipelago_next.json
 /data/archipelago_releases.json
 /data/archipelago_releases.json.bak
+/data/archipelago_trackerhide.json
+/data/archipelago_trackerhide.json.bak
+/data/archipelago_trackerhide.json.tmp
+/data/archipelago_trackerhide.json.bak.tmp
 /data/archipelago/
 /data/inferred_tags.json
 /data/recent_picks.json

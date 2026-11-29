@@ -167,23 +167,75 @@ test('each slot in one request is judged by its own placements', async (t) => {
 	assert.deepStrictEqual([b.slot, b.open, b.hidden], [2, 1, 0], '202 holds A\'s item, and A is still playing');
 });
 
-test('receivers lists every location of a slot with the slot its item goes to, and no item', async (t) => {
+/** logic.readReceivers on the stand-in install, with the real worker script and Python 3.13. */
+function standIn(t, overrides = {}) {
+	const saved = { ...logic._deps };
+	logic._deps.locateSeed = async (apDir, seedName) => ({
+		ok: true, apDir: path.join(root, 'Archipelago'), seedName, multidata: path.join(root, 'FAKESEED.archipelago'), pythonVersion: '3.13'
+	});
+	logic._deps.resolvePython = async () => ({ ok: true, command: 'py' });
+	logic._deps.pythonFlags = ['-3.13', ...saved.pythonFlags];
+	Object.assign(logic._deps, overrides);
+	t.after(() => Object.assign(logic._deps, saved));
+}
+
+test('the one-shot read lists every location of a slot with the slot its item goes to, and no item', async (t) => {
 	if (unavailable) return t.skip(unavailable);
-	const [a, b, missing] = await worker.receivers([1, 2, 7]);
+	standIn(t);
+	const read = await logic.readReceivers('FAKESEED', [1, 2, 7], { label: 'test', timeoutMs: 60000 });
+	assert.strictEqual(read.ok, true, JSON.stringify(read));
+	const [a, b, missing] = read.results;
 	assert.deepStrictEqual(a, { slot: 1, receivers: [[101, 1], [102, 2], [103, 3], [104, 9]] },
 		'104\'s item is the link\'s, under the group\'s own number');
 	assert.deepStrictEqual(b, { slot: 2, receivers: [[201, 2], [202, 1]] });
 	assert.deepStrictEqual(missing, { slot: 7, error: 'not a slot in this multiworld' });
-	assert.ok(!/500\d|600\d/.test(JSON.stringify([a, b])), 'no item id crosses the pipe');
+	assert.ok(!/500\d|600\d/.test(JSON.stringify(read.results)), 'no item id crosses the pipe');
 });
 
-test('receivers is read off the multidata, so a seed the worker could not rebuild still answers it', async (t) => {
+test('the one-shot read needs no rebuild, has no placements for an item link, and leaves the serving worker alone', async (t) => {
 	if (unavailable) return t.skip(unavailable);
-	assert.match(worker.info.rebuildError, /no seed number/);
-	const [junk] = await worker.receivers(['x']);
-	assert.deepStrictEqual(junk, { slot: 'x', error: 'not a slot number' });
-	const [a] = await worker.receivers([1]);
-	assert.strictEqual(a.receivers.length, 4);
+	standIn(t);
+	assert.match(worker.info.rebuildError, /no seed number/, 'this seed cannot be rebuilt at all');
+	const read = await logic.readReceivers('FAKESEED', [9, 1], { timeoutMs: 60000 });
+	assert.strictEqual(read.ok, true, JSON.stringify(read));
+	assert.deepStrictEqual(read.results[0], { slot: 9, error: 'not a slot in this multiworld' });
+	assert.strictEqual(read.results[1].receivers.length, 4);
+	assert.strictEqual(worker.state, 'ready', 'the worker that serves !ap next is untouched');
+	const [a] = await worker.inLogic([{ slot: 1, checked: [] }], {});
+	assert.strictEqual(a.open, 4, 'and still answers');
+});
+
+test('a one-shot read of a multidata that is another seed fails with the worker\'s own words', async (t) => {
+	if (unavailable) return t.skip(unavailable);
+	standIn(t);
+	const read = await logic.readReceivers('OTHERSEED', [1], { timeoutMs: 60000 });
+	assert.strictEqual(read.ok, false);
+	assert.strictEqual(read.reason, 'failed');
+	assert.match(read.detail, /is seed FAKESEED, not OTHERSEED/);
+});
+
+test('a one-shot read that cannot be set up says why and starts nothing', async (t) => {
+	let resolved = false;
+	standIn(t, {
+		locateSeed: async () => ({ ok: false, reason: 'not-generated-here', detail: 'no output/AP_X.zip in C:\\nowhere' }),
+		resolvePython: async () => { resolved = true; return { ok: true, command: 'py' }; }
+	});
+	assert.deepStrictEqual(await logic.readReceivers('X', [1]),
+		{ ok: false, reason: 'not-generated-here', detail: 'no output/AP_X.zip in C:\\nowhere' });
+	assert.strictEqual(resolved, false);
+});
+
+test('a one-shot read that never answers is killed when its time is up', async (t) => {
+	// node standing in for Python, running a script that never says anything.
+	standIn(t, {
+		resolvePython: async () => ({ ok: true, command: process.execPath }),
+		pythonFlags: ['-e', 'setInterval(() => {}, 1000)', '--']
+	});
+	const started = Date.now();
+	const read = await logic.readReceivers('FAKESEED', [1], { timeoutMs: 800 });
+	assert.strictEqual(read.ok, false);
+	assert.match(read.detail, /^no answer after 1 s$/);
+	assert.ok(Date.now() - started < 5000);
 });
 
 test('answerAll asks the real worker about the goaled and released slots, and names what is left', async (t) => {
