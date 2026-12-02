@@ -1203,7 +1203,9 @@ be filtered, leaving no post to carry it, and `stop-bot.ps1`'s forced fallback e
 `Stop-Process -Force`, which skips every exit hook. On every connect `restoreReleases` puts the
 current seed's list back into `client.released`. The store is durable (fsync before the rename,
 and an hourly `.bak` it falls back on), unlike the catch-up record, which is rewritten after every
-post and whose loss costs only a silent baseline. A watch's lists go with the watch. The client
+post and whose loss costs only a silent baseline. A watch's lists go with the watch, and the
+configured room's go when /config points it at another room, running or not ("A tracker's list
+of checks for finished slots"). The client
 drops its releases when a server at the same address comes back on another seed, so none is kept
 as the new seed's. Before this store, a restart forgot every release: `resolveSlot` called such a
 slot `complete`, the relay caught it only once a tracker poll marked it fully checked, and
@@ -1996,8 +1998,16 @@ confirmed. With none connected the record waits for the next watch of the room t
 keeps id 0 when it is pointed at another room, so it forgets the releases it heard in the old one
 (`releases.forgetWatch(0)`), as it already released the claims: releases are kept per watch and
 seed, and a new room running the same seed would take them for its own and hide checks its slots
-still need. Switching `archipelagoEnabled` off clears nothing: the claims stay, and the keys are
-written again when it comes back on.
+still need. **It does the same when it starts on another room than the one it last followed**,
+the move having been made while the monitor was off or the bot was stopped, when there was no
+running watch to compare with. The room it follows is kept in the watch file as `configRoom`,
+written whenever it starts on a room or moves to one, and read back on every start. Found on the
+re-check of 56004d3: a re-point made with the monitor off carried the old room's releases into
+the new room's list. The first start of a build with `configRoom` finds none in the file and
+keeps what the configured room had, as it must for a plain restart, so a re-point made while the
+bot was stopped just before that one start still carries the old room's releases over, that
+once. Switching `archipelagoEnabled` off clears nothing: the claims stay, and the keys are written
+again when it comes back on.
 
 **`!ap trackerhide [id] <slot name> [on|off]`**, or `/ap trackerhide slot enabled id`. **Only the
 slot's own claimant can turn it on**: the list is theirs to publish, as the pack's contract asks.
@@ -2021,6 +2031,32 @@ one line per write,
 at debug for a reconnect's rewrite of the same list. The numbers are what the reference writer's
 `--finished` takes, pasted as they stand, to check N against it.
 
+**Known limits, none of which hides a check a game still needs.** Each only ever shows more
+checks, or leaves a list readable in the room after `off`. **Watch a room once, by its room URL**,
+and the first three do not come up.
+
+- **Each address is its own room.** One room watched by its room URL and by host:port, or watched
+  again at a new port after its hosted room moved, is two rooms to the bot. Each address can then
+  have a keeper, the two lists overwrite each other, and one watch's `off` clears the other's list
+  until that one writes again. A /config re-point between two addresses of one room starts the new
+  address without the old one's releases and record.
+- **A watch paused or unreachable since a restart is left out of the refusals** for another
+  address of its room, since it has not read the seed this run. At one address the saved claims
+  count whether the watch is connected or not.
+- **A host:port watch whose hosted room comes back on another port leaves its record and key
+  behind.** The watch for the new port is another address, so nothing clears the old key, which
+  stays readable in the room.
+- **The unwatch warning** is missing for a watch that has not read its room since the bot started
+  (paused or unreachable), shows even when another connected watch of the room clears the list at
+  once, also counts keys an earlier watch left, and its plural reads "lists ... stay ... clears
+  it".
+- **Back-off timing.** A /config fix saved while a failing read is still running is undone by
+  that read's failure, so the next read waits the full 10 minutes. After a /config change that
+  does not fix the read, the retry timer set before it can fire inside the new back-off and wait a
+  whole extra period. No test measures the 250 ms margin.
+- **Somebody else's list on another watch.** The reply to a second claimant's `on` tells them to
+  send `off` there, which only that list's claimant or the bot owner can do.
+
 **Proven, and by what.** `test/archipelagoTrackerHide.test.js` (12 checks) pins the key, the value,
 the record on disk (per room, and only growing) and the claim setting.
 `test/archipelagoTrackerHideRoom.test.js` (40) asserts the packets a real client sends the stand-in
@@ -2036,9 +2072,11 @@ clearing its own, and a record one room left unconfirmed adding nothing to the o
 watches asking for one seed's placements with one read running at a time, both back-offs and a
 /config fix ending one, a slot with no placements, and the command's replies, the 10-second cap on
 the reply to `on` among them. Two of them assert that the logic worker `!ap next` uses is never
-asked. `test/archipelagoTrackerHideConfig.test.js` (3) points the configured room at a second room
-of the seed and back, and clears its settings, with another watch of the old address and without.
-Each of 83 mutants of the monitor, the client, the command, the logic module, the helper and the
+asked. `test/archipelagoTrackerHideConfig.test.js` (7) points the configured room at a second room
+of the seed and back, and clears its settings, with another watch of the old address and without. It
+re-points the configured room with the monitor off and with the bot stopped, and checks a start on
+the same room and the first start on a watch file from before `configRoom`, which keep everything.
+Each of 92 mutants of the monitor, the client, the command, the logic module, the helper and the
 claim setting, every one breaking one rule above, fails at least one test.
 `test/archipelagoLogicHide.test.js` runs the one-shot read on the real worker against a stand-in
 install, beside a serving worker it leaves alone. On 2026-11-29, against a local Archipelago 0.6.8
@@ -2083,13 +2121,13 @@ wrote; on 2026-11-28 it read the reference writer's identical 153 ("Phase 21" of
 | `scripts/ap-logic-worker.py` | Rebuilds a seed's logic from the Archipelago install that generated it, from the bot's copy of its yamls, and answers what is in logic. With `--receivers` it rebuilds nothing: it reads the multidata, answers who each listed slot's locations give their items to, and exits. Started by the bot, on the install's own Python version; writes nothing into the install. |
 | `scripts/extract-spheres.py` | Run by hand: lifts a multidata's sphere table into `data/archipelago/spheres/<seed_name>.json` for the fallback. Needed only when the logic worker cannot run; `!ap next` then prints the command with the paths filled in. |
 | `data/archipelago/seeds/<seed name>/` | The bot's copy of a seed generated here: `players/` (the yamls its Generate log names), `AP_<seed name>.zip` and `seed.json`. Made the first time the seed is seen, reused after that, never deleted by the bot. Gitignored with the rest of `data/archipelago/`. Overridable with `PLEXBOT_AP_SEEDS_DIR`, which under the test runner is required for any copy to be made. |
-| `data/archipelago_watches.json` | Watches added with `!ap watch`, never the configured room, and `nextId`, the next watch id, which stays when the last watch goes ("Watch ids"). Gitignored: it holds the room URL, the Discord channel and user ids, and a room password in plain text if one was set. Overridable with `PLEXBOT_AP_WATCHES_FILE`, which is required under the test runner so a test run cannot read or rewrite the real one. |
+| `data/archipelago_watches.json` | Watches added with `!ap watch`, never the configured room, and `nextId`, the next watch id, which stays when the last watch goes ("Watch ids"). Gitignored: it holds the room URL, the Discord channel and user ids, and a room password in plain text if one was set. It also keeps `configRoom`, the room the configured room last followed, as a room key, so a /config re-point made while the monitor was off or the bot was stopped is still seen as one. Overridable with `PLEXBOT_AP_WATCHES_FILE`, which is required under the test runner so a test run cannot read or rewrite the real one. |
 | `data/archipelago_claims.json` | Slot claims, including the configured room's. Gitignored: it maps Discord user ids to slot names. Overridable with `PLEXBOT_AP_CLAIMS_FILE`, required under the test runner on the same terms as the watch file. |
 | `data/archipelago_goals.json` | Lifetime goal tally per Discord user id. Gitignored. Overridable with `PLEXBOT_AP_GOALS_FILE`. |
 | `data/archipelago_roles.json` | Ids of the roles the bot created, per guild. Deleting it orphans those roles rather than breaking anything: the bot makes fresh ones and stops managing the old. Overridable with `PLEXBOT_AP_ROLES_FILE`. |
 | `data/archipelago_catchup.json` | Per `<watchId>::<seed>`: the item, goal and hint keys already posted or filtered, when the baseline was taken, the last successful post, and the finished slots at that moment. Gitignored. Deleting it costs one silent baseline per watch on the next catch-up, and anything missed before that is not posted. Records for a watch are dropped when it is unwatched, and a new seed on the same watch replaces the old one's. Overridable with `PLEXBOT_AP_CATCHUP_FILE`. |
 | `data/archipelago_next.json` | Per Discord user id, that person's `!ap next` settings: `{ "hideFinished": true }`. Gitignored. Deleting it turns `!ap nexthide` back off for everybody. Overridable with `PLEXBOT_AP_NEXT_FILE`, required under the test runner on the same terms as the watch file. |
-| `data/archipelago_releases.json` | Per `<watchId>::<seed>`, the slot numbers that watch heard released, which the server keeps no record of. Durable, with an hourly `.bak`, both gitignored. Deleting it forgets every release heard so far: `!ap nexthide` lists those slots' checks again and `resolveSlot` calls them finished rather than released, for the rest of their seeds. A watch's lists are dropped when it is unwatched. Overridable with `PLEXBOT_AP_RELEASES_FILE`, required under the test runner on the same terms as the watch file. |
+| `data/archipelago_releases.json` | Per `<watchId>::<seed>`, the slot numbers that watch heard released, which the server keeps no record of. Durable, with an hourly `.bak`, both gitignored. Deleting it forgets every release heard so far: `!ap nexthide` lists those slots' checks again and `resolveSlot` calls them finished rather than released, for the rest of their seeds. A watch's lists are dropped when it is unwatched, and the configured room's when /config points it at another room, running or not. Overridable with `PLEXBOT_AP_RELEASES_FILE`, required under the test runner on the same terms as the watch file. |
 | `data/archipelago_trackerhide.json` | Per room, keyed `<room>|<seed>` (`room:<host>/<path>` for a room URL, `direct:<host>:<port>` for a host), the `!ap trackerhide` keys written into it and not yet seen cleared, as `"<team>:<slot>"` with the finished slots each was last written with. Per room rather than per watch, so a watch that goes leaves it for the next watch of the room, and two rooms of one seed keep apart. Durable, with an hourly `.bak`, both gitignored with their `.tmp` files. Deleting it leaves any key the bot wrote in its room for good, since nothing then knows to clear it. Nothing prunes a finished room's entries, a few bytes each. Overridable with `PLEXBOT_AP_TRACKERHIDE_FILE`, required under the test runner on the same terms as the watch file. |
 
 ---

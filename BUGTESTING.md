@@ -2699,10 +2699,10 @@ slot.
 
 Built on 2026-11-29 and reworked the same day after review (the first build took the `!ap next`
 worker, wrote the key from each watch of a room separately, and counted a forgeable status key as a
-goal), then again on 2026-12-01, when one watch came to keep each list. Tested offline: 55 checks in
+goal), then again on 2026-12-01, when one watch came to keep each list. Tested offline: 59 checks in
 `archipelagoTrackerHide.test.js`, `archipelagoTrackerHideRoom.test.js` and
 `archipelagoTrackerHideConfig.test.js`, the one-shot read on the real worker in
-`archipelagoLogicHide.test.js`, and 83 of 83 mutants caught. Then run outside the bot against a
+`archipelagoLogicHide.test.js`, and 92 of 92 mutants caught. Then run outside the bot against a
 local Archipelago 0.6.8 server on the pack's two-slot test seed. The bot's monitor wrote
 `plexbot_finished_0_1` 0.9 s after connecting, with 0 of 5,647 locations listed and no logic worker
 started. A real `/release TestOther` rewrote it with 153, which the pack's `tools/relay-client.mjs`
@@ -2715,7 +2715,9 @@ Nothing here has run in the bot, in Discord, on archipelago.gg, or with PopTrack
 the bot wrote. The room is the 35-slot one (seed 22585070207533418417), the configured room, watch
 #0, and the slot ZackLL1Divinity, which has to be claimed there by the account you test with. The
 bot runs other watches too, so every step names watch 0. Watch the bot log
-(`data/logs/bot-<date>.log`) for `[AP:Configured room]` lines.
+(`data/logs/bot-<date>.log`) for `[AP:Configured room]` lines. The room is watched once, by its
+room URL, which keeps clear of the known limits ARCHITECTURE.md lists under "A tracker's list of
+checks for finished slots".
 
 **Turning it on**
 
@@ -2727,7 +2729,7 @@ bot runs other watches too, so every step names watch 0. Watch the bot log
       finished slots so far." The bot log has `tracker key for ZackLL1Divinity: N of 5647 locations
       hold items only for the K finished slot(s): <numbers>`, and no new `starting the logic
       worker` line. Note N and the numbers.
-- [ ] Run `/ap next` straight after: it answers as before, with no "Loading this seed's logic"
+- [ ] Run `/ap next id: 0` straight after: it answers as before, with no "Loading this seed's logic"
       step if the worker was ready, since the list is read without it.
 - [ ] `/ap trackerhide slot: ZackLL1Divinity id: 0` again: "(N of its 5,647 checks, for K
       finished slots, written <time>)", with the same N and K, and the time in your own clock.
@@ -2743,6 +2745,9 @@ bot runs other watches too, so every step names watch 0. Watch the bot log
 
 - [ ] Stop and start the bot. Within about a minute of `connected to`, the `tracker key for
       ZackLL1Divinity` line again with the same N, and PopTracker, left open, logs the same N.
+- [ ] `data/archipelago_watches.json` now has a `"configRoom"` line naming the room
+      (`room:archipelago.gg/room/...`), and the start's `configured room watching` line in the
+      bot log says nothing of "another room than when it last ran".
 - [ ] When a slot of the room is released, a new `tracker key` line with one more finished slot,
       and PopTracker's hidden counter moves without a reconnect. A goal adds a slot too, though in
       this seed its items are collected the moment it goals, so H barely moves.

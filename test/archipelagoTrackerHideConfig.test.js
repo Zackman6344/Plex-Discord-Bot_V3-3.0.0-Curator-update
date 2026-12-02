@@ -9,6 +9,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
 
 const ap = require('./helpers/apServer.js');
 const stores = ap.useTempStores('trackerhideconfig');
@@ -96,6 +97,32 @@ function repoint(room) {
 	monitor.applyConfig();
 }
 
+const watchFile = () => JSON.parse(fs.readFileSync(process.env.PLEXBOT_AP_WATCHES_FILE, 'utf8'));
+
+/** The key turned on in the first room, and slot 2 released there. */
+async function releasedInFirst(first) {
+	await turnedOn(first);
+	first.sendPacket(release(2));
+	await waitFor(() => sets(first).length === 2, 'the key after the release');
+	assert.deepStrictEqual(releases.heard(monitor.CONFIG_WATCH_ID, SEED), new Set([2]));
+}
+
+/** The monitor switched off, as archipelagoEnabled off in /config does. */
+function monitorOff() {
+	config.archipelagoEnabled = false;
+	monitor.applyConfig();
+	assert.strictEqual(entryOf(monitor.CONFIG_WATCH_ID), undefined);
+}
+
+/** A start with nothing in memory, as after the bot was stopped: everything comes off disk. */
+function freshStart() {
+	claims.reset();
+	releases.reset();
+	trackerHide.reset();
+	config.archipelagoEnabled = true;
+	monitor.startArchipelagoMonitor(testDiscord().client);
+}
+
 test('pointed at another room, the configured room clears its list and takes nothing of the old room along', async (t) => {
 	const [first, second] = await configured(t);
 	const id = monitor.CONFIG_WATCH_ID;
@@ -111,6 +138,7 @@ test('pointed at another room, the configured room clears its list and takes not
 	assert.ok(!claims.find(id, 'SlotA'), 'the claim stayed with the old room');
 	assert.deepStrictEqual(releases.heard(id, SEED), new Set(), 'and so did the release heard there');
 	assert.deepStrictEqual(recordedSlots(first), [1], 'the old room\'s record waits for a confirmed clear');
+	assert.strictEqual(watchFile().configRoom, `direct:127.0.0.1:${second.port}`, 'the next start compares with the new room');
 
 	await on(second);
 	await sleep(200);
@@ -125,6 +153,81 @@ test('pointed at another room, the configured room clears its list and takes not
 	assert.strictEqual(valueOf(lastSet(first)), null);
 	assert.strictEqual(lastSet(first).want_reply, true);
 	assert.strictEqual(valueOf(lastSet(second)), null, 'and the list it kept in the second room went as it left');
+});
+
+test('pointed at another room while the monitor was off, it still takes nothing of the old room along', async (t) => {
+	// No state for #0 to compare with when the monitor comes back on: the room it last followed is
+	// what tells the move apart from a plain start.
+	const [first, second] = await configured(t);
+	const id = monitor.CONFIG_WATCH_ID;
+	await releasedInFirst(first);
+
+	monitorOff();
+	config.archipelagoPort = second.port;
+	monitor.applyConfig();
+	config.archipelagoEnabled = true;
+	monitor.applyConfig();
+	await on(second);
+	assert.deepStrictEqual(releases.heard(id, SEED), new Set(), 'the release heard in the old room is forgotten');
+	assert.ok(!claims.find(id, 'SlotA'), 'and the claim stayed with the old room');
+	await sleep(200);
+	assert.deepStrictEqual(sets(second), []);
+
+	const key = await turnedOn(second);
+	assert.deepStrictEqual(valueOf(key).finished_slots, [3], 'slot 2 was released in the other room only');
+	assert.deepStrictEqual(valueOf(key).for_finished, [1001]);
+});
+
+test('pointed at another room while the bot was stopped, it still takes nothing of the old room along', async (t) => {
+	const [first, second] = await configured(t);
+	const id = monitor.CONFIG_WATCH_ID;
+	await releasedInFirst(first);
+
+	// Stopped; its settings edited by hand; started again with nothing in memory.
+	monitorOff();
+	assert.strictEqual(watchFile().configRoom, `direct:127.0.0.1:${first.port}`, 'the room it followed is on disk');
+	config.archipelagoPort = second.port;
+	freshStart();
+	await on(second);
+	assert.deepStrictEqual(releases.heard(id, SEED), new Set());
+	assert.ok(!claims.find(id, 'SlotA'));
+	assert.strictEqual(watchFile().configRoom, `direct:127.0.0.1:${second.port}`);
+
+	const key = await turnedOn(second);
+	assert.deepStrictEqual(valueOf(key).finished_slots, [3]);
+	assert.deepStrictEqual(valueOf(key).for_finished, [1001]);
+});
+
+test('started again on the same room, it keeps the releases heard and the claims made there', async (t) => {
+	const [first] = await configured(t);
+	const id = monitor.CONFIG_WATCH_ID;
+	await releasedInFirst(first);
+
+	monitorOff();
+	freshStart();
+	await on(first);
+	await waitFor(() => sets(first).length === 3, 'the key written again on connect');
+	assert.deepStrictEqual(releases.heard(id, SEED), new Set([2]));
+	assert.ok(claims.hidesInTracker(claims.find(id, 'SlotA')));
+	assert.deepStrictEqual(valueOf(lastSet(first)).finished_slots, [2, 3]);
+});
+
+test('the first start on a watch file that names no room keeps what the configured room had', async (t) => {
+	// Builds before this one wrote no configRoom, so the bot's first start after the update must not
+	// take a room it cannot compare with for a move.
+	const [first] = await configured(t);
+	const id = monitor.CONFIG_WATCH_ID;
+	await releasedInFirst(first);
+
+	monitorOff();
+	const { configRoom, ...older } = watchFile();
+	assert.ok(configRoom);
+	fs.writeFileSync(process.env.PLEXBOT_AP_WATCHES_FILE, JSON.stringify(older));
+	freshStart();
+	await on(first);
+	assert.deepStrictEqual(releases.heard(id, SEED), new Set([2]));
+	assert.ok(claims.hidesInTracker(claims.find(id, 'SlotA')));
+	assert.strictEqual(watchFile().configRoom, configRoom, 'and notes the room for next time');
 });
 
 test('a watch of the old room\'s address confirms the clear the configured room sent as it moved', async (t) => {

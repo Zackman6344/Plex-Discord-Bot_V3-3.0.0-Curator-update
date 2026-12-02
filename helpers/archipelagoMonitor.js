@@ -90,6 +90,10 @@ let reattached = null;
 let holdGivenUp = false;
 let configBound = false;
 let savedWatchesLoaded = false;
+// The room the configured watch last followed (roomKey), kept in the watch file as `configRoom`.
+// /config can point #0 at another room while the monitor is off or the bot is stopped, and
+// syncConfigWatch then finds no state to compare with: this is how it still sees a re-point.
+let configRoom = null;
 // Plex Media slot links outlive their watch and key on its id, so an id handed out a second time
 // would give a removed room's links to the next room watched. Hence a counter that only rises,
 // saved even when the list is empty and raised to the saved one on every load.
@@ -101,17 +105,18 @@ const states = new Map();
 const watchListeners = new Set();
 
 function loadStore() {
-    if (!usable) return { nextId: 1, watches: [] };
+    if (!usable) return { nextId: 1, watches: [], configRoom: null };
     try {
         const raw = fs.readFileSync(WATCH_FILE, 'utf8');
         const parsed = JSON.parse(raw);
         return {
             nextId: Number(parsed.nextId) || 1,
-            watches: Array.isArray(parsed.watches) ? parsed.watches : []
+            watches: Array.isArray(parsed.watches) ? parsed.watches : [],
+            configRoom: typeof parsed.configRoom === 'string' && parsed.configRoom ? parsed.configRoom : null
         };
     } catch (err) {
         if (err.code !== 'ENOENT') quarantineWatchFile(err.message);
-        return { nextId: 1, watches: [] };
+        return { nextId: 1, watches: [], configRoom: null };
     }
 }
 
@@ -158,13 +163,22 @@ function saveStore(store) {
 }
 
 // The configured room is derived from config/config.js on every boot, so writing it to the
-// watch file would leave a stale duplicate behind the moment those settings changed.
+// watch file would leave a stale duplicate behind the moment those settings changed. Only the room
+// it last followed is kept (`configRoom`), to tell a re-point made while it was not running.
 function currentStore() {
     const watches = [...states.values()].map(s => s.watch).filter(w => !w.managed);
     return {
         nextId: nextWatchId,
-        watches
+        watches,
+        ...(configRoom ? { configRoom } : {})
     };
+}
+
+/** Note the room the configured watch now follows, in memory and in the watch file. */
+function rememberConfigRoom(room) {
+    if (configRoom === room) return;
+    configRoom = room;
+    persist();
 }
 
 function persist() {
@@ -1606,8 +1620,18 @@ function syncConfigWatch() {
     };
 
     if (!existing) {
-        startWatch(desired);
-        logger.info(`Archipelago configured room watching ${describeTarget(desired.target)} as ${desired.slot}`);
+        // Pointed at another room while the monitor was off or the bot was stopped, so the re-point
+        // below never ran: do what it does. The releases heard and the claims made in the old room
+        // stay with it, or the old room's releases would hide checks the new room still needs.
+        const room = roomKey(desired.target);
+        const moved = configRoom !== null && room !== configRoom;
+        if (moved) releases.forgetWatch(CONFIG_WATCH_ID);
+        const state = startWatch(desired);
+        const dropped = moved ? releaseClaimsFor(state, CONFIG_WATCH_ID) : 0;
+        rememberConfigRoom(room);
+        logger.info(`Archipelago configured room watching ${describeTarget(desired.target)} as ${desired.slot}` +
+            (moved ? `, another room than when it last ran: its releases from there are forgotten` +
+                (dropped > 0 ? ` and ${dropped} slot claim(s) released` : '') : ''));
         return desired;
     }
 
@@ -1661,7 +1685,10 @@ function syncConfigWatch() {
     existing.client.markers = desired.markers;
     if (roomChanged) releaseLogicFor(existing);
     if (needsReconnect) restartWatch(CONFIG_WATCH_ID, { sameRoom: !roomChanged });
-    if (roomChanged) syncTrackerAddress(oldRoom);
+    if (roomChanged) {
+        syncTrackerAddress(oldRoom);
+        rememberConfigRoom(roomKey(desired.target));
+    }
     return existing.watch;
 }
 
@@ -1689,6 +1716,7 @@ function applyConfig({ boot = false } = {}) {
 
     if (!savedWatchesLoaded) {
         const store = loadStore();
+        configRoom = store.configRoom;
         for (const next of [store.nextId, ...store.watches.map(w => Number(w.id) + 1)]) {
             if (Number.isSafeInteger(next) && next > nextWatchId) nextWatchId = next;
         }
