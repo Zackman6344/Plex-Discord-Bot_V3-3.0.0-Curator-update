@@ -242,6 +242,12 @@ function noteSnapshot(seedName, why) {
     logger.info(`no copy kept of seed ${seedName}'s yamls: ${why}`);
 }
 
+// One copy at a time per seed, which every caller shares. The copy goes through one `.partial`
+// folder, and two at once (the prewarm and `!ap trackerhide`'s read both look a seed up as its room
+// connects) had the second's rm take yamls the first had copied: the short copy was kept, and every
+// rebuild of the seed failed on it from then on.
+const snapshotsMaking = new Map();
+
 /**
  * The bot's copy of a seed's yamls and multidata, made now if there is none yet, the Generate log
  * still names every yaml, and none of them has changed since the run. Null when there is none and
@@ -249,8 +255,19 @@ function noteSnapshot(seedName, why) {
  * @returns {Promise<{dir: string, players: string, multidata: string|null, seed: string|null,
  *   files: string[]}|null>}
  */
-async function seedSnapshot(apDir, seedName, multidata) {
-    if (!snapshotsUsable()) return null;
+function seedSnapshot(apDir, seedName, multidata) {
+    if (!snapshotsUsable()) return Promise.resolve(null);
+    const key = `${seedsDir()}|${seedName}`;
+    const making = snapshotsMaking.get(key);
+    if (making) return making;
+    const made = makeSnapshot(apDir, seedName, multidata).finally(() => {
+        if (snapshotsMaking.get(key) === made) snapshotsMaking.delete(key);
+    });
+    snapshotsMaking.set(key, made);
+    return made;
+}
+
+async function makeSnapshot(apDir, seedName, multidata) {
     const held = await readSnapshot(seedName);
     if (held) return held;
 
@@ -546,12 +563,109 @@ const deps = { locateSeed, resolvePython, workerScript: WORKER_SCRIPT, pythonFla
 
 const current = { key: null, worker: null, seedName: null };
 const failures = new Map();
+// The runs readReceivers starts, each gone by itself in a few seconds.
+const oneShots = new Set();
 let exitHookInstalled = false;
 
 function installExitHook() {
     if (exitHookInstalled) return;
     exitHookInstalled = true;
-    process.once('exit', () => { if (current.worker) current.worker.kill(); });
+    process.once('exit', () => {
+        if (current.worker) current.worker.kill();
+        for (const child of oneShots) {
+            try { child.kill(); } catch (_) { /* already gone */ }
+        }
+    });
+}
+
+const RECEIVERS_TIMEOUT_MS = 2 * 60 * 1000;
+
+/**
+ * Who each location of some slots gives its item to, read off a seed's multidata, for
+ * `!ap trackerhide`: [location, receiving slot] pairs, an item-link group's own number for a link
+ * item, and no item. A run of the worker of its own (`--receivers`) that reads the multidata,
+ * answers once and exits, so it never touches the worker `acquire()` hands out: that one serves
+ * `!ap next` for one seed at a time, and a rebuild costs half a minute for an answer the multidata
+ * alone gives.
+ * @param {string} seedName
+ * @param {number[]} slots
+ * @param {{label?: string, timeoutMs?: number}} [options]
+ * @returns {Promise<{ok: true, results: Array<{slot: number, receivers: Array<[number, number]>}|
+ *   {slot: number, error: string}>}|{ok: false, reason: string, detail: string}>} reasons as
+ *   acquire() gives them, `failed` for a run that did not answer
+ */
+async function readReceivers(seedName, slots, options = {}) {
+    let located;
+    let python;
+    try {
+        located = await deps.locateSeed(installDir(), seedName);
+        if (!located.ok) return located;
+        python = await deps.resolvePython(located.pythonVersion);
+        if (!python.ok) return python;
+    } catch (err) {
+        return { ok: false, reason: 'failed', detail: err.message || String(err) };
+    }
+    installExitHook();
+    const args = [...deps.pythonFlags, deps.workerScript,
+        '--ap-dir', located.apDir,
+        '--seed-name', located.seedName,
+        '--multidata', located.multidata,
+        '--receivers', slots.map(Number).join(',')];
+    const result = await runOnce(python.command, args, options.timeoutMs || RECEIVERS_TIMEOUT_MS);
+    if (!result.ok) logger.warn(`[AP:${options.label || '?'}] could not read the placements of seed ${seedName}: ${result.detail}`);
+    return result;
+}
+
+function runOnce(command, args, timeoutMs) {
+    return new Promise((resolve) => {
+        const stderr = [];
+        let child = null;
+        let settled = false;
+        const finish = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            if (child) oneShots.delete(child);
+            resolve(result);
+        };
+        const timer = setTimeout(() => {
+            if (child) {
+                try { child.kill(); } catch (_) { /* already gone */ }
+            }
+            finish({ ok: false, reason: 'failed', detail: `no answer after ${Math.round(timeoutMs / 1000)} s` });
+        }, timeoutMs);
+        try {
+            child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+        } catch (err) {
+            finish({ ok: false, reason: 'failed', detail: err.message || String(err) });
+            return;
+        }
+        oneShots.add(child);
+        readline.createInterface({ input: child.stdout }).on('line', (line) => {
+            let message;
+            try {
+                message = JSON.parse(line);
+            } catch (_) {
+                return;
+            }
+            if (message.event === 'receivers') {
+                finish({ ok: true, results: Array.isArray(message.results) ? message.results : [] });
+            } else if (message.event === 'fatal') {
+                finish({ ok: false, reason: 'failed', detail: String(message.error || 'the placements could not be read') });
+            }
+        });
+        readline.createInterface({ input: child.stderr }).on('line', (line) => {
+            stderr.push(line);
+            if (stderr.length > 5) stderr.shift();
+        });
+        child.on('error', err => finish({ ok: false, reason: 'failed', detail: err.message || String(err) }));
+        // 'close', not 'exit': stdout can still hold the answer when the process has exited.
+        child.on('close', code => finish({
+            ok: false,
+            reason: 'failed',
+            detail: `exited with code ${code} without answering${stderr.length ? `: ${stderr[stderr.length - 1]}` : ''}`
+        }));
+    });
 }
 
 /**
@@ -719,25 +833,49 @@ function release(seedName) {
 }
 
 let lastSettings = null;
+const settingsListeners = new Set();
+
+/**
+ * Hear when the install or its Python changes, for anything that holds back after a failure: the
+ * monitor's `!ap trackerhide` read waits out a back-off otherwise.
+ * @returns {() => void} unsubscribe
+ */
+function onSettingsChanged(fn) {
+    settingsListeners.add(fn);
+    return () => { settingsListeners.delete(fn); };
+}
 
 /**
  * For the monitor to call whenever an archipelago* setting is saved. Blanking the install stops a
  * running worker there and then rather than at the next `!ap next`, and a changed install or
  * Python forgets earlier failures, so the fix is tried straight away instead of in ten minutes.
+ * @returns {boolean} whether the install or the Python changed since the last call
  */
 function configChanged() {
     const settings = `${installDir()}|${String(config.archipelagoPython || '').trim()}`;
-    if (lastSettings !== null && settings !== lastSettings) {
+    const changed = lastSettings !== null && settings !== lastSettings;
+    if (changed) {
         failures.clear();
         pythons.clear();
     }
     lastSettings = settings;
     if (!installDir()) stopAll();
+    if (changed) {
+        for (const fn of [...settingsListeners]) {
+            try {
+                fn();
+            } catch (err) {
+                logger.warn(`a settings listener threw: ${err.message || err}`);
+            }
+        }
+    }
+    return changed;
 }
 
 module.exports = {
     acquire,
     prewarm,
+    readReceivers,
     locateSeed,
     findGeneration,
     findSeedNumber,
@@ -749,6 +887,7 @@ module.exports = {
     LogicWorker,
     release,
     configChanged,
+    onSettingsChanged,
     stopAll,
     // For the tests, which swap in a fake worker and a fake install, and reset between cases.
     _deps: deps,

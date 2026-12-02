@@ -53,6 +53,11 @@ the protocol keeps a duplicate of the real one to itself.
             "reason"?: str} | {"slot": int, "error": str}]}
   request  {"id": n, "op": "ping"}  ->  {"id": n, "ok": true}
 
+With --receivers the worker serves nothing. It reads the multidata, sends one event and exits:
+
+  event    {"event": "receivers", "seedName": str, "results": [{"slot": int, "receivers":
+            [[location, receiver], ...]} | {"slot": int|str, "error": str}]}
+
 `received` holds every slot's NetworkItems from the room tracker, less the finder, whichever slots
 are asked about. `locations` is every unchecked location in logic when `verified`, and the
 unchecked sphere 1 locations when not. `open` counts every unchecked location either way. Names
@@ -61,16 +66,24 @@ come from the data package inside the multidata.
 `finished` names the slots that have goaled or released, and comes only from somebody who asked
 `!ap next` to leave out what nobody can use any more. An unchecked location whose item goes to one
 of them, or to an item-link group whose members are all among them, is then left out of
-`locations` and `open` alike, and `hidden` counts it. It is the one answer here that depends on
-what a location holds, so a request without the field is answered exactly as before, with no
-`hidden` at all. Logic is judged the same either way: a left-out location's item still sits there
-for any rule that reads it.
+`locations` and `open` alike, and `hidden` counts it. A request without the field is answered
+exactly as before, with no `hidden` at all. Logic is judged the same either way: a left-out
+location's item still sits there for any rule that reads it.
+
+`--receivers` is the other answer that depends on what a location holds, run only for a slot whose
+player turned on `!ap trackerhide`. It lists every location of each slot named, checked or not,
+with the slot its item goes to, read from the multidata's `locations` (an item-link group's own
+number for a link item), and no item. The bot works out from it which of those items only go to
+finished slots, and writes that list where the slot's tracker reads it. It is a run of its own,
+gone in a few seconds, rather than a request to a serving worker: one worker at a time serves
+`!ap next`, a rebuild takes half a minute, and this needs neither.
 
 Usage
 -----
     <python 3.13> -O -s -S -B scripts/ap-logic-worker.py --ap-dir C:\\ProgramData\\Archipelago \\
         --seed-name <seed name> --multidata <AP_<seed name>.zip> [--seed <seed number>] \\
-        [--players-dir <folder of the seed's yamls>] [--plando <the run's plando options>]
+        [--players-dir <folder of the seed's yamls>] [--plando <the run's plando options>] \\
+        [--receivers <slot,...>]
 
 --seed is only needed when the output zip carries no spoiler to read the number from. Without
 --players-dir the install's own Players folder is rolled, less any yaml whose players are not the
@@ -119,6 +132,7 @@ def parse_args(argv):
     parser.add_argument("--multidata", required=True)
     parser.add_argument("--players-dir", default=None)
     parser.add_argument("--plando", default=None)
+    parser.add_argument("--receivers", default=None)
     return parser.parse_args(argv)
 
 
@@ -659,6 +673,23 @@ class Logic:
 
         return {address for address in unchecked if done(receivers.get(address))}
 
+    def receivers_of(self, slots):
+        """Every location of each slot asked about, with the slot its item goes to, by location id.
+        From the multidata alone, so a seed that could not be rebuilt answers it too."""
+        results = []
+        for slot in slots:
+            try:
+                player = int(slot)
+            except (TypeError, ValueError):
+                results.append({"slot": slot, "error": "not a slot number"})
+                continue
+            table = self.receivers.get(player)
+            if table is None:
+                results.append({"slot": player, "error": "not a slot in this multiworld"})
+            else:
+                results.append({"slot": player, "receivers": sorted([address, receiver] for address, receiver in table.items())})
+        return results
+
     def answer(self, query, state, fallback_reason, finished=None):
         player = int(query["slot"])
         if player not in self.seed_locations:
@@ -760,6 +791,15 @@ def main(argv):
         fatal(f"could not load Archipelago: {err!r}")
     if str(multidata.get("seed_name")) != str(options.seed_name):
         fatal(f"{options.multidata} is seed {multidata.get('seed_name')}, not {options.seed_name}")
+
+    if options.receivers is not None:
+        try:
+            slots = [slot for slot in options.receivers.split(",") if slot.strip()]
+            results = Logic(None, multidata).receivers_of(slots)
+        except Exception as err:
+            fatal(f"could not read the placements: {err!r}")
+        send({"event": "receivers", "seedName": options.seed_name, "results": results, "elapsedMs": elapsed_ms()})
+        return
 
     # Anything that stops the rebuild leaves the multidata, which still says what sphere 1 is, so
     # every slot is answered from that instead of the worker giving up.

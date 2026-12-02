@@ -104,16 +104,18 @@ function claim({ watchId, slot, userId, pings }) {
     const mode = PING_MODES.includes(pings) ? pings : DEFAULT_PING_MODE;
     const claims = load();
     const existing = claims.findIndex(c => c.watchId === watchId && sameSlot(c.slot, name));
+    const kept = existing >= 0 && claims[existing].userId === String(userId) ? claims[existing] : null;
 
     const entry = {
         watchId,
         slot: name,
         userId: String(userId),
         // A re-claim of a slot you already hold keeps the ping modes you had set on it.
-        pings: existing >= 0 && claims[existing].userId === String(userId) ? claims[existing].pings : mode,
-        hintPings: existing >= 0 && claims[existing].userId === String(userId)
-            ? (claims[existing].hintPings || DEFAULT_HINT_PING_MODE)
-            : DEFAULT_HINT_PING_MODE,
+        pings: kept ? kept.pings : mode,
+        hintPings: kept ? (kept.hintPings || DEFAULT_HINT_PING_MODE) : DEFAULT_HINT_PING_MODE,
+        // And `!ap trackerhide`, which only the slot's own player may have turned on: a new holder
+        // starts without it.
+        ...(kept && kept.trackerHide === true ? { trackerHide: true } : {}),
         claimedAt: new Date().toISOString()
     };
 
@@ -199,6 +201,29 @@ function hintPingMode(claim) {
     return HINT_PING_MODES.includes(mode) ? mode : DEFAULT_HINT_PING_MODE;
 }
 
+/**
+ * Turn `!ap trackerhide` on or off for a claimed slot: whether the bot keeps the list of its checks
+ * whose items only go to finished slots in the room, where the slot's tracker reads it.
+ * @returns {Object|null} the claim as it now stands, or null when nobody holds the slot
+ */
+function setTrackerHide(watchId, slot, on) {
+    const entry = locate(watchId, slot);
+    if (!entry) return null;
+    const before = entry.trackerHide;
+    entry.trackerHide = !!on;
+    if (!persist()) {
+        if (before === undefined) delete entry.trackerHide;
+        else entry.trackerHide = before;
+        throw new Error('I could not save that setting: the claims file is not writable. Nothing changed.');
+    }
+    return copy(entry);
+}
+
+/** Whether a claim's player turned on `!ap trackerhide`. Off for claims from before it existed. */
+function hidesInTracker(claim) {
+    return !!(claim && claim.trackerHide === true);
+}
+
 function setPings(watchId, slot, mode) {
     if (!PING_MODES.includes(mode)) throw new Error(`Ping mode must be one of ${PING_MODES.join(', ')}.`);
     const entry = locate(watchId, slot);
@@ -226,6 +251,8 @@ module.exports = {
     setPings,
     setHintPings,
     hintPingMode,
+    setTrackerHide,
+    hidesInTracker,
     sameSlot,
     reset,
     PING_MODES,

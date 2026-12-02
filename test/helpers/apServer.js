@@ -30,7 +30,8 @@ function useTempStores(prefix) {
         hints: file('hints'),
         catchup: file('catchup'),
         next: file('next'),
-        releases: file('releases')
+        releases: file('releases'),
+        trackerhide: file('trackerhide')
     };
     process.env.PLEXBOT_AP_CLAIMS_FILE = paths.claims;
     process.env.PLEXBOT_AP_WATCHES_FILE = paths.watches;
@@ -40,11 +41,12 @@ function useTempStores(prefix) {
     process.env.PLEXBOT_AP_CATCHUP_FILE = paths.catchup;
     process.env.PLEXBOT_AP_NEXT_FILE = paths.next;
     process.env.PLEXBOT_AP_RELEASES_FILE = paths.releases;
+    process.env.PLEXBOT_AP_TRACKERHIDE_FILE = paths.trackerhide;
 
     return {
         paths,
         cleanup() {
-            // The releases store is durable, so it also leaves an hourly `.bak` beside its file.
+            // The durable stores (releases, trackerhide) also leave an hourly `.bak` beside their file.
             for (const p of Object.values(paths)) {
                 for (const f of [p, `${p}.bak`]) {
                     try { fs.unlinkSync(f); } catch (_) {}
@@ -75,7 +77,9 @@ function useTempStores(prefix) {
  *   answerGet. Held by reference, so a test can change it between connects.
  * @param {Object}   [options.slotInfo]  Connected.slot_info, e.g. an item-link group as
  *   `{3: {name: 'Link', game: 'X', type: 2, group_members: [1, 2]}}`
- * @returns {Promise<{wss, port, sendPacket, sendItem, sendItemSend, sendGoal, setRefuse, received}>}
+ * @returns {Promise<{wss, port, sendPacket, sendItem, sendItemSend, sendGoal, setRefuse, received,
+ *   stored, answerSets}>} `stored` is data storage as `Set` left it; answerSets(false) stops the
+ *   SetReply a `want_reply` asks for, as a socket that drops before the answer would
  */
 function startFakeServer(options = {}) {
     const {
@@ -92,6 +96,8 @@ function startFakeServer(options = {}) {
 
     const wss = new WebSocketServer({ port: 0 });   // 0 = let the OS pick, so a busy port cannot flake
     const received = [];
+    const stored = {};
+    let answeringSets = true;
     let live = null;
     let refusing = refuse;
 
@@ -103,6 +109,21 @@ function startFakeServer(options = {}) {
         socket.on('message', (raw) => {
             for (const packet of JSON.parse(raw.toString())) {
                 received.push(packet);
+                // As MultiServer does it: the stored value, else the packet's default, goes through
+                // each operation in turn, and only a setter that asked hears back.
+                if (packet.cmd === 'Set') {
+                    const has = Object.prototype.hasOwnProperty.call(stored, packet.key);
+                    const original = has ? stored[packet.key] : (packet.default === undefined ? 0 : packet.default);
+                    let value = original;
+                    for (const op of packet.operations || []) {
+                        if (op.operation === 'replace') value = op.value;
+                    }
+                    stored[packet.key] = value;
+                    if (packet.want_reply && answeringSets) {
+                        send([{ cmd: 'SetReply', key: packet.key, value, original_value: original, slot: watchSlot }]);
+                    }
+                    continue;
+                }
                 // Answer the data-storage read the client makes on connect, but only for the
                 // keys this test actually supplied. Answering everything would fire the hint and
                 // status paths in tests that are about neither.
@@ -149,6 +170,8 @@ function startFakeServer(options = {}) {
         wss,
         port: wss.address().port,
         received,
+        stored,
+        answerSets: (value) => { answeringSets = !!value; },
         sendPacket: (packet) => live.send(JSON.stringify([packet])),
         // No data package is loaded, so an item_name part renders its own text: this keeps a test
         // about the path under test rather than about name resolution.

@@ -224,8 +224,8 @@ test('shouldRelay drops item sends to a finished slot only when asked', () => {
 
 test('a null answer for the unused key spelling does not erase a real status', () => {
     // The live server answers "_read_client_status_0_1" with 30 and "client_status_0_1" with
-    // null. Both arrive in one Retrieved, and treating the null as "not goaled" wiped the
-    // status read one key earlier, which silently disabled the whole filter.
+    // null. Both arrived in one Retrieved while both were asked for, and treating the null as
+    // "not goaled" wiped the status read one key earlier, which silently disabled the whole filter.
     const c = new client.ArchipelagoClient({ target: { kind: 'direct', host: 'x', port: 1 }, slot: 's' });
     c._absorbStatuses({
         '_read_client_status_0_1': 30,
@@ -235,6 +235,23 @@ test('a null answer for the unused key spelling does not erase a real status', (
     });
     assert.strictEqual(c.hasGoaled(1), true, 'a goal survives the null for the other spelling');
     assert.strictEqual(c.hasGoaled(2), false, 'and a real 0 still means not goaled');
+    // A null under the read-only key itself, which is what reaches the guard now that the bare
+    // spelling is never matched, says nothing either.
+    c._absorbStatuses({ '_read_client_status_0_1': null, '_read_client_status_0_2': undefined });
+    assert.strictEqual(c.hasGoaled(1), true, 'a null under the read-only key does not erase the goal');
+    c.stop();
+});
+
+test('only the server\'s read-only status key says a slot goaled', () => {
+    // Any client in the room can Set "client_status_0_3"; nothing legitimate ever does. A forged
+    // 30 there must not count as a goal, nor a forged 0 wipe a real one.
+    const c = new client.ArchipelagoClient({ target: { kind: 'direct', host: 'x', port: 1 }, slot: 's' });
+    c._absorbStatuses({ 'client_status_0_3': 30, 'x_read_client_status_0_4': 30 });
+    assert.strictEqual(c.hasGoaled(3), false);
+    assert.strictEqual(c.hasGoaled(4), false, 'the key is matched whole, not by its end');
+    c._absorbStatuses({ '_read_client_status_0_5': 30 });
+    c._absorbStatuses({ 'client_status_0_5': 0 });
+    assert.strictEqual(c.hasGoaled(5), true);
     c.stop();
 });
 

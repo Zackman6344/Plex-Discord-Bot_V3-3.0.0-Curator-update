@@ -23,6 +23,7 @@
 //   'line'    { type, group, text, flags, packet }  — one rendered log line
 //   'status'  { state, detail }                     — connecting/connected/disconnected/error
 //   'statuses'{ goaled }                            — goal statuses read back from the server
+//   'stored'  { key, value }                        — a data storage key's new value (SetReply)
 //   'fatal'   { reason }                            — connect refused; no point retrying
 
 const EventEmitter = require('events');
@@ -667,12 +668,31 @@ class ArchipelagoClient extends EventEmitter {
     }
 
     _send(packet) {
-        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return;
+        if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false;
         try {
             this.socket.send(JSON.stringify([packet]));
+            return true;
         } catch (err) {
             logger.warn(`[AP:${this.label}] send failed:`, err.message);
+            return false;
         }
+    }
+
+    /**
+     * Replace one data storage key's value with `value`, null included. The server takes a `Set`
+     * from any connected client for a key outside `_read_`, and it moves no item and no check, so
+     * the observer stays inert. With `wantReply`, the server's SetReply comes back as a 'stored'
+     * event.
+     * @returns {boolean} whether the packet reached an open socket, which is not yet the server
+     */
+    storeValue(key, value, { wantReply = false } = {}) {
+        return this._send({
+            cmd: 'Set',
+            key,
+            default: null,
+            want_reply: !!wantReply,
+            operations: [{ operation: 'replace', value }]
+        });
     }
 
     async _handlePacket(packet) {
@@ -730,6 +750,7 @@ class ArchipelagoClient extends EventEmitter {
                 if (packet.key) {
                     this._absorbStatuses({ [packet.key]: packet.value });
                     this._absorbHints({ [packet.key]: packet.value });
+                    this.emit('stored', { key: packet.key, value: packet.value });
                 }
                 break;
             case 'RoomUpdate':
@@ -823,18 +844,14 @@ class ArchipelagoClient extends EventEmitter {
     // at connect is what makes the skip-goaled filter work for players who finished before the
     // bot joined, or before its last reconnect; SetNotify keeps it current afterwards.
     //
-    // The key is requested under both spellings seen in the protocol docs. An unknown key is
-    // answered with null rather than an error, so asking for both costs nothing and means a
-    // wrong guess degrades to "nobody has goaled" instead of a silently dead filter.
+    // Only the `_read_` spelling, which the server keeps and refuses to let any client Set. The
+    // bare `client_status_<team>_<slot>` was asked for too, as a guess at the docs, but no server
+    // writes it (archipelago.gg answers null) and any client in the room can: a 30 set there
+    // counted as a goal, in the tally and in what `!ap trackerhide` tells a tracker to hide.
     _statusKeys() {
-        const keys = [];
         // This connection's own team only. Iterating every key would have asked for another
         // team's slot numbers under this team's prefix once the maps became team-keyed.
-        for (const slot of this.slotsOnTeam()) {
-            keys.push(`_read_client_status_${this.team}_${slot}`);
-            keys.push(`client_status_${this.team}_${slot}`);
-        }
-        return keys;
+        return this.slotsOnTeam().map(slot => `_read_client_status_${this.team}_${slot}`);
     }
 
     // One key per slot on this team. Unlike the status key there is no second spelling to guess
@@ -890,11 +907,12 @@ class ArchipelagoClient extends EventEmitter {
     _absorbStatuses(entries) {
         let sawStatus = false;
         for (const [key, value] of Object.entries(entries)) {
-            const match = /client_status_(\d+)_(\d+)$/.exec(key);
+            // Anchored, so the writable `client_status_` spelling (see _statusKeys) never counts.
+            const match = /^_read_client_status_(\d+)_(\d+)$/.exec(key);
             if (!match) continue;
-            // A key the server does not have comes back null. Both spellings are requested, so
-            // every slot answers once with a status and once with null; treating that null as
-            // "not goaled" deleted the status that had just been read one key earlier.
+            // A key the server does not have comes back null, which says nothing about the slot.
+            // When both spellings were requested, every slot answered once with a status and once
+            // with null, and treating that null as "not goaled" deleted the status just read.
             if (value === null || value === undefined) continue;
             const id = `${Number(match[1])}:${Number(match[2])}`;
             sawStatus = true;

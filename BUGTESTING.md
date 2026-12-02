@@ -21,6 +21,8 @@ audiobooks. Phase 19 is the first live pass of world 0.4.0's songs per unlock, a
 to 15 songs at a time, and of the bot skipping a locked playlist part's songs in voice. Phase 20 is
 the first live pass of the bot's collected marks and its `played` switch, the waiting-on marks, the
 owner's polite exit (`/apmedia leave`) and the Plex playlists, the bot's first writes to Plex.
+Phase 21 is the first live pass of `!ap trackerhide`, the list the bot keeps in an Archipelago room
+for the Divinity Original Sin 2 PopTracker pack, and the bot's first writes to a room.
 
 The bot now persists its own logs to `data/logs/`, so a failure you didn't happen to be watching
 is still there afterwards:
@@ -2690,6 +2692,78 @@ slot.
 **Cleanup**
 
 - [ ] `!ap unwatch P`, close the server window, and delete both seeds' folders.
+
+---
+
+## Phase 21: `!ap trackerhide` and the Divinity tracker (live)
+
+Built on 2026-11-29 and reworked the same day after review (the first build took the `!ap next`
+worker, wrote the key from each watch of a room separately, and counted a forgeable status key as a
+goal), then again on 2026-12-01, when one watch came to keep each list. Tested offline: 59 checks in
+`archipelagoTrackerHide.test.js`, `archipelagoTrackerHideRoom.test.js` and
+`archipelagoTrackerHideConfig.test.js`, the one-shot read on the real worker in
+`archipelagoLogicHide.test.js`, and 92 of 92 mutants caught. Then run outside the bot against a
+local Archipelago 0.6.8 server on the pack's two-slot test seed. The bot's monitor wrote
+`plexbot_finished_0_1` 0.9 s after connecting, with 0 of 5,647 locations listed and no logic worker
+started. A real `/release TestOther` rewrote it with 153, which the pack's `tools/relay-client.mjs`
+listed too, entry for entry. After `/release TestDOS2` as well it listed all 5,647, and the
+reference writer took the logged `1, 2` pasted as it stands. A fresh start rewrote it from the
+stored releases, and turning it off cleared it, confirmed by the server. The same run on 2026-12-01,
+against the build where one watch keeps each list, gave the same 153 and 5,647 lists, identical to
+the reference writer's and to the first run's, the rewrite after a restart and the confirmed clear.
+Nothing here has run in the bot, in Discord, on archipelago.gg, or with PopTracker reading a value
+the bot wrote. The room is the 35-slot one (seed 22585070207533418417), the configured room, watch
+#0, and the slot ZackLL1Divinity, which has to be claimed there by the account you test with. The
+bot runs other watches too, so every step names watch 0. Watch the bot log
+(`data/logs/bot-<date>.log`) for `[AP:Configured room]` lines. The room is watched once, by its
+room URL, which keeps clear of the known limits ARCHITECTURE.md lists under "A tracker's list of
+checks for finished slots".
+
+**Turning it on**
+
+- [ ] `/ap trackerhide slot: ZackLL1Divinity id: 0`: "🗺️ `ZackLL1Divinity`: the bot keeps no list
+      for your tracker." and the command that starts one.
+- [ ] `/ap trackerhide slot: ZackLL1Divinity enabled: True id: 0`: within about 10 seconds the
+      reply ends
+      "Anyone connected to the room can read that list. It lists N of its 5,647 checks, for K
+      finished slots so far." The bot log has `tracker key for ZackLL1Divinity: N of 5647 locations
+      hold items only for the K finished slot(s): <numbers>`, and no new `starting the logic
+      worker` line. Note N and the numbers.
+- [ ] Run `/ap next id: 0` straight after: it answers as before, with no "Loading this seed's logic"
+      step if the worker was ready, since the list is read without it.
+- [ ] `/ap trackerhide slot: ZackLL1Divinity id: 0` again: "(N of its 5,647 checks, for K
+      finished slots, written <time>)", with the same N and K, and the time in your own clock.
+- [ ] From the pack's folder, `node tools/relay-client.mjs --server archipelago.gg:<port from the
+      room page> --slot ZackLL1Divinity --finished <the numbers, pasted as the log has them>
+      --dry-run` prints `N of 5647 locations hold items only for finished slots`, the bot's N.
+- [ ] PopTracker with the DOS2 pack 0.1.0, debug on, connected to the room as ZackLL1Divinity: its
+      `log.txt` has `[dos2] relay: N checks listed for finished slots; H unchecked hidden, U
+      unchecked still useful`, with the bot's N, and the two counters under "Bot relay and map
+      filters" are lit with H and U.
+
+**Kept current**
+
+- [ ] Stop and start the bot. Within about a minute of `connected to`, the `tracker key for
+      ZackLL1Divinity` line again with the same N, and PopTracker, left open, logs the same N.
+- [ ] `data/archipelago_watches.json` now has a `"configRoom"` line naming the room
+      (`room:archipelago.gg/room/...`), and the start's `configured room watching` line in the
+      bot log says nothing of "another room than when it last ran".
+- [ ] When a slot of the room is released, a new `tracker key` line with one more finished slot,
+      and PopTracker's hidden counter moves without a reconnect. A goal adds a slot too, though in
+      this seed its items are collected the moment it goals, so H barely moves.
+
+**Who can, and turning it off**
+
+- [ ] A second account runs `/ap trackerhide slot: ZackLL1Divinity enabled: True id: 0`: a 🔒
+      reply naming you as the slot's claimant, and the bot log has no new line.
+- [ ] `/ap trackerhide slot: <a slot of yours in another game> enabled: True id: 0`: "`<slot>`
+      plays <game>. Only the Divinity Original Sin 2 tracker pack reads this list."
+- [ ] `!ap trackerhide 0 ZackLL1Divinity yes`: "Nobody has claimed `ZackLL1Divinity yes` on
+      watch #0", and nothing changes; only `on` and `off` switch it.
+- [ ] `/ap trackerhide slot: ZackLL1Divinity enabled: False id: 0`: "...clears it from the room. Your
+      tracker shows every check again." The bot log has `clearing the tracker key for slot <n>`,
+      PopTracker logs `[dos2] relay: ignored (no value)` and greys out both counters, and
+      `data/archipelago_trackerhide.json` no longer lists the slot.
 
 ---
 
