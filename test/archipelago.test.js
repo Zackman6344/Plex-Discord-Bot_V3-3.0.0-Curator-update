@@ -235,6 +235,10 @@ test('a null answer for the unused key spelling does not erase a real status', (
     });
     assert.strictEqual(c.hasGoaled(1), true, 'a goal survives the null for the other spelling');
     assert.strictEqual(c.hasGoaled(2), false, 'and a real 0 still means not goaled');
+    // A null under the read-only key itself, which is what reaches the guard now that the bare
+    // spelling is never matched, says nothing either.
+    c._absorbStatuses({ '_read_client_status_0_1': null, '_read_client_status_0_2': undefined });
+    assert.strictEqual(c.hasGoaled(1), true, 'a null under the read-only key does not erase the goal');
     c.stop();
 });
 

@@ -48,14 +48,10 @@ const TRACKER_UNAVAILABLE = {
     disabled: 'no Archipelago install is set in /config',
     failed: 'the seed\'s placements could not be read; the bot log says why',
     unrecorded: 'the bot could not save its record of the list',
-    'no-placements': 'the seed has no placements for this slot',
-    disputed: 'somebody else holds this slot on another watch of the room and has it off'
+    'no-placements': 'the seed has no placements for this slot'
 };
 // The ones trying again cannot fix.
-const TRACKER_FINAL = new Set(['not-generated-here', 'no-placements', 'disputed']);
-// How long `!ap trackerhide on` waits for the first write before it answers. Reading a seed's
-// placements takes a few seconds; past this the reply says the list is on its way.
-const TRACKER_REPLY_WAIT_MS = 10000;
+const TRACKER_FINAL = new Set(['not-generated-here', 'no-placements']);
 
 // Slot names come from players' own YAML, so they reach a reply as text nobody here wrote.
 //
@@ -656,7 +652,12 @@ module.exports = {
                     const alsoDropped = removed.releasedClaims
                         ? ` ${removed.releasedClaims} slot claim(s) dropped with it.`
                         : '';
-                    return say(`🗑️ Stopped watching **${removed.label}** (#${removed.id}).${alsoDropped}`);
+                    // The watch was not connected, so its `!ap trackerhide` lists could not be cleared.
+                    const listsLeft = removed.trackerKeysLeft
+                        ? `\n⚠️ It was not connected, so the ${removed.trackerKeysLeft === 1 ? 'tracker list it kept stays' : `${removed.trackerKeysLeft} tracker lists it kept stay`} ` +
+                          'in the room until a watch of this room connects and clears it.'
+                        : '';
+                    return say(`🗑️ Stopped watching **${removed.label}** (#${removed.id}).${alsoDropped}${listsLeft}`);
                 }
 
                 if (action === 'retry') {
@@ -1279,11 +1280,28 @@ module.exports = {
                     const cannot = (problem) => `the bot cannot write the list (${TRACKER_UNAVAILABLE[problem] || 'the bot log says why'}).` +
                         (TRACKER_FINAL.has(problem) ? '' : ' It tries again by itself.');
                     const listed = (w) => `${n(w.listed)} of its ${n(w.total)} checks, for ${n(w.finished)} finished slot${w.finished === 1 ? '' : 's'}`;
-                    if (toggle === null) {
-                        if (!claims.hidesInTracker(held)) {
-                            return say(`🗺️ ${label}: the bot keeps no list for your tracker. \`${prefix}ap trackerhide ${id} ${held.slot} on\` starts one.`);
+                    const status = monitor.trackerHideStatus(id, held.slot);
+                    const on = claims.hidesInTracker(held);
+                    // One watch keeps each list. Another watch of the same room may be that watch, and
+                    // then this one neither turns it on nor clears it.
+                    const keptBy = status && status.keptBy !== null && status.keptBy !== undefined ? status.keptBy : null;
+                    const elsewhere = keptBy === null ? '' : `Watch #${keptBy} keeps the list for ${label}, not this one. `;
+                    if (toggle === true && keptBy !== null) {
+                        return say(`🔒 ${elsewhere}\`${prefix}ap trackerhide ${keptBy} ${held.slot} off\` there first, then turn it on here.`);
+                    }
+                    // Two people holding one slot on two watches of the room: the bot cannot tell
+                    // which of them plays it, and the list is the player's to publish.
+                    const rival = toggle === true && !on && status && status.rival ? status.rival : null;
+                    if (rival) {
+                        return say(`🔒 ${label} is also claimed by <@${rival.userId}> on watch #${rival.watchId} of this room, ` +
+                            'so the bot cannot tell whose list it is to publish. It keeps none until one of those claims goes.');
+                    }
+                    if (toggle === null || (toggle === false && !on && keptBy !== null)) {
+                        if (!on) {
+                            return say(keptBy !== null
+                                ? `🗺️ ${elsewhere}\`${prefix}ap trackerhide ${keptBy} ${held.slot}\` says how it stands, and \`${prefix}ap trackerhide ${keptBy} ${held.slot} off\` stops it.`
+                                : `🗺️ ${label}: the bot keeps no list for your tracker. \`${prefix}ap trackerhide ${id} ${held.slot} on\` starts one.`);
                         }
-                        const status = monitor.trackerHideStatus(id, held.slot);
                         if (status && status.written) {
                             return say(`🗺️ ${label}: the bot keeps the list for your tracker ` +
                                 `(${listed(status.written)}, written <t:${Math.floor(status.written.at / 1000)}:t>). ${stop}`);
@@ -1295,16 +1313,20 @@ module.exports = {
                     }
 
                     // Waits a few seconds for the first write, so the reply says how it went.
-                    const updated = await monitor.setTrackerHide(id, held.slot, toggle, { waitMs: TRACKER_REPLY_WAIT_MS });
+                    const updated = await monitor.setTrackerHide(id, held.slot, toggle, { waitMs: monitor.trackerTiming.replyWaitMs });
                     if (!updated) return say(`Nobody has claimed ${slotLabel(slot)} on watch #${id}.`);
-                    const status = monitor.trackerHideStatus(id, held.slot);
-                    const connected = !!(status && status.connected);
+                    const after = monitor.trackerHideStatus(id, held.slot);
+                    const connected = !!(after && after.connected);
                     if (!toggle) {
+                        if (after && after.keptBy !== null && after.keptBy !== undefined) {
+                            return say(`✅ ${label}: this watch no longer keeps a list for it, but watch #${after.keptBy} still does. ` +
+                                `\`${prefix}ap trackerhide ${after.keptBy} ${held.slot} off\` stops it there.`);
+                        }
                         return say(`✅ ${label}: the bot no longer keeps that list, and clears it from the room` +
                             `${connected ? '' : ' once it is connected again'}. Your tracker shows every check again.`);
                     }
-                    if (status && status.problem) return say(`⚠️ ${label}: on, but ${cannot(status.problem)} ${stop}`);
-                    const when = status && status.written ? ` It lists ${listed(status.written)} so far.`
+                    if (after && after.problem) return say(`⚠️ ${label}: on, but ${cannot(after.problem)} ${stop}`);
+                    const when = after && after.written ? ` It lists ${listed(after.written)} so far.`
                         : connected ? ' The bot writes it as soon as the seed\'s placements have been read.'
                         : ' The bot writes it once it is connected to the room.';
                     return say(`✅ ${label}: the bot now keeps a list in the room of your checks whose items only go to slots ` +

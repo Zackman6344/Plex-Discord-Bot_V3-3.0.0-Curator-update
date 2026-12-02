@@ -79,7 +79,7 @@ test('placements are kept per seed and slot until reset, and so is a slot with n
 	assert.strictEqual(trackerHide.unreadable('SeedA', 9), null);
 });
 
-test('the record is per multiworld and team, on disk, with the finished slots each key was written with', (t) => {
+test('the record is per room and team, on disk, with the finished slots each key was written with', (t) => {
 	fresh(t);
 	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 3, [7]), true);
 	assert.strictEqual(trackerHide.noteWritten('SeedA', 0, 1, []), true);

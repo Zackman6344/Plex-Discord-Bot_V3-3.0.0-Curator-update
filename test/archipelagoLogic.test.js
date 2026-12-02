@@ -549,6 +549,27 @@ test('a .partial folder left by a copy that was cut short is cleared, and the co
     assert.deepStrictEqual(sorted(fs.readdirSync(copy.players)), sorted(YAML_FILES));
 });
 
+test('two looks at a seed with no copy yet share one copy, and it is whole, whatever their timing', async () => {
+    // The prewarm and `!ap trackerhide`'s read both look a seed up as its room connects. Each copied
+    // through the one `.partial` folder, and the second one's rm took yamls the first had copied: the
+    // short copy was kept, and every rebuild of the seed failed on it from then on.
+    const yamls = yamlNames(40);
+    for (const gapMs of [0, 1, 2, 4, 8, 16]) {
+        process.env.PLEXBOT_AP_SEEDS_DIR = tempDir();
+        logic._reset();
+        const dir = fakeInstall({ logs: { [LOG]: generateLog(SEED_NAME, SEED, yamls) }, multidataFor: SEED_NAME, players: yamls });
+        const first = logic.locateSeed(dir, SEED_NAME);
+        if (gapMs) await sleep(gapMs);
+        const second = logic.locateSeed(dir, SEED_NAME);
+        const [a, b] = await Promise.all([first, second]);
+        assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
+        assert.strictEqual(a.playersDir, b.playersDir, `${gapMs} ms apart`);
+        assert.deepStrictEqual(sorted(fs.readdirSync(a.playersDir)), sorted(yamls), `${gapMs} ms apart`);
+        assert.deepStrictEqual(fs.readdirSync(seedsDir()), [SEED_NAME], `${gapMs} ms apart: no .partial left`);
+    }
+    assert.ok(!logged.some(line => /could not keep a copy/.test(line)), logged.join('\n'));
+});
+
 test('under the test runner no copy is made unless PLEXBOT_AP_SEEDS_DIR says where', {
     skip: !process.env.NODE_TEST_CONTEXT && 'the gate is the test runner\'s, and this run is not under it'
 }, async () => {
@@ -1313,4 +1334,25 @@ test('a changed archipelagoPython forgets a failed startup, but the first settin
     const fixed = await logic.acquire(SEED_NAME);
     assert.strictEqual(fixed.ok, true, fixed.detail);
     assert.strictEqual(spawnedPids().length, 2);
+});
+
+test('configChanged says whether the install or the Python changed, and tells whoever listens', (t) => {
+    // The monitor listens, to lift `!ap trackerhide`'s read back-off.
+    const heard = [];
+    const stop = logic.onSettingsChanged(() => heard.push('a'));
+    const stopThrower = logic.onSettingsChanged(() => { throw new Error('a listener that breaks'); });
+    const stopLast = logic.onSettingsChanged(() => heard.push('b'));
+    t.after(() => { stop(); stopThrower(); stopLast(); });
+
+    assert.strictEqual(logic.configChanged(), false, 'the first settings seen are only noted');
+    assert.strictEqual(logic.configChanged(), false, 'another save with nothing changed');
+    assert.deepStrictEqual(heard, []);
+    config.archipelagoPython = 'C:\\Python313\\python.exe';
+    assert.strictEqual(logic.configChanged(), true);
+    assert.deepStrictEqual(heard, ['a', 'b'], 'one listener throwing stops none of the others');
+    assert.strictEqual(logic.configChanged(), false);
+    config.archipelagoInstallDir = 'D:\\Archipelago';
+    stop();
+    assert.strictEqual(logic.configChanged(), true);
+    assert.deepStrictEqual(heard, ['a', 'b', 'b'], 'a listener that stopped hears no more');
 });

@@ -10,12 +10,13 @@
 // on, and clears it when they turn it off.
 //
 // This file holds the parts that need no socket: the key's name and value, the placements read off
-// the seed's multidata, kept per seed, and the record of the keys written into each multiworld.
-// The record is per seed rather than per watch, because the key belongs to the room: two watches of
-// one room write the same key, and a watch that goes leaves the key in the room for whichever
-// watch of that room comes next to clear. Each entry keeps the finished slots its key was last
-// written with, so a later write can only add to them: a slot cannot un-finish, and a watch that
-// heard a release may be gone by the next write.
+// the seed's multidata, kept per seed (they are the seed's, whichever room runs it), and the record
+// of the keys written into each room. The record is per room, the room's address and the seed found
+// there (the monitor's trackerRoomId), rather than per watch: the key belongs to the room, and a
+// watch that goes leaves it there for whichever watch of that room comes next to clear. Two rooms
+// of one seed are two records. Each entry keeps the finished slots its key was last written with,
+// so a later write can only add to them: a slot cannot un-finish, and a release the watch heard
+// before its last rebuild may be known only here.
 
 const path = require('path');
 const { createStore } = require('./jsonStore.js');
@@ -30,7 +31,7 @@ const store = createStore({
 	key: 'written',
 	shape: 'object',
 	label: 'tracker key record',
-	// Keyed by a server-supplied seed name.
+	// Keyed by room ids that carry a server-supplied seed name.
 	nullPrototype: true,
 	// A lost record leaves a key in the room that nothing will ever clear.
 	durable: true
@@ -127,13 +128,14 @@ function teamNumber(value) {
 }
 
 /**
- * The keys written into one multiworld on one team and not yet seen cleared: slot -> the finished
- * slots each was last written with.
+ * The keys written into one room on one team and not yet seen cleared: slot -> the finished slots
+ * each was last written with.
+ * @param {string} room the room's id, its address and seed
  * @returns {Map<number, Set<number>>}
  */
-function recorded(seed, team) {
+function recorded(room, team) {
 	const out = new Map();
-	const entries = store.load()[String(seed)];
+	const entries = store.load()[String(room)];
 	if (!entries || typeof entries !== 'object') return out;
 	for (const [key, finished] of Object.entries(entries)) {
 		const match = /^(\d+):(\d+)$/.exec(key);
@@ -151,13 +153,13 @@ function recorded(seed, team) {
  * that can clear it.
  * @returns {boolean} false when the record could not be saved; the key must not be written then
  */
-function noteWritten(seed, team, slot, finished) {
+function noteWritten(room, team, slot, finished) {
 	const s = slotNumber(slot);
 	const t = teamNumber(team);
-	if (s === null || t === null || !seed) return false;
+	if (s === null || t === null || !room) return false;
 	const all = store.load();
-	const seedKey = String(seed);
-	const entries = all[seedKey] && typeof all[seedKey] === 'object' ? all[seedKey] : null;
+	const roomKey = String(room);
+	const entries = all[roomKey] && typeof all[roomKey] === 'object' ? all[roomKey] : null;
 	const before = entries ? entries[entryKey(t, s)] : undefined;
 	const merged = new Set(Array.isArray(before) ? before.map(slotNumber).filter(n => n !== null) : []);
 	for (const n of finished || []) {
@@ -167,12 +169,12 @@ function noteWritten(seed, team, slot, finished) {
 	const list = [...merged].sort((a, b) => a - b);
 	if (Array.isArray(before) && before.length === list.length && before.every((n, i) => n === list[i])) return true;
 	const target = entries || Object.create(null);
-	if (!entries) all[seedKey] = target;
+	if (!entries) all[roomKey] = target;
 	target[entryKey(t, s)] = list;
 	if (store.persist()) return true;
 	if (before === undefined) delete target[entryKey(t, s)];
 	else target[entryKey(t, s)] = before;
-	if (!entries) delete all[seedKey];
+	if (!entries) delete all[roomKey];
 	return false;
 }
 
@@ -180,18 +182,18 @@ function noteWritten(seed, team, slot, finished) {
  * Forget a key once the server has confirmed it cleared.
  * @returns {boolean} false when the record could not be saved; the next connect clears it again
  */
-function noteCleared(seed, team, slot) {
+function noteCleared(room, team, slot) {
 	const all = store.load();
-	const seedKey = String(seed);
-	const entries = all[seedKey];
+	const roomKey = String(room);
+	const entries = all[roomKey];
 	const key = entryKey(team, slot);
 	if (!entries || typeof entries !== 'object' || !(key in entries)) return true;
 	const before = entries[key];
 	delete entries[key];
 	const emptied = Object.keys(entries).length === 0;
-	if (emptied) delete all[seedKey];
+	if (emptied) delete all[roomKey];
 	if (store.persist()) return true;
-	if (emptied) all[seedKey] = entries;
+	if (emptied) all[roomKey] = entries;
 	entries[key] = before;
 	return false;
 }

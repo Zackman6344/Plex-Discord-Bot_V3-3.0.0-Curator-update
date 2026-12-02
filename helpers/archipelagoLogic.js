@@ -242,6 +242,12 @@ function noteSnapshot(seedName, why) {
     logger.info(`no copy kept of seed ${seedName}'s yamls: ${why}`);
 }
 
+// One copy at a time per seed, which every caller shares. The copy goes through one `.partial`
+// folder, and two at once (the prewarm and `!ap trackerhide`'s read both look a seed up as its room
+// connects) had the second's rm take yamls the first had copied: the short copy was kept, and every
+// rebuild of the seed failed on it from then on.
+const snapshotsMaking = new Map();
+
 /**
  * The bot's copy of a seed's yamls and multidata, made now if there is none yet, the Generate log
  * still names every yaml, and none of them has changed since the run. Null when there is none and
@@ -249,8 +255,19 @@ function noteSnapshot(seedName, why) {
  * @returns {Promise<{dir: string, players: string, multidata: string|null, seed: string|null,
  *   files: string[]}|null>}
  */
-async function seedSnapshot(apDir, seedName, multidata) {
-    if (!snapshotsUsable()) return null;
+function seedSnapshot(apDir, seedName, multidata) {
+    if (!snapshotsUsable()) return Promise.resolve(null);
+    const key = `${seedsDir()}|${seedName}`;
+    const making = snapshotsMaking.get(key);
+    if (making) return making;
+    const made = makeSnapshot(apDir, seedName, multidata).finally(() => {
+        if (snapshotsMaking.get(key) === made) snapshotsMaking.delete(key);
+    });
+    snapshotsMaking.set(key, made);
+    return made;
+}
+
+async function makeSnapshot(apDir, seedName, multidata) {
     const held = await readSnapshot(seedName);
     if (held) return held;
 
@@ -816,20 +833,43 @@ function release(seedName) {
 }
 
 let lastSettings = null;
+const settingsListeners = new Set();
+
+/**
+ * Hear when the install or its Python changes, for anything that holds back after a failure: the
+ * monitor's `!ap trackerhide` read waits out a back-off otherwise.
+ * @returns {() => void} unsubscribe
+ */
+function onSettingsChanged(fn) {
+    settingsListeners.add(fn);
+    return () => { settingsListeners.delete(fn); };
+}
 
 /**
  * For the monitor to call whenever an archipelago* setting is saved. Blanking the install stops a
  * running worker there and then rather than at the next `!ap next`, and a changed install or
  * Python forgets earlier failures, so the fix is tried straight away instead of in ten minutes.
+ * @returns {boolean} whether the install or the Python changed since the last call
  */
 function configChanged() {
     const settings = `${installDir()}|${String(config.archipelagoPython || '').trim()}`;
-    if (lastSettings !== null && settings !== lastSettings) {
+    const changed = lastSettings !== null && settings !== lastSettings;
+    if (changed) {
         failures.clear();
         pythons.clear();
     }
     lastSettings = settings;
     if (!installDir()) stopAll();
+    if (changed) {
+        for (const fn of [...settingsListeners]) {
+            try {
+                fn();
+            } catch (err) {
+                logger.warn(`a settings listener threw: ${err.message || err}`);
+            }
+        }
+    }
+    return changed;
 }
 
 module.exports = {
@@ -847,6 +887,7 @@ module.exports = {
     LogicWorker,
     release,
     configChanged,
+    onSettingsChanged,
     stopAll,
     // For the tests, which swap in a fake worker and a fake install, and reset between cases.
     _deps: deps,
