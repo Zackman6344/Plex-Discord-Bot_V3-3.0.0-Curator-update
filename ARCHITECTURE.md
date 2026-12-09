@@ -43,7 +43,7 @@ When you run `node index.js`:
    - Registers the `clientReady` and `messageCreate` event handlers.
 6. Calls `client.login(keys.botToken)`. Discord login is async, so the next two steps run in the same tick, before the gateway answers.
 7. Installs `uncaughtException` / `unhandledRejection` handlers (log only, don't exit).
-8. Installs `SIGTERM` / `SIGINT` handlers for graceful shutdown. `utils.stop()` calls `bot.books.shutdown()` first, before the music queue is emptied: book saves are synchronous, and `process.exit` follows straight after. `bot.readAlong.shutdown()` comes next, after the books; it also kills any running EPUB parse child, and the read-along pictures' PDF child with its tools (`bookPictures.shutdown()`, a synchronous `taskkill /T /F`). Each session's end queues the edit that turns its open read-along DM page into a stub. On `!restart` that edit goes out; on `SIGINT` or `SIGTERM` the process exits first, so the page keeps its text and buttons until it is clicked, and the click answers that the book is no longer playing (or adopts the page into a book playing then). `apMediaGame.stop()` follows the Archipelago monitor's detach: it stops the Plex Media game clients, the Plex pollers and the voice and book listeners, and holds any line not yet posted for the next Discord client (see "Plex Media world (Archipelago)").
+8. Installs `SIGTERM` / `SIGINT` handlers for graceful shutdown. `utils.stop()` calls `bot.books.shutdown()` first, before the music queue is emptied: book saves are synchronous, and on a quit `process.exit` follows within 3.5 s. `bot.readAlong.shutdown()` comes next, after the books; it also kills any running EPUB parse child, and the read-along pictures' PDF child with its tools (`bookPictures.shutdown()`, a synchronous `taskkill /T /F`). Each session's end queues the edit that turns its open read-along DM page into a stub. On `!restart` that edit goes out; on `SIGINT` or `SIGTERM` the process exits first, so the page keeps its text and buttons until it is clicked, and the click answers that the book is no longer playing (or adopts the page into a book playing then). `apMediaGame.stop()` follows the Archipelago monitor's detach: it stops the Plex Media game clients, the Plex pollers and the voice and book listeners, and holds any line not yet posted for the next Discord client (see "Plex Media world (Archipelago)"). It returns a promise for the plays that lift the Plex pauses its traps made, and `utils.stop()` hands it back: the handler waits for it, 3 s at most, then 500 ms more before `process.exit(0)`.
 9. On `clientReady` (Discord ready), `app/music.js` calls `startHealthMonitor(client)`, which runs an initial health check and schedules re-checks every 15 minutes.
 10. Still on `clientReady`, `app/music.js` calls `startEventServer(client)` (`helpers/eventServer.js`). When `config.eventServerEnabled` is true it opens a localhost-only HTTP listener that relays Kometa run + Playnite game-launch pushes to the broadcast channel; otherwise it logs "disabled" and no-ops.
 11. Then `app/music.js` calls `startGamePresence(client)` (`helpers/gamePresence.js`). When `config.gamePresenceEnabled` is true it subscribes to `presenceUpdate` and broadcasts games the owner starts (detected via Discord activity). No-op otherwise. The `GuildPresences` intent it needs is added in `app/utils.js` only when the flag is on, so the default keeps login working.
@@ -77,7 +77,7 @@ INFO  Health monitor scheduled — re-checking every 15 minutes
 A single `Bot` instance is created at startup. It extends `EventEmitter` and owns:
 
 - **Plex client.** `this.plex`, a `PlexAPI` instance. Used for queries against the Plex server (`this.plex.query(path)`).
-- **Audio state.** `this.songQueue`, `this.isPlaying`, `this.isPaused`, `this.pauseCount` (one more for each pause `commands/pause.js` makes, the card's toggle included; unset until the first, and read by the Plex Media trap runner, see "Items and traps"), `this.dispatcher` (the `@discordjs/voice` AudioPlayer), `this.voiceChannel`, `this.conn`.
+- **Audio state.** `this.songQueue`, `this.isPlaying`, `this.isPaused`, `this.pauseCount` (one more for each pause `commands/pause.js` makes, the card's toggle included; unset until the first, and read by the Plex Media trap runner, see "Items and traps"), `this.dispatcher` (the `@discordjs/voice` AudioPlayer), `this.voiceChannel`, `this.conn`. `stop(cause)` records `this.stopCause` (`'skip'` from `commands/skip.js`, `'stop'` from `commands/stop.js`, null from every other caller) and `this.stopPaused`, and `this.closeWatch` holds the playing run's listener for a voice connection Discord closed; the Idle reads them into `track-heard`'s `cut` and `paused` (see "DeathLink and TrapLink").
 - **Pagination state.** `this.plexQuery`, `this.plexOffset`, `this.plexPageSize`, `this.tracks` (last search results).
 - **Library cache.** `this.cache_library` keyed by Plex section key.
 - **Concurrency control.** `this.workingTask` semaphore + `this.waitForStart` flag, used to serialize song additions while audio is being prepared.
@@ -185,16 +185,18 @@ Two signature styles coexist in the codebase:
 | `archipelagoGoals.js`      | Lifetime count of multiworlds each user has goaled, keyed `<seed>::<slot>` so it outlives the watch that saw it and so a slot changing hands cannot re-credit a finished game. Recording is idempotent, because the goal set is rebuilt on every reconnect. Goals only, never releases. Migrates the original user-keyed file shape on read. |
 | `archipelagoRoles.js`      | Creates and assigns the participant role and the per-count "N Games Goaled" roles, and deletes count roles nobody holds. Records every role id it creates in `data/archipelago_roles.json` and only ever touches those. Degrades to doing nothing rather than throwing. |
 | `apMediaContracts.js`      | The Plex Media world's shared names, ids, limits, YAML option tables (`OPTIONS`, the game options, and `LIST_OPTIONS`, the list settings), presets, settings, store paths and data shapes (`CreditEvent`, slot_data). `apworld/plex_media/constants.py` mirrors it and `naming.py` mirrors its `sanitizeText`. Ids, keys and names are frozen per `BUILDER_VERSION`. See "Plex Media world (Archipelago)". |
-| `apMediaGame.js`           | The Plex Media orchestrator: one game client per bound slot, the one serialized queue every credit and change runs on, refusal, stale and lost-watch notices, the goal, the welcome, what the useful items and traps of a world 0.3.0 seed do (holds, armed traps, Remote Controls, Fast Forwards, the Snack Bar), each slot's record of its own checks and the collected titles it gives, the waiting-on marks, a polite exit, when the Plex playlists sync and what they hold, batched announcements held across `!restart`, `health()`, and the data API `/apmedia` calls. |
-| `apMediaClient.js`         | `ApMediaClient`, the observer client made a game client through its four hooks: connects as `Plex Media` with items, sends checks and the goal, re-reads its watch before every attempt, scouts what its own missing locations hold (`scout`, answered as `scouted`) and says a line of chat in the room (`say`). |
+| `apMediaGame.js`           | The Plex Media orchestrator: one game client per bound slot, the one serialized queue every credit and change runs on, refusal, stale and lost-watch notices, the goal, the welcome, what the useful items and traps of a world 0.3.0 seed do (holds, armed traps, Remote Controls, Fast Forwards, the Snack Bar), each slot's record of its own checks and the collected titles it gives, the waiting-on marks, a polite exit, when the Plex playlists sync and what they hold, DeathLink (a walk-out on Plex and a song lost in voice sent, a death from the room received), TrapLink both ways, which of a slot's Plex sessions Plex control may reach, batched announcements held across `!restart`, `health()`, and the data API `/apmedia` calls. |
+| `apMediaClient.js`         | `ApMediaClient`, the observer client made a game client through its four hooks: connects as `Plex Media` with items, sends checks and the goal, re-reads its watch before every attempt, scouts what its own missing locations hold (`scout`, answered as `scouted`) and says a line of chat in the room (`say`). It carries the `DeathLink` and `TrapLink` tags its slot's switches turn on, tells the room when they change (`updateTags`), bounces deaths and traps (`sendDeath`, `sendTrapLink`) and hands the room's to the game (`death`, `traplink`). |
 | `apMediaCredit.js`         | Pure: the slot index built from slot_data, the hits an event lands on (rating key, part id, work id, `artist\|title`, or a metadata match), the location ids a hit earns, unlocks, the item counts (units, Wild Tickets, snacks, Fast Forwards, Remote Controls, traps), progress, `parseDuration` and `normTitle`. |
 | `apMediaStore.js`          | Bindings, account links and the progress an unlink kept (three durable jsonStore stores), Plex history marks, and the slot_data cache under `data/archipelago/apmedia/`. Never keeps a field named like a password, token or secret. |
-| `apMediaWatch.js`          | Plex history (a 7-day window read every poll, a seen-set, the credit floor) and live sessions (timesanity spans) of the consented accounts, as credit events; `backfill` for a slot joining an account already read, or for a slot restored from an unlink, from where its credit stopped; an episode's jump (a forward step too long for its wall time) to `onJump`, and the pure `introStep()` that tells a jump over an intro. |
-| `apMediaVoice.js`          | The bot's own music in voice as credit, from `app/bot.js`'s `track-heard`: 85% of a track heard, for the people present at both ends; a shorter listen earns the album or playlist checkpoints it played past, and a Hitster clip nothing. Off with `apMediaVoiceCredit`. |
+| `apMediaWatch.js`          | Plex history (a 7-day window read every poll, a seen-set, the credit floor) and live sessions (timesanity spans) of the consented accounts, as credit events; `backfill` for a slot joining an account already read, or for a slot restored from an unlink, from where its credit stopped or a week before it, less the rows read by the unlink; an episode's jump (a forward step too long for its wall time) to `onJump`, and the pure `introStep()` that tells a jump over an intro; each movie or episode session as a sitting, whose start and end go to `onSession` and `onEnd` (DeathLink's walk-out); and `liveSessions(accountId)`, the last good poll's snapshot of an account's sessions (`sessionSnapshot`), which Plex control reads. |
+| `apMediaVoice.js`          | The bot's own music in voice as credit, from `app/bot.js`'s `track-heard`: 85% of a track heard, for the people present at both ends; a shorter listen earns the album or playlist checkpoints it played past, and a Hitster clip nothing. A listen a person cut short (a `!skip`, a `!stop`, the bot disconnected from the channel) also goes to `onCut`, which the game turns into DeathLink deaths. Off with `apMediaVoiceCredit`. |
 | `apMediaBooks.js`          | The bot's audiobooks as credit: 10 s spans read from the book engine, and finished bookmarks every 60 s. |
-| `apMediaTraps.js`          | The trap runner: Commercial Break, Shuffle Mode, Rewind, Intermission and Slow Motion on the bot's music in voice or on the listener's own audiobook, one effect per guild, and the undoing of each (a pause lifted unless someone paused under it, a clip taken off, a book speed put back). Never reads or writes the game's store. |
-| `apMediaPlex.js`           | Plex client for the world: history, sessions, accounts, sections, listings and metadata with its markers (a 2,000-item cache; `markers()` reads an item cached without any again at most once an hour), and the writes of the Plex Media playlists. A read takes `homeOwnerToken`, else `token`; a write, and every read the playlists module makes (`ownerGet`, `ownerPages`), takes `homeOwnerToken` alone and fails `NO_OWNER_TOKEN` before any request without it. A token counts only as a string with something besides spaces in it. The token travels only in the `X-Plex-Token` header, and its `PmsError` carries a `code` and never the token. |
+| `apMediaTraps.js`          | The trap runner: Commercial Break, Shuffle Mode, Rewind, Intermission and Slow Motion on the bot's music in voice or on the listener's own audiobook, one effect per guild, and the undoing of each (a pause lifted unless someone paused under it, a clip taken off, a book speed put back); and `death(userId)`, a received DeathLink death, which makes the bot leave the voice channel that person hears it in. Never reads or writes the game's store. |
+| `apMediaPlex.js`           | Plex client for the world: history, sessions, accounts, sections, listings and metadata with its markers (a 2,000-item cache; `markers()` reads an item cached without any again at most once an hour), and the writes of the Plex Media playlists and the player commands of Plex control (`companion`, `terminate`). A read takes `homeOwnerToken`, else `token`; a write, a player command, and every read the playlists module makes (`ownerGet`, `ownerPages`), takes `homeOwnerToken` alone and fails `NO_OWNER_TOKEN` before any request without it. A token counts only as a string with something besides spaces in it. The token travels only in the `X-Plex-Token` header, and its `PmsError` carries a `code` and never the token. |
 | `apMediaPlexLists.js`      | The two Plex playlists of a slot, `<slot> Watch` and `<slot> Listen`, in the server owner's account: `createPlexLists({pms, logger})` gives `titles`, `sync` and `remove`, which make, adopt, fill and delete them through `apMediaPlex.js`'s owner calls, after an ownership check, and never throw. Never reads or writes the game's store. See "Plex playlists" under "Plex Media world (Archipelago)". |
+| `apMediaPlexControl.js`    | Plex control: `createPlexControl({pms, now, timers, logger, onEnd, random})` gives `canApply`, `apply` (Commercial Break and Intermission pause a slot's own Plex player, Rewind and Shuffle Mode move it back), `pauseNow` (a received death's pause), `stopStream` (a read of the session list, terminate, then the Companion stop), `end` and `stop`, each command read back from the session list; `capability(session)` says which players take the Companion relay. Reads neither the game's store nor the config. See "Plex control" under "Plex Media world (Archipelago)". |
+| `apMediaLinks.js`          | What Plex Media shares with the room's DeathLink and TrapLink games, with no state and no I/O: the two tags, the trap names out (`TRAP_LINK_OUT`) and in (`TRAP_LINK_IN`, read through `trapLinkKind`), and the plain-text causes and reasons a death carries (`walkoutCause`, `voiceCause`, `deathReason`). See "DeathLink and TrapLink" under "Plex Media world (Archipelago)". |
 | `apMediaYaml.js`           | The YAML builder behind `/apmedia yaml`: hand-picks, up to 10 playlists and a collection, random picks, the unwatched rule, album curation and twin copies, caps and warnings, and `renderYaml`; and `readPlayerYaml`, which reads a player's own YAML (an Options Creator export, or a list the bot wrote) into build params. |
 | `apMediaPlan.js`           | The JavaScript twin of the world's `plan.py` (units, steps, starting copies, checkpoint minutes, the goal count, and the pool's Wild Tickets, Fast Forwards, Remote Controls, traps and snacks), checked against `test/fixtures/apmedia/plan_cases.json`. |
 | `apMediaButtons.js`        | The `apmedia:page:` page buttons (asker only, 30 minutes), the stateless `apmedia:consent:` Accept and `apmedia:decline:` Decline buttons, the `apmedia:unlink:` keep-or-drop question of an unlink (asker only, 10 minutes), the `apmedia:send:` Send to the owner button (the list's builder only, 30 minutes) and the `apmedia:leave:` question before the owner gives up a slot (Give it up and Cancel, or Stop leaving; the asker only, while still the owner, 10 minutes, at most 20). |
@@ -253,9 +255,9 @@ Three files in `config/`. The two with secrets are **gitignored**; templates are
 
 | File                   | Tracked? | What it holds                                                              |
 | ---------------------- | -------- | -------------------------------------------------------------------------- |
-| `config/config.js`     | yes      | Feature flags + display strings: `commandPrefix`, `listenChannel`, `playlistsDir`, `serverName`, `ownerId`, `launchRoleId`, `playniteEnabled`, `tautulliEnabled` + `tautulliApiKey` + `tautulliUrl`, `language`, `youtube_quality`, the broadcast block (`broadcastChannelId`, `eventServerEnabled`, `eventServerPort`, `eventServerToken`, `broadcastKometa`, `broadcastGameLaunch`), `archipelagoEnabled` + `archipelagoBatchSeconds`, `archipelagoInstallDir` + `archipelagoPython` for `!ap next`, the audiobook settings (online lookup and `audiobookCalibreSort` included), the nine read-along settings (five of them for Calibre), the two voice settings and the ten Plex Media settings (tables below; `apMediaAutoskip` has no `/config` row). |
+| `config/config.js`     | yes      | Feature flags + display strings: `commandPrefix`, `listenChannel`, `playlistsDir`, `serverName`, `ownerId`, `launchRoleId`, `playniteEnabled`, `tautulliEnabled` + `tautulliApiKey` + `tautulliUrl`, `language`, `youtube_quality`, the broadcast block (`broadcastChannelId`, `eventServerEnabled`, `eventServerPort`, `eventServerToken`, `broadcastKometa`, `broadcastGameLaunch`), `archipelagoEnabled` + `archipelagoBatchSeconds`, `archipelagoInstallDir` + `archipelagoPython` for `!ap next`, the audiobook settings (online lookup and `audiobookCalibreSort` included), the nine read-along settings (five of them for Calibre), the two voice settings and the thirteen Plex Media settings (tables below; `apMediaAutoskip`, `apMediaSendToOwner`, `apMediaPlexControl` and `apMediaPlexOwnPlayers` have no `/config` row). |
 | `config/keys.js`       | **no**   | `botToken` (Discord) + `geminiApiKey` (Gemini). Copy from `keys.example.js`. |
-| `config/plex.js`       | **no**   | Plex `hostname`, `port`, `https`, `token` (the bot's default user), `homeOwnerToken` (optional: `!playlist plex-copy`, `plex-list` and `plex-play` across accounts, and Plex Media's history reads and Plex playlists), `managedUser`, `options`. Copy from `plex.example.js`. |
+| `config/plex.js`       | **no**   | Plex `hostname`, `port`, `https`, `token` (the bot's default user), `homeOwnerToken` (optional: `!playlist plex-copy`, `plex-list` and `plex-play` across accounts, and Plex Media's history reads, Plex playlists and Plex control), `managedUser`, `options`. Copy from `plex.example.js`. |
 
 The boot health check validates the critical keys in `config.js` (`commandPrefix`, `language`, `serverName`, `playlistsDir`) and prints a loud warning if any are missing.
 
@@ -348,6 +350,14 @@ under a player's own `/apmedia yaml` reply ("Send to the owner" under "`/apmedia
 buttons"). `yaml.js` reads it for each reply and `apMediaButtons.js` for each press, as
 `config.apMediaSendToOwner !== false`. False: no reply carries the button, and a list already held
 sends nothing.
+
+`apMediaPlexControl` (bool, `true`) is the twelfth and `apMediaPlexOwnPlayers` (array, `[]`) the
+thirteenth, kept the same way ("Plex control" under "Plex Media world (Archipelago)"). The game
+reads both at each use: `plexOn()` takes `apMediaPlexControl !== false` as the kill switch of the
+`control` and `stops` switches, and `ownSessions()` takes `apMediaPlexOwnPlayers` as the
+machineIdentifiers of the players on Plex account 1 that a trap or a death may reach, none while it
+is empty. False: traps and deaths act on the bot's voice and audiobooks alone, and every slot's
+switches stay as they are.
 
 The watcher clamps both intervals to a day too (`MAX_POLL_S`), because Node runs a timer set past
 about 24.8 days after 1 ms. The constants are code: the 7-day history window, 10 tries before a
@@ -508,7 +518,7 @@ A `10062 Unknown interaction` on a *fast* defer means the event reached the bot 
 
 **The adapter contract** (`helpers/interactionAdapter.js`): `message.content` is rebuilt in prefix form (`!name args`) rather than set to the bare argument string, because several commands parse arguments as `content.split(' ').slice(1)` and would otherwise lose the first one. The first call to `message.reply(...)` or `message.channel.send(...)` routes through `interaction.editReply(...)`, which appears in chat as the bot's response to the slash command. Subsequent calls go through the real `interaction.channel.send(...)`. That means commands like `!trivia` (which post a "Loading..." status, then edit it, then post game messages) work unchanged: the initial `channel.send` becomes the slash command's primary response, then the game's follow-up messages are normal channel posts.
 
-**Coverage:** every command in `commands/` declares a `slash` block. The loader picks up 57 command entries (54 files plus the `playlist.js/`, `book.js/` and `apmedia.js/` directories) and logs `Loaded 57 commands (4 aliases)`; the aliases `?`, `plextest`, `archipelago` and `books` are prefix-only, so 57 slash commands register. Subcommand sets include `/playlist`, `/request`, `/hitster`, `/library`, `/list`, `/tags`, `/ap`, `/apmedia`, `/book`, `/voicehealth` and the game commands. `npm run check:slash` validates the whole set against Discord's rules without booting the bot: 57 commands and 37,582 bytes of registration payload, measured 2026-11-26 after `/apmedia` gained `leave`. The largest is `/apmedia` at 3,719 of 4,000 characters with 17 subcommands. The run prints only the largest; `commandChars` over `buildSpec` on the same tree gives `/ap` 2,929 with 23 subcommands and `/book` 2,917 with 24. `test/validateSlash.test.js` warns early when `/book` reaches 3,100, well inside Discord's 4,000.
+**Coverage:** every command in `commands/` declares a `slash` block. The loader picks up 57 command entries (54 files plus the `playlist.js/`, `book.js/` and `apmedia.js/` directories) and logs `Loaded 57 commands (4 aliases)`; the aliases `?`, `plextest`, `archipelago` and `books` are prefix-only, so 57 slash commands register. Subcommand sets include `/playlist`, `/request`, `/hitster`, `/library`, `/list`, `/tags`, `/ap`, `/apmedia`, `/book`, `/voicehealth` and the game commands. `npm run check:slash` validates the whole set against Discord's rules without booting the bot: 57 commands and 38,035 bytes of registration payload, measured 2026-12-08 after `/ap` gained `trackerhide` (DeathLink, TrapLink and Plex control added no slash option). The largest is `/apmedia` at 3,719 of 4,000 characters with 17 subcommands. The run prints only the largest; `commandChars` over `buildSpec` on the same tree gives `/ap` 3,168 with 24 subcommands and `/book` 2,917 with 24. `test/validateSlash.test.js` warns early when `/book` reaches 3,100, well inside Discord's 4,000.
 
 `scripts/validate-slash.js` exports `validate(commands)` so its rules are tested (`test/validateSlash.test.js`). Beyond names, descriptions, option counts and required-before-optional, it checks:
 
@@ -529,7 +539,7 @@ A `10062 Unknown interaction` on a *fast* defer means the event reached the bot 
 The bot ships with a two-token model:
 
 - **`plexConfig.token`**: the user the bot *acts as* by default. Used for library reads, audio playback, queue ownership. Recommended setup: create a PIN-less Plex Home managed user dedicated to the bot ("BotAccount" or similar), sign in as them once, and grab their token. This keeps the bot's watch history isolated and avoids contaminating the owner account.
-- **`plexConfig.homeOwnerToken`**: your Plex Home OWNER token. Optional. Used by `helpers/plexHome.js` when an explicit cross-account command is invoked, and by the Plex Media world, which reads Plex history with it (with `token` while it is blank) and writes the Plex playlists a slot turns on with `/apmedia switch playlists on` with it alone, never with `token`.
+- **`plexConfig.homeOwnerToken`**: your Plex Home OWNER token. Optional. Used by `helpers/plexHome.js` when an explicit cross-account command is invoked, and by the Plex Media world, which reads Plex history with it (with `token` while it is blank) and writes the Plex playlists a slot turns on with `/apmedia switch playlists on`, and sends Plex control's player commands and stream stops (`/apmedia switch control on`, `stops on`), with it alone, never with `token`.
 
 Cross-account flow (used by `!playlist plex-copy` and `!playlist plex-list <username>`):
 
@@ -860,7 +870,7 @@ Items at location 0 or below are never keyed. `!getitem` records its item at loc
 
 **A key is recorded when Discord accepted the message carrying it**, or at once when the watch's filters dropped the line, so switching a filter back on never dumps what it hid. The store persists after every chunk that posts, so a crash between a send and its write costs at most one message of duplicates and never a lost line. The record lives per `<watchId>::<seed>` in `data/archipelago_catchup.json`: relay is per channel, and a seed-keyed record would let one channel's posts hide a catch-up a second channel on the same room needs. A live item send or goal whose key is already recorded is dropped, both on arrival and again when its flush starts, which covers a catch-up posting it from the tracker first. Hints are exempt: the server sends a hint again whenever somebody re-asks for it, and live relays each one.
 
-The Sets behind `has()` live in a separate index and never inside the jsonStore object. `load()` hands back the object `persist()` stringifies, and `JSON.stringify` writes a Set as `{}`: the record would keep its `seededAt`, lose every key, and the next catch-up would post the room's whole history. Sorted arrays are written back just before each persist, only for the records that changed, and the file is written without indentation. It is rewritten after every posted chunk, and a full 79-slot room is about 1.1 MB per watch indented and about 220 KB compact; one persist of two such watches went from 15-25 ms to 6-14 ms. One `process.on('exit')` hook writes anything still unsaved, because the SIGINT and SIGTERM handler in `app/utils.js` calls `process.exit(0)` straight away.
+The Sets behind `has()` live in a separate index and never inside the jsonStore object. `load()` hands back the object `persist()` stringifies, and `JSON.stringify` writes a Set as `{}`: the record would keep its `seededAt`, lose every key, and the next catch-up would post the room's whole history. Sorted arrays are written back just before each persist, only for the records that changed, and the file is written without indentation. It is rewritten after every posted chunk, and a full 79-slot room is about 1.1 MB per watch indented and about 220 KB compact; one persist of two such watches went from 15-25 ms to 6-14 ms. One `process.on('exit')` hook writes anything still unsaved, because the SIGINT and SIGTERM handler in `app/utils.js` calls `process.exit(0)` soon after `stop()` has run: it waits at most 3 s more while Plex Media lifts a pause it made on a Plex player, then 500 ms.
 
 **When it runs.** 130 seconds after every connect (`catchupTiming.settleMs`), again every `archipelagoTrackerPollMinutes`, 30 seconds after a refused send (backing off as above), after an in-process restart, and on `!ap catchup`. 130 seconds is the tracker's worst-case lag plus a margin: the room process saves at most once every 60 seconds, and the API memoizes each tracker for another 60. `!getitem` and admin `/send` do not mark the save dirty, so those can lag longer, and they are cheats the catch-up skips anyway. One run per watch at a time. A request made while a run is going joins it only if that run's tracker read started after the request; otherwise one more run follows. The tracker is fetched from the room URL's own origin, outside the serial chain, so a tracker taking its full 30-second timeout does not hold up the live feed. The diff and the posting then run as one task on the pipeline, after `await client.queue` so every frame already received has been relayed, buffered or filtered first. Lines sitting in the buffer are treated as in flight and skipped.
 
@@ -918,7 +928,7 @@ Seven categories. The configured room takes them from the `archipelagoShow*` set
 
 Everything except `deaths` is on by default. `!ap progression <id> on` narrows `items` to sends whose `NetworkItem.flags` carry the advancement bit, which is the usual fix for a noisy async.
 
-`deaths` is separate because DeathLink arrives on `Bounced` rather than `PrintJSON`, and the server only routes those to clients advertising the `DeathLink` tag. Turning it on reconnects the watch so the tag is included in a fresh handshake. The bot never sends a death of its own.
+`deaths` is separate because DeathLink arrives on `Bounced` rather than `PrintJSON`, and the server only routes those to clients advertising the `DeathLink` tag. Turning it on reconnects the watch so the tag is included in a fresh handshake. The watch never sends a death of its own. A Plex Media slot's game client can, with its `deathlink` switch on, and the relay leaves out a death whose `source` is a slot that game holds on the watch while the game posts its own line for it, which it does with the slot's announcements and the server's on ("DeathLink and TrapLink" under "Plex Media world (Archipelago)").
 
 ### Item colour and markers
 
@@ -2198,6 +2208,23 @@ Node suite then passed 3,705 tests in 189 files, and the 54 tests the final revi
 pass file by file. **None of them has met a live room, Plex server or Discord yet.** Phase 20 of
 `BUGTESTING.md` is their checklist.
 
+Built on 2026-12-08, also with no world change: DeathLink, sent when a slot's player walks out of a
+list movie or episode on Plex or loses a list song in the bot's voice channel, and received from the
+room; TrapLink both ways; and Plex control, which lets a slot's traps and the room's deaths reach
+the slot's own Plex player, the bot's first commands to Plex players ("DeathLink and TrapLink",
+"Plex control"). Four switches per slot turn them on, off on every seed made so far; world 0.5.0
+adds the YAML options that set where they start. They were tested offline in the same way: the real
+`app/bot.js` over a FakePlayer and a stand-in voice connection that changes state as
+`@discordjs/voice`'s does, the game client against the stand-in room's `ConnectUpdate` and `Bounce`,
+and every Plex call through a fake, so no test reaches a real server; the full Node suite then
+passed 4,089 of 4,089 tests in 203 files once the final review's fixes were in (2026-12-09), and the
+27 tests the owner's five follow-ups added that day and the 12 his next three changes added pass
+file by file, `test/quitExit.test.js` in 25 runs of 25 alone at the quit's 500 ms wait ("Testing").
+What MultiServer 0.6.8 and its stock clients do with a `ConnectUpdate`, a `Bounce`, a death and a
+trap name was read from the frozen install's own code.
+**None of it has met a live room, Plex player, voice channel or another DeathLink or TrapLink game
+yet.** Phase 22 of `BUGTESTING.md` is their checklist.
+
 ### Module map
 
 | File | Role |
@@ -2209,14 +2236,16 @@ pass file by file. **None of them has met a live room, Plex server or Discord ye
 | `apworld/plex_media/slotdata.py`, `datapackage.py`, `rules.py`, `constants.py` | slot_data schema 1; the seed's data package and its checksum; access rules; the ids, names and limits that `helpers/apMediaContracts.js` mirrors. |
 | `apworld/tests/` | `run.py` (`npm run test:apworld`), `test_pure.py`, `test_generate.py`, `test_e2e.py` with its Node half `e2e_bot.test.js`, `test_creator.py` with its Node half `fill_creator.js`, `ap_harness.py`, `ap_child.py`, `purelib.py`, `make_plan_cases.py` and `fixtures/`. See "Testing it" below. |
 | `helpers/apMediaGame.js` | The orchestrator: one game client per binding, the queue, notices and announcements, what the items and traps do, `health()`, and the data API `/apmedia` calls. |
-| `helpers/apMediaTraps.js` | The trap runner (`createTrapRunner`): the five voice and book traps on the bot's music or the listener's own audiobook, and their undoing. The game reaches what the bot plays only through it. |
+| `helpers/apMediaTraps.js` | The trap runner (`createTrapRunner`): the five voice and book traps on the bot's music or the listener's own audiobook, and their undoing, and a received death's leave of the voice channel (`death`). The game reaches what the bot plays only through it. |
 | `helpers/apMediaAutoskip.js` | Which queue entries the autoskip may offer to the game's check (`skippable`), and the line and the `track-locked` event for a stretch of skipped songs (`lineFor`, `eventFor`). Whether a song is locked is the game's to say (`apMediaGame.js` `lockedFor`). |
 | `helpers/apMediaClient.js` | `ApMediaClient`, the game client. |
 | `helpers/apMediaCredit.js` | Pure credit logic over a slot's index. |
 | `helpers/apMediaWatch.js`, `apMediaVoice.js`, `apMediaBooks.js` | The automatic credit sources: Plex history and sessions, the bot's music in voice, the bot's audiobooks. |
 | `helpers/apMediaStore.js` | Bindings, account links, the progress an unlink kept, history marks and the slot_data cache. |
-| `helpers/apMediaPlex.js` | The Plex client: its reads, and the Plex playlists' writes, made with `homeOwnerToken` alone. |
+| `helpers/apMediaPlex.js` | The Plex client: its reads, and the Plex playlists' writes and Plex control's player commands (`companion`, `terminate`), made with `homeOwnerToken` alone. |
 | `helpers/apMediaPlexLists.js` | The Plex playlists' sync: makes, adopts, fills and deletes `<slot> Watch` and `<slot> Listen` after an ownership check. |
+| `helpers/apMediaPlexControl.js` | Plex control (`createPlexControl`): a trap's pause or seek and a death's pause or stop on the Plex session the game hands it, each read back from the session list. |
+| `helpers/apMediaLinks.js` | DeathLink's and TrapLink's shared words: the tags, the trap names out and in, and the causes and reasons a death carries. |
 | `helpers/apMediaYaml.js`, `apMediaPlan.js` | The YAML builder and the reader of a player's own YAML (`readPlayerYaml`), and the JavaScript twin of `plan.py`. |
 | `helpers/apMediaButtons.js` | The page buttons, the Accept and Decline buttons, an unlink's keep-or-drop question, Send to the owner, and the owner's question before giving up a slot (Give it up and Cancel, or Stop leaving). |
 | `helpers/apMediaContracts.js` | Names, ids, limits and data shapes shared by all of the above. |
@@ -2245,7 +2274,12 @@ and a voice join that lands after a newer run took over) and `config/config.js`
 (`apMediaAutoskip`, with no `configStore` row). The own checks, waiting-on marks, polite exit and
 Plex playlists of 2026-11-26 changed `helpers/archipelagoMonitor.js` (`slotFinished` and
 `doneSlots`, under "The game client"), `helpers/commandLog.js` (the waiting-on lines) and
-`config/plex.example.js` (the `homeOwnerToken` paragraph).
+`config/plex.example.js` (the `homeOwnerToken` paragraph). DeathLink, TrapLink and Plex control of
+2026-12-08 changed `app/bot.js` (`stop(cause)`, the Idle's `cut` and `paused`, a kick's
+`closedPaused` and `closeWatch`, the `voice-close` event), `commands/skip.js` and `commands/stop.js`
+(the cause each hands `stop`), `helpers/archipelagoMonitor.js` (`sentByBoundSlot`, which asks the
+game's `bound` describer before it relays a death) and `config/config.js` (`apMediaPlexControl` and
+`apMediaPlexOwnPlayers`, with no `configStore` row).
 
 `/playlist play`'s `earning:True` (`-e`) asks `earningFilter(userId)`, which is synchronous and
 never throws. It answers `{ok: false, reason, slots}` with `off` (Plex Media off or not running, or
@@ -2370,7 +2404,9 @@ also releases the banked ids whose titles are open now.
   (the owner's `User.id` may be their plex.tv id), and the bot log says once which matched. It also
   keeps how far each account got in each title, for `/apmedia status`. The session fields were
   first read live in the 2026-11-13 rehearsal: the owner's and the friend's sessions matched by
-  `User.id`, and a movie's and an episode's checkpoints came from sessions.
+  `User.id`, and a movie's and an episode's checkpoints came from sessions. Each movie or episode
+  session is also a sitting, whose end may be DeathLink's walk-out, and each pass keeps a snapshot
+  of every account's sessions for Plex control ("DeathLink and TrapLink", "Plex control").
 - **Voice** (`apMediaVoice.js`). `app/bot.js` emits `track-heard` from every music player's Idle,
   with the queue entry, `heardMs` (the resource's `playbackDuration`, the audio that actually went
   out), `startMs` (where in the track the resource began: 0, or a `!seek`'s offset), whether the
@@ -2449,8 +2485,8 @@ gap holds back, then a started title (an earned checkpoint or anything heard), t
 last two tiers put the nearest next checkpoint first, and a tie keeps list order.
 `statusRow(b).heldBack` counts a strict slot's titles with checkpoints a gap holds back, read from
 its heard ranges, locked titles left out: the same titles progress lists. `begin()` registers `describeNext` with
-`setGameDescriber(contracts.GAME, { next, hint })` when the monitor has it, beside `describeHint`
-(below), and `halt()` removes both. It
+`setGameDescriber(contracts.GAME, { next, hint, bound })` when the monitor has it, beside
+`describeHint` (below) and `describeBound` ("The game client"), and `halt()` removes all three. It
 answers only for a strict slot (the binding on the asking watch, else the first credited one of
 that seed and slot name), reads no scout and no placement, never throws, and tags each unearned
 checkpoint past the gap's start with `gap <from>–<to>, heard to <furthest>` or
@@ -2586,53 +2622,69 @@ views carry neither and ask for nothing. `helpers/commandLog.js` writes
 
 **Switches.** `helpers/apMediaSwitches.js` is the registry of a slot's switches, data only: each has
 a `name`, `aliases`, a `label`, `short` and `help` texts, `onText` and `offText` for the reply, and
-may have `warn(index, cfg, slot)`, a seed default `seed(index)`, and `needs` with a `gate` text for
-each. It holds four, in list order, none with a seed default: `intro` (alias `skipintro`, label
+may have `warn(index, cfg, slot)`, a seed default `seed(index, binding)`, and `needs` with a `gate`
+text for each. It holds eight, in list order: `intro` (alias `skipintro`, label
 `Skip Intro as heard`), whose warning names a slot without Timesanity Strict, where it changes
 nothing; `played` (alias `playedonly`, `Goal counts played titles`); `waiting` (alias `waitingfor`,
-`Waiting-on marks`); and `playlists` (aliases `playlist` and `plexplaylists`, `Plex playlists`),
-which needs `ownerAccount` and `ownerToken`. `switchWord()` compares a typed name as lower case
-letters a-z only, so `skip-intro` and `Skip Intro` name `intro` and `waiting for` names `waiting`,
-and `onOffOf()` reads `on`, `true`, `yes` and `1` as on and `off`, `false`, `no` and `0` as off.
-`effective(spec, stored, index)` is a slot's value: the binding's own `switches[name]` when set,
-else the seed's value when the index is known and the switch has a `seed`, else off, with `from` set
-to `switch`, `seed` or `default`. In the game, `switchOn(b, name, index)` gives that value (for
-`intro`, `eventBindings()`, `introJump()`, `standing()` and the grouped episodes line read it; the
-goal reads `played` only through `goalPlayed()`, "The goal" below), `switches(key)` lists each
-switch's row with its `on` and `from`, and `statusRow()` carries the same rows, which
-`/apmedia status` turns into the `Switches on:` line, with `(from the YAML)` after one the seed
-turned on. `setSwitch(key, word, on, {by})` refuses an unknown slot, an unknown name (listing the
-switches) and a value that is not on or off (giving the command's form). An on then meets the
-switch's needs in order: `ownerAccount` (`ownerAccountOf`: the bot owner's own binding, on consented
-Plex account 1), then `ownerToken` (`ownerTokenSet()`, the one reading of `homeOwnerToken`, read per
-call: a string with something besides spaces in it), and the first that fails answers its gate text.
-An on of `playlists` is then refused while a binding on another watch whose slot has the same name
-in any case has the switch on or holds `plexLists` (`listsTwin`), since both pairs would carry the
-same names. The refusal names that binding's slot and watch (`twinClause`): "`<slot>` on watch #<n>
-has Plex playlists on already, under the same names: turn them off there first.", or with its switch
-off "`<slot>` on watch #<n> still has Plex playlists the bot made under the same names, waiting to
-be deleted: `/apmedia switch playlists off` there tries again." The restore of a kept record runs
-the same test ("Kept progress"). An off is never refused for a need, so a stored switch whose need
-fails later can still be turned off. A value the switch already has answers `already on` or
-`already off` and records no event. It writes nothing, unless the binding has no seed yet: with no
-index to judge the default by, it stores the value, which the restore of a kept record keeps over
-the record's ("Kept progress"). An `already off` for `playlists` while its lists are marked
-`removing` runs their removal again ("Plex playlists"). Otherwise it patches the binding's
-`switches`, calls `afterSwitch(next, name, on)`, the one place a switch's side effect starts,
-records `apmedia-switch` (`{slot, name, on, by}`) and answers with `onText` or `offText`, the
-warning after it when one applies. `afterSwitch` does nothing for `intro`; for `played`, it tells
-the Plex playlists, and when the switch goes off with the client ready and the inventory known it
-sends a goal the collected titles complete; for `waiting` on, it scouts (`maybeScout`); for
-`playlists` on, it clears `removing` and each list's `ownCheck` and syncs 10 s later; for
-`playlists` off, it drops a failed sync's retry (`forgetLists`), marks the lists `removing` and
-deletes them (`removeLists`), or with no list stored clears `plexLists`. `onText` and `offText` take
-only the slot, so `setSwitch` builds three
-answers itself: `played` on adds " While its polite exit runs, the goal still counts every finished
-title." while a leave runs, else " The room released it, so the goal still counts every finished
-title." on a slot `releasedOf` reads released; and `playlists` off, with `ownerTokenSet()` false
-while a list holds an id or a `triedAt`, answers "Plex playlists are off for `<slot>`. The ones the
-bot made stay in Plex until `homeOwnerToken` is set in config/plex.js and the bot is started
-again.", since nothing can be deleted then.
+`Waiting-on marks`); `playlists` (aliases `playlist` and `plexplaylists`, `Plex playlists`),
+which needs `ownerAccount` and `ownerToken`; and the four link switches of 2026-12-08, each with a
+seed default from `index.links`: `deathlink` (aliases `death` and `dl`, `DeathLink`), `traplink`
+(alias `tl`, `TrapLink`), `control` (alias `plexcontrol`, `Plex control`) and `stops` (alias
+`plexstops`, `Plex stops`), the last two needing `ownerToken` ("DeathLink and TrapLink", "Plex
+control"). Each warning names a server setting while it is off: those of `deathlink` `apMediaTraps`
+or `apMediaVoiceTraps`, and `apMediaVoiceCredit`; those of `traplink` `apMediaTraps` or
+`apMediaVoiceTraps`; and those of `control` `apMediaPlexControl` and `apMediaVoiceTraps`. `stops`
+has none, so its view names no setting even while `plexOn` fails for `apMediaTraps` off or the kill
+switch. `switchWord()` compares a typed
+name as lower case letters a-z only, so `skip-intro` and `Skip Intro` name `intro` and `waiting for`
+names `waiting`, and `onOffOf()` reads `on`, `true`, `yes` and `1` as on and `off`, `false`, `no`
+and `0` as off. `effective(spec, stored, index, binding)` is a slot's value: the binding's own
+`switches[name]` when set, else the seed's value when the index is known and the switch has a
+`seed`, else off, with `from` set to `switch`, `seed` or `default`. A link switch's seed answers
+nothing while `index.links.present` is false, so every seed made before world 0.5.0 reads `default`,
+and the seed of `control` and `stops` counts only for the bot owner's own binding: the game hands
+the registry the binding with `owner` set (`switchBinding`), so a YAML never reaches a friend's Plex
+player. In the game, `switchOn(b, name, index)` gives that value (for `intro`, `eventBindings()`,
+`introJump()`, `standing()` and the grouped episodes line read it; the goal reads `played` only
+through `goalPlayed()`, "The goal" below), `switches(key)` lists each switch's row with its `on` and
+`from`, a link switch's help carrying the warnings that hold and, on a friend's binding whose seed
+asks for `control` or `stops`, "The seed asks for it; turn it on with /apmedia switch."
+(`viewHelp`), and `statusRow()` carries the same rows, which `/apmedia status` turns into the
+`Switches on:` line, with `(from the YAML)` after one the seed turned on.
+`setSwitch(key, word, on, {by})` refuses an unknown slot, an unknown name (listing the switches) and
+a value that is not on or off (giving the command's form). An on then meets the switch's needs in
+order: `ownerAccount` (`ownerAccountOf`: the bot owner's own binding, on consented Plex account 1),
+then `ownerToken` (`ownerTokenSet()`, the one reading of `homeOwnerToken`, read per call: a string
+with something besides spaces in it), and the first that fails answers its gate text. An on of
+`playlists` is then refused while a binding on another watch whose slot has the same name in any
+case has the switch on or holds `plexLists` (`listsTwin`), since both pairs would carry the same
+names. The refusal names that binding's slot and watch (`twinClause`): "`<slot>` on watch #<n> has
+Plex playlists on already, under the same names: turn them off there first.", or with its switch off
+"`<slot>` on watch #<n> still has Plex playlists the bot made under the same names, waiting to be
+deleted: `/apmedia switch playlists off` there tries again." The restore of a kept record runs the
+same test ("Kept progress"). An off is never refused for a need, so a stored switch whose need fails
+later can still be turned off. A value the switch already has answers `already on` or `already off`
+and records no event. It writes nothing, unless the binding has no seed yet: with no index to judge
+the default by, it stores the value, which the restore of a kept record keeps over the record's
+("Kept progress"). An `already off` for `playlists` while its lists are marked `removing` runs their
+removal again ("Plex playlists"). Otherwise it patches the binding's `switches`, calls
+`afterSwitch(next, name, on)`, the one place a switch's side effect starts, records `apmedia-switch`
+(`{slot, name, on, by}`) and answers with `onText` or `offText`, the warning after it when one
+applies. `afterSwitch` does nothing for `intro`; for `played`, it tells the Plex playlists, and when
+the switch goes off with the client ready and the inventory known it sends a goal the collected
+titles complete; for `waiting` on, it scouts (`maybeScout`); for `playlists` on, it clears
+`removing` and each list's `ownCheck` and syncs 10 s later; for `playlists` off, it drops a failed
+sync's retry (`forgetLists`), marks the lists `removing` and deletes them (`removeLists`), or with
+no list stored clears `plexLists`; for `deathlink` and `traplink`, it calls the client's
+`updateTags()`, since the room routes a bounce by the tags it last heard; for `control` off, it ends
+a Plex pause the game still holds in force and plays again (`endPlexEffect`). `onText` and
+`offText` take only the slot, so `setSwitch` builds three answers itself: `played` on adds " While
+its polite exit runs, the goal still counts every finished title." while a leave runs, else " The
+room released it, so the goal still counts every finished title." on a slot `releasedOf` reads
+released; and `playlists` off, with `ownerTokenSet()` false while a list holds an id or a `triedAt`,
+answers "Plex playlists are off for `<slot>`. The ones the bot made stay in Plex until
+`homeOwnerToken` is set in config/plex.js and the bot is started again.", since nothing can be
+deleted then.
 
 **Skip Intro.** `runSessions` in `apMediaWatch.js` turns an episode's forward step that fails the
 span bound, while either poll was playing, into a jump
@@ -2670,8 +2722,9 @@ heard.", and the grouped episodes line ends once with "Plex's Skip Intro made a 
 a gap it shows has `heard.intro`. A jump made from the watcher's first sight of the episode, with
 no span heard before it, leaves a gap that starts at the earlier reach, outside the jump, so that
 gap gets no tail. A stop and start of the bot empties `introSeen` (a `!restart` keeps the
-runtimes), so after one the gap's lines and `/apmedia progress` carry no tail. Movies are never
-read for markers, and a credits marker counts for nothing.
+runtimes), so after one the gap's lines and `/apmedia progress` carry no tail. Skip Intro reads no
+movie's markers and no credits marker; DeathLink's walk-out reads a movie's or an episode's credits
+marker for where the title counts as finished ("DeathLink and TrapLink").
 
 ### Ids, names and the data package
 
@@ -2768,6 +2821,14 @@ place in part order; at 0 each part is a unit of its own with `s` 1. The bot rea
 `songs_per_unlock`: `credit.isUnlocked` judges each part by its own `u` and `s`, as it judges an
 episode, so both kinds of seed count the same way.
 
+The bot of 2026-12-08 reads four keys no world writes yet, ahead of world 0.5.0: `death_link` and
+`trap_link` (true or false), `death_link_grace` (minutes) and `plex_control` (`off`,
+`pause_and_seek` or `also_stop`). `indexSlot` keeps them as
+`index.links = {present, deathLink, graceMs, trapLink, plexControl}`: `present` is true only when
+slot_data has `death_link`, `trap_link` or `plex_control`, the grace is rounded and held to 1 to 60
+minutes (10 without the key, whatever `present` reads), and an unknown `plex_control` reads `off`.
+They are the link switches' seed defaults ("Switches" above), and the walk-out's grace.
+
 **slot_data names no person.** The room hands it to any client joined as the slot, and
 archipelago.gg's tracker API (`/api/slot_data_tracker/<tracker>`) serves it to anyone, so the
 Discord user id and Plex account id that `/apmedia yaml` writes into `list_info` stay in the YAML.
@@ -2793,7 +2854,7 @@ indexed is dropped, so the next Connect asks again.
 
 | Hook | The observer | `ApMediaClient` |
 | ---- | ------------ | --------------- |
-| `connectPacket()` | `game: ''`, `items_handling: 0`, the `Tracker` tag, `slot_data: false` | `game: 'Plex Media'`, `items_handling: 7`, tags `AP`, `PlexMediaBot` and `NoText`, `slot_data` only when it is not cached, version 0.6.1 |
+| `connectPacket()` | `game: ''`, `items_handling: 0`, the `Tracker` tag, `slot_data: false` | `game: 'Plex Media'`, `items_handling: 7`, tags `AP`, `PlexMediaBot` and `NoText`, then `DeathLink` and `TrapLink` while the slot's switches have them on, `slot_data` only when it is not cached, version 0.6.1 |
 | `wantsDataPackages()` | true: it names everything it relays | false: it never shows a name, and a multi-megabyte package is a synchronous parse on the thread that feeds voice |
 | `subscribeRoomState()` | `Get` and `SetNotify` on every slot's status and hint keys | nothing |
 | `refreshTarget()` | nothing | re-reads the watch's address and password before every connection attempt; no watch stops the client with `orphaned` |
@@ -2805,7 +2866,8 @@ watch on the same room relays them already.
 Its events: `connected` (`{seedName, team, slot, slotId, slotData, checked, missing}`), then
 exactly one `items` (`{items, added}`), because MultiServer puts the first `ReceivedItems` in the
 `Connected` frame and sends none at all to a slot that holds nothing; then an `items` per change,
-`checked` (`{ids}`, from `RoomUpdate`), `scouted` (`{locations}`, from `LocationInfo`), `invalid`,
+`checked` (`{ids}`, from `RoomUpdate`), `scouted` (`{locations}`, from `LocationInfo`), `death` and
+`traplink` (from `Bounced`, "Link tags and bounces" below), `invalid`,
 `orphaned`, `stale` (`{seedName, expected}`), and the inherited `fatal` (`{reason, errors}`) and
 `status`. A `ReceivedItems` at index 0 replaces the list, one at the
 list's length appends, and any other sends `Sync` and is dropped. `sendChecks` and `sendGoal`
@@ -2822,6 +2884,41 @@ to the room as chat first. MultiServer
 own `NoText` socket out of the chat it broadcasts. A re-pointed or re-passworded watch gets a fresh
 client object: `stop()` then `start()` on one client could run packets still queued from its old
 socket.
+
+**Link tags and bounces.** The game passes `linkTags: () => linkTagsFor(binding)`, read at every
+`Connect` and `updateTags()`: `DeathLink` while `switchOn(b, 'deathlink')` and `TrapLink` while
+`switchOn(b, 'traplink')`. The client keeps only those two words, in that order, and a reader that
+throws is warned once and reads as none. `connectPacket()` records what it sent (`sentTags`), and
+`updateTags()` sends one `ConnectUpdate {tags}` when the set differs from it and the socket is ready,
+and answers whether it went. The game calls it at each `Connected`, after the patch that takes the
+seed on (the first `Connected` of a seed learns `death_link` only from its slot_data, after a
+`Connect` sent with the tags of no seed), and when either switch changes. MultiServer 0.6.8 replaces
+the client's tags on a `ConnectUpdate` and prints "<slot> (Team #1) has changed tags from [...] to
+[...]." to the room's text clients as a `TagsChanged` print whose `tags` hold `PlexMediaBot`, so
+every watch's relay drops it; the game client, `NoText`, gets no copy, and neither link tag stops
+the server taking its checks and goal. `sendDeath(cause)` needs `DeathLink` in the tags and a ready
+socket and sends `Bounce {tags: ['DeathLink'], data: {time, source, cause}}`, `time` the unix time
+in seconds and `source` the slot name as the room spells it; it keeps the last 20 times it sent and
+answers that time, or false when nothing went. `sendTrapLink(name)` sends
+`Bounce {tags: ['TrapLink'], data: {time, source, trap_name}}` on the same terms and answers whether
+it went. A `Bounce` with no teams, games or slots reaches every client of the team whose tags share
+one with it, the sender included, and the server keeps nothing, so a death the bot sends comes back
+to its own client and to every client of its other slots that carries the tag, and one sent while a
+client was down never reaches it. `_handlePacket` takes `Bounced` itself, since the base renders a
+DeathLink as a relay line. A `Bounced` with no data, a `time` that is not a finite number
+(`Number.isFinite`, which converts nothing, so a word, null or a numeric string drops too) or a
+`source` that is not a string, or is blank, emits nothing, whatever its tags (the owner's rules,
+2026-12-08, and 2026-12-09 for a blank source; the stock clients drop only a death with no time). A
+blank source is one that `plainText` (`helpers/apMediaLinks.js`, which the game shows a sender
+through) turns into nothing: empty, or only white space and C0 and C1 control characters
+(U+0000-U+001F, U+007F-U+009F), U+FEFF counting as white space; U+200B or U+2060 alone, zero-width
+characters `plainText` keeps, are not blank. A stock client's keep-alive is a `Bounce` to its own
+slot with neither tags nor data, and reaches the bot's client whenever a person plays the same slot.
+Past that, a `DeathLink` one from another slot, at a time this client did not send, emits
+`death {time, source, cause}`, and a `TrapLink` one, while `TrapLink` is in the client's own tags,
+from another slot and with a `trap_name` (cut to 60 code points), emits
+`traplink {time, source, trapName}`, the time and the source as they came (a source is never folded
+or trimmed).
 
 **A room on another seed gets no Connect.** The game passes `expectedSeed()`, which reads the
 binding's `seedName` from the store at every `RoomInfo`, so a seed taken at the first `Connected`
@@ -2891,15 +2988,24 @@ heard). `doneSlots(watchId)` gives the slot ids nothing can help any more: every
 released, and every item-link group all of whose members did (`goesNowhere`), or null without a
 client; `finishedSlots` also counts fully checked slots, which may still wait on an item. The game
 reads both guarded, so a monitor without them, or one that throws, counts nothing as finished.
+Before the relay posts a DeathLink, `sentByBoundSlot` asks the game's `bound` describer, which
+`begin()` registers beside `next` and `hint` (`describeBound`), whether a binding on that watch
+holds the slot the death's `data.source` names (on the room's seed when both are known) and posts
+that slot's own 💀 line, and drops the death when one does. `describeBound` answers false while
+`apMediaAnnounce` is `off` or the binding's `announce` is false, so a muted slot's death relays as
+any other. The bot's client sends the slot name, while a stock client sends `<alias> (<name>)` for
+an aliased slot, which names no slot here and relays.
 
 ### Bindings, refusals and the goal
 
 A binding (`data/apmedia_slots.json`, key `<watchId>::<slot in lower case>`) ties one slot of one
 watch to one Discord user: `watchId`, `slot`, `userId`, `boundAt`, `boundBy`, `seedName`, `state`,
 `stateDetail`, `pending`, `banked`, `redeemed`, `wildUsed`, `goalSent`, `announce`, `welcomed`,
-`lastCredit` and `lastTarget`, plus four fields the game adds: `backfillSeed` (the seed whose
-history backfill has run), `gapFromS` (the second a restored binding's history read starts from,
-until a read of it ends), `announceChosen` (set by every `setAnnounce`) and `watchChannelId` (the
+`lastCredit` and `lastTarget`, plus six fields the game adds: `backfillSeed` (the seed whose history
+backfill has run), `gapFromS` (the second after the history mark a restored binding had been
+credited through, where wave 2's read of its gap starts, until a read of it ends), `gapWindowS` (a
+week before that mark, where this version's read starts instead) and `gapSkip` (the history keys
+that read leaves out), `announceChosen` (set by every `setAnnounce`) and `watchChannelId` (the
 watch's channel, kept for a notice after the watch is gone). `heard` holds a strict slot's heard
 ranges, and world 0.3.0's items and traps added `itemsSeen`, `held`, `holdUntil`, `holdMs`,
 `expired`, `armed`, `speedRestore`, `ffUsed`, `rcUsed`, `snackSpent`, `bought` and `trades` ("Items
@@ -2960,17 +3066,20 @@ than the slot's player (the owner on a friend's slot), the question and the kept
 
 `unlink(key, by, {keep})` flushes the runtime's heard ranges and reads the binding again first, and
 with `keep` and something held puts
-`{seedName, slot, userId, watchId, archivedAt, creditedToS, binding}` into the archive before any
-teardown. `creditedToS` (`creditedThrough`) is the last second of Plex history the slot had been
-credited through: its player's history mark (`newestViewedAt`), lowered for a stale or orphaned slot
-to the second before `stateDetail.at`, when it stopped counting, and null with no consented account
-or no mark. A put that answers false (jsonStore's `persist()`: a blocked file or a failed write) or
-throws logs a warning and leaves the binding linked with its client, and the put has left memory as
-it found it (below). An unlink that writes no record, without `keep` or with nothing held, removes
-any record of the binding's seed, slot and player: a record whose removal at a restore never reached
-the disk is back after the next start, and the next link would bring back what this unlink drops.
-The record is the slot's player's, never `by`'s, so the owner can keep a friend's progress for them,
-and `keep` defaults to false, so a direct caller unlinks as before.
+`{seedName, slot, userId, watchId, archivedAt, creditedToS, seenKeys, binding}` into the archive
+before any teardown. `creditedToS` (`creditedThrough`) is the last second of Plex history the slot
+had been credited through: its player's history mark (`newestViewedAt`), lowered for a stale or
+orphaned slot to the second before `stateDetail.at`, when it stopped counting, and null with no
+consented account or no mark. `seenKeys` (`keptSeen`) is the mark's seen keys, the rows of its
+7-day window the poll had read by then; null for a slot outside `CREDITED`, whose rows read since it
+stopped counting were never credited to it, and for a window past `ARCHIVE_SEEN_MAX` (10,000 keys;
+a key over 200 characters is left out). A put that answers false (jsonStore's `persist()`: a blocked
+file or a failed write) or throws logs a warning and leaves the binding linked with its client, and
+the put has left memory as it found it (below). An unlink that writes no record, without `keep` or
+with nothing held, removes any record of the binding's seed, slot and player: a record whose removal
+at a restore never reached the disk is back after the next start, and the next link would bring back
+what this unlink drops. The record is the slot's player's, never `by`'s, so the owner can keep a
+friend's progress for them, and `keep` defaults to false, so a direct caller unlinks as before.
 
 Records are keyed `<seedName>::<slot, trimmed and lower-cased>::<Discord user id>`, with no watch
 id, so a link through another watch of the room finds one. The store keeps a record 30 days
@@ -3016,22 +3125,32 @@ welcome, settle the bank and act once on the items after the restored `itemsSeen
 While the slot was unlinked the history poll may have read its player's account for another binding,
 and the poll marks every row it reads seen, so the restored binding reads that stretch for itself
 alone. A numeric `creditedToS` whose restored `backfillSeed` is this seed sets the binding's
-`gapFromS` to the second after it, and a null one (no history had reached the record) clears
-`backfillSeed`, so the seed's whole history is read as for a new link; a record whose whole-seed
-read never finished keeps that read, which covers the stretch too. `maybeBackfill`, after the goal
-check of every `Connected`, at a start or an Archipelago setting change and at a consent grant,
-makes one `watcher.backfill` for the binding alone while its account is consented: from the seed's
-`generated_at` while `backfillSeed` is not the seed, else from `max(generated_at, gapFromS)` while
-`gapFromS` is set, delivered through `handleEvent(event, key)` and held in `backfilling`. Only a
-read that ended sets `backfillSeed` or clears `gapFromS`, in a queued task that also releases
-`backfilling`, so a read that failed, or was still out when the process stopped, runs again at the
-next of those. A row whose handler throws (a Plex metadata read that fails) holds back none of the
-rows after it, and the read counts as failed. With no history mark left for the account the read is
-dropped, since the poll then reads from the floor. Without consent nothing is read. Credited history
-is never read twice: under `locked_watches: ignore` that would credit plays that earned nothing when
-they were made. A play that both the gap read and the next poll deliver credits once. A row that
-reaches the history late, dated before `creditedToS` (a Plexamp play made offline), and that the
-poll read meanwhile for another binding is never credited to this one: the gap read starts after it.
+`gapFromS` to the second after `creditedToS`, and with the record's `seenKeys` also `gapWindowS`, a
+week (`WINDOW_S`) before `creditedToS`, at least 1, and `gapSkip` to those keys; a record without
+them (one an earlier version kept, a slot outside `CREDITED`, a window past the cap) sets `gapFromS`
+alone. `gapFromS` keeps the meaning wave 2 gave it, so code from before 7.6, which reads it with no
+skip, does wave 2's read after a rollback instead of reading the week again. A null one (no history
+had reached the record) clears `backfillSeed`, so the seed's whole history is read as for a new
+link; a record whose whole-seed read never finished keeps that read, which covers the stretch too.
+`maybeBackfill`, after the goal check of every `Connected`, at a start or an Archipelago setting
+change and at a consent grant, makes one `watcher.backfill` for the binding alone while its account
+is consented: from the seed's `generated_at` while `backfillSeed` is not the seed, else from
+`max(generated_at, gapWindowS ?? gapFromS)` while `gapFromS` is set, leaving out each row whose
+`historyKey` `gapSkip` holds (`backfill`'s `skip`), delivered through `handleEvent(event, key)` and
+held in `backfilling`. Only a read that ended sets `backfillSeed` or clears `gapFromS` with
+`gapWindowS` and `gapSkip`, in a queued task that also releases `backfilling`, so a read that
+failed, or was still out when the process stopped, runs again at the next of those. A row whose
+handler throws (a Plex metadata read that fails) holds back none of the rows after it, and the read
+counts as failed. With no history mark left for the account the read is dropped, and the three
+fields with it, since the poll then reads from the floor. Without consent nothing is read. Credited
+history is never read twice: under `locked_watches: ignore` that would credit plays that earned
+nothing when they were made. The rows `gapSkip` leaves out are the ones read by the unlink, credited
+then or, under `ignore`, earning nothing then, so a row seen while its title was locked stays
+uncredited. A play that both the gap read and the next poll deliver credits once. A row that reaches
+the history late, dated before `creditedToS` (a Plexamp play made offline), and that the poll read
+meanwhile for another binding, is not in `gapSkip` and counts for this one now; for a record without
+`seenKeys` it is never credited to this one, since that read starts after it. `startOver` clears the
+three.
 
 A trap the runner is playing when the unlink runs is still on `armed` (`takeArmed` leaves it there
 until the answer), so the record keeps it. An applied answer that finds the trap off the binding,
@@ -3075,7 +3194,8 @@ re-link to the same account already granted. `grantConsent(userId, {linkedAt})` 
 since the button was drawn. A binding that joins an account the history poll has already read gets
 one backfill read from its own `generated_at`, credited to that binding alone, since the poll's
 seen-set and its 7-day window would otherwise hide the earlier rows. A binding restored from an
-unlink reads instead from the second after the one its slot had been credited through, when its
+unlink reads instead from a week before the second its slot had been credited through, leaving out
+the rows read by the unlink, or for a record without those rows from the second after it, when its
 record holds that second ("Kept progress").
 
 **One account, one person, unless shared.** Consent is asked of the person linked, never of the
@@ -3112,6 +3232,8 @@ start again, which the dedupe makes free.
 | ⚠️ `ZackPlex`: watch #0 is gone, … | the watch was removed; posted in every mode |
 | 🚪 `ZackPlex` is leaving the seed: the bot sends its open titles' checks, one title every 15 minutes, hinted ones first, until nothing on its list is left to check. | a polite exit starts; posted in every mode, as are its others: "… has sent every open title; the rest go out as items open them." once, "… stopped leaving after 3 titles (24 checks)." at Stop leaving or an unlink (with " Its polite exit ended with the old seed." added at the first `Connected` onto another seed after a rollback), and "… has left the seed: every title on its list is checked (the bot sent 6 titles)." ("A polite exit") |
 | ⚠️ `ZackPlex`: the Plex playlists could not be updated 3 times in a row (HTTP_503). `/apmedia switch playlists off` deletes them. | the third failed sync of the Plex playlists in a row; posted in every mode ("Plex playlists") |
+| 💀 `ZackPlex` walked out of **The Matrix (1999)** and sent a DeathLink. | a walk-out's death went out ("DeathLink and TrapLink"); a song lost in voice reads "💀 `ZackPlex` lost **Hey Jude** to a skip in voice and sent a DeathLink.", "… to a stop in voice …" or "… when the bot was disconnected from voice, and sent a DeathLink." |
+| 💀 `ZackPlex` got a DeathLink from `Alice` (Alice fell in a pit): the bot left voice, its queue cleared. | a death from the room acted on something, its effects joined with ", " and " and ": "the Plex stream of **…** stopped", "the Plex stream of **…** could not be stopped (`<code>`)" (never for `GONE` or `MOVED`, a stream that had ended or gone on to another title), "the Plex player paused **…**", "the bot left voice, its queue cleared", "the audiobook stopped, its place kept, and the bot left voice"; the other game's cause, escaped and cut to 150 characters, is left out when it sent none |
 
 Each refusal's fix names its own way out: the room's spelling of the slot for `InvalidSlot`,
 unlinking and linking the room's Plex Media slot for `InvalidGame`, `/config` or `!ap password` for
@@ -3131,11 +3253,11 @@ binding's `watchChannelId`. `apMediaAnnounce` `off` and a binding's own `announc
 the credit lines, the welcome and the ♻️ line, never a notice (a refusal, a lost watch, a new
 seed, the 🟢 line of a slot connected again, a polite exit's 🚪 lines, the Plex playlists' ⚠️
 line). The item and trap lines ("Items and traps"
-below) go through the same `announce()`: those two silence them, and `completions` and `all` both
-post them. Credit made while the inventory was unknown is announced at the next `items`, against
-what the room reported, so a title done before is not announced again. Those notes live in module
-memory, which `!restart` keeps; after a stop and start of the bot in between, the credit is
-announced with a 🔓 line instead, or with the ⏳ held line when its title's rights are out.
+below) and the 💀 lines go through the same `announce()`: those two silence them, and `completions`
+and `all` both post them. Credit made while the inventory was unknown is announced at the next
+`items`, against what the room reported, so a title done before is not announced again. Those notes
+live in module memory, which `!restart` keeps; after a stop and start of the bot in between, the
+credit is announced with a 🔓 line instead, or with the ⏳ held line when its title's rights are out.
 
 ### Items and traps (world 0.3.0)
 
@@ -3190,15 +3312,18 @@ left, the first two of a batch act, a Remote Control's block counting as one; th
 announced together as dodged, with the burst cap's own line ("…: at most 2 traps hit at once."),
 and recorded as `dodged`.
 
-**Remote Control** (`remoteOn`, `finishRemotes`, `endEffect`). One that arrives, or one bought
-while `apMediaTraps` is on, goes to the first of: Buffering, running or waiting for its first
-check; the Rights Expired that ends last; the effect in force for the slot's player (a pause, a
-commercial clip, a book's Slow Motion speed); the oldest armed trap not in flight (`blockable`). A
-hold it ends is released at once with its checks. With none of those it is kept, and blocks the
-next live trap to arrive; a trap that fizzles never uses it up. An effect is ended outside the
-queue through the runner's `end(userId)`; when the runner finds nothing of it in force (its end
-notice still on the way, or a pause someone made under it), the Remote Control blocks the oldest
-armed trap not in flight instead, or goes back on hand (`rcUsed` less one), with a line either way.
+**Remote Control** (`remoteOn`, `finishRemotes`, `endEffect`). One that arrives, or one bought while
+`apMediaTraps` is on, goes to the first of: Buffering, running or waiting for its first check; the
+Rights Expired that ends last; the effect in force for the slot's player (a pause or a commercial
+clip that no other Remote Control is ending, or a book's Slow Motion speed); the oldest armed trap
+not in flight (`blockable`). A hold it ends is released at once with its checks. With none of those
+it is kept, and blocks the next live trap to arrive; a trap that fizzles never uses it up. An effect
+is ended outside the queue through the runner's `end(userId)`, marked `remoteEnding` until that
+Remote Control's step, so a second Remote Control meanwhile goes past it, and a trap that hits
+meanwhile with no effect of its own leaves it to that step; when the runner finds nothing of it in
+force (its end notice still on the way, or a pause someone made under it), the Remote Control blocks
+the oldest armed trap not in flight instead, or goes back on hand (`rcUsed` less one), with a line
+either way.
 
 **Buffering and Rights Expired** (`trapHits`, `creditIds`, `holdsFor`, `settleBank`,
 `releaseHolds`, `holdsDue`, `armHolds`). Buffering adds 15 minutes to `holdMs`, at most 60, and
@@ -3239,7 +3364,11 @@ an overdue hold until one of those can end it.
 Commercial Break, Shuffle Mode, Rewind, Intermission and Slow Motion act only while the slot's
 person hears the bot: their own audiobook session playing, or in the bot's voice channel, not
 deafened, while it plays music unpaused (`runner.listening`; a trap's own pause counts as no
-listen). Each arrival joins `armed` (at most 20; one more fizzles on arrival, above) and is tried
+listen). With the slot's `control` switch acting, `takeArmed` asks `plexTarget` first, so Commercial
+Break, Intermission, Rewind and Shuffle Mode also hit the slot's own playing Plex session ("Plex
+control"), the oldest of them going there when the oldest armed trap has nowhere to hit, and a
+`session` credit event of the slot's account tries the armed traps again.
+Each arrival joins `armed` (at most 20; one more fizzles on arrival, above) and is tried
 at once, outside the queue, one pass per binding at a time. A pass takes the oldest armed trap
 while its person is listening and marks it in flight (`flying`, binding key to that trap, in
 memory only), with no write: the trap stays in `armed` until the runner answers. A hit or an `off`
@@ -3280,6 +3409,10 @@ and the game changes what the bot plays only through it:
   the queue or skips one playing (`Bot.stop()`, the `!skip` path), and puts a Slow Motion speed
   back; true when something was still in force. A pause someone made under the trap's stays, and
   counts as nothing in force.
+- `death(userId)`: a received DeathLink death makes the bot leave the voice channel that person
+  hears it in ("DeathLink and TrapLink"). `{applied: true, where: 'book' | 'music', line}`, or
+  `{applied: false, reason}` with `off` (voice traps off), `absent` or `busy` (Hitster holds the
+  voice, or the book refused the stop). The guild lock does not hold it back.
 - `restore(record)`: a persisted Slow Motion, armed again after a start, or put back at once when
   overdue.
 - `stop()`: lifts the trap pauses still in force, never a pause someone made under one, takes
@@ -3369,8 +3502,10 @@ over when they hit; a book's Slow Motion is kept as the binding's `speedRestore`
 `effectEnded` ends the effect it holds for that user, slot and kind, and only on the same id when
 both the effect and the notice carry one; a `speed: true` notice goes to `offSpeedBack` and never
 ends an effect, a Slow Motion pause included. It posts its line ("Intermission is over, the music
-plays again.") only for an effect it still holds, so one a Remote Control ended gets no second
-line, and a clip's line carries no runner words ("Commercial Break is over."). A speed's end is
+plays again.") only for an effect it still holds, so one a Remote Control ended gets no second line,
+except a Plex pause whose resume the player had not confirmed, kept as `rt.resumeRetry = {kind, id}`
+and matched by the same rule (`sameEffect`), whose retried end posts its line once ("Plex control");
+and a clip's line carries no runner words ("Commercial Break is over."). A speed's end is
 `putSpeedBack`'s own "Slow Motion is over." `rt.effect` lives in the runtime alone: a stop or
 `!restart` drops it, and the runner's `stop()` lifts the pause.
 
@@ -3410,14 +3545,18 @@ while either is off. `apMediaTrapClips` is read at each Commercial Break. The mi
 status row adds `fastForwards` and `remoteControls` (received, bought, used, available), `snacks`
 (received, spent, held), `snackBar` (price, trades, trades left), `holds` (Buffering's end and the
 checks it holds, its length while it waits for a credit, and each title's Rights Expired with its
-own), `armed` (each with when it would fizzle), `armedListening` (whether the slot's player
-listens through the bot now, by `takeArmed`'s own check), `effect` (the trap in force and its end,
+own), `armed` (each with when it would fizzle), `armedListening` (whether the slot's player listens
+through the bot now, or one of its armed traps has a Plex play to hit, by `takeArmed`'s own check),
+`armedListeningByTrap` (the same check for each armed trap, in armed order),
+`effect` (the trap in force and its end,
 `until` null for a clip) and `slowMotion`; `itemLines` prints only what applies, and no Snacks line
-for a seed made with `snack_bar_trades` 0 (one whose trades are used up keeps it). The armed traps
-read "Waiting to hit as soon as the bot can: Rewind from `Watcher`" while their player listens
-through the bot, and "Waiting for a listen through the bot: Rewind from `Watcher`" otherwise, a
-trap's own pause counting as no listen. `list` marks a row whose rights are out (`expiredUntil`)
-and puts the Buffering line under the counts of every page, an empty view's included.
+for a seed made with `snack_bar_trades` 0 (one whose trades are used up keeps it). Each armed trap
+reads under "Waiting to hit as soon as the bot can: Rewind from `Watcher`" when its
+`armedListeningByTrap` entry is true, and under "Waiting for a listen through the bot: Rewind from
+`Watcher`" otherwise, a line for each kind, a trap's own pause counting as no listen. A row without
+`armedListeningByTrap` reads all its traps by `armedListening`. `list` marks a row whose rights are
+out (`expiredUntil`) and puts the Buffering line under the counts of every page, an empty view's
+included.
 
 **Persistence.** Each field is in `apMediaStore.js` `BINDING_FIELDS` and shaped by
 `shapeBinding`; none is named like a token, secret or password, which the store drops.
@@ -3429,7 +3568,7 @@ and puts the Buffering line under the counts of every page, an empty view's incl
 | `holdUntil` | when the running Buffering window ends (ms), or null |
 | `holdMs` | Buffering's length waiting for the slot's next credit, at most 60 minutes |
 | `expired` | entry key to when its Rights Expired ends (ms) |
-| `armed` | `[{kind, at, from, told}]`: traps waiting for a listen, oldest first, at most 20; the one in flight stays here until the runner answers |
+| `armed` | `[{kind, at, from, told}]`: traps waiting for a listen, oldest first, at most 20; the one in flight stays here until the runner answers; one that came in through TrapLink adds `linked: true` and `link`, the other game's name for it (at most 60 characters), so it is never sent back out after a restart |
 | `speedRestore` | `{kind: 'speed', workId, previous, until}`: a book speed to put back, or null |
 | `ffUsed`, `rcUsed` | Fast Forwards and Remote Controls used |
 | `snackSpent`, `trades` | snacks spent and trades made at the Snack Bar |
@@ -3445,9 +3584,9 @@ known gaps under "Testing it"), unless the unlink kept the progress: then all of
 | Line | When |
 | ---- | ---- |
 | ⏩ `ZackPlex` got a Fast Forward from `Watcher`: `/apmedia ff` earns a title's next checkpoint. | a Fast Forward arrives; under `timesanity_strict` it ends "`/apmedia ff` counts 10 minutes of a title as heard."; `Archipelago` is the sender of a start item or a server `/send` (player 0) |
-| 📺 `ZackPlex` got a Remote Control from `Watcher`: it blocks the next trap. | a Remote Control arrives with no trap on |
+| 📺 `ZackPlex` got a Remote Control from `Watcher`: it blocks the next trap. | a Remote Control arrives with nothing to end or block: no trap on, or only an effect another Remote Control is ending (its play still read back, or earlier in the same batch), with no trap waiting for a listen |
 | 📺 `ZackPlex`: Remote Control blocked Rewind from `Watcher`. | one on hand meets a live trap, or one arrives with a trap waiting for a listen (the oldest not in flight) |
-| 📺 `ZackPlex`: Remote Control ended Buffering, 9 checks sent. | it ends a hold ("… ended Rights Expired on **Halloween (2018)**, 7 checks sent."), or an effect ("… ended Intermission.", "… ended Slow Motion.") |
+| 📺 `ZackPlex`: Remote Control ended Buffering, 9 checks sent. | it ends a hold ("… ended Rights Expired on **Halloween (2018)**, 7 checks sent."), or an effect ("… ended Intermission.", "… ended Slow Motion."), a Plex pause whose play the player did not confirm included (the pause's own end tries the play again and posts the trap's end line, "🎬 `ZackPlex`: Intermission is over, the Plex player plays again.") |
 | 📺 `ZackPlex` got a Remote Control from `Watcher`: Commercial Break was over already, so it blocks the next trap. | the effect ended as it came, or someone paused under its pause, and no armed trap is left to block; a bought one reads "📺 `ZackPlex`: Commercial Break was over already, so the Remote Control blocks the next trap." |
 | ⏳ `ZackPlex` got Buffering from `Watcher`: the checks of its next credit wait 15 minutes. | Buffering with no window running (30, 45, 60 for each more) |
 | ⏳ `ZackPlex` got Buffering from `Watcher`: its checks wait until HH:MM. | Buffering during a window |
@@ -3462,6 +3601,10 @@ known gaps under "Testing it"), unless the unlink kept the progress: then all of
 | 🐢 `ZackPlex`: Slow Motion is over. | a book's speed went back at its time, or at the next start when `apMediaEnabled` off had put it off past that time; a switch off reads "🐢 `ZackPlex`: Slow Motion ended: traps are off on this server." for `apMediaTraps` and "🐢 `ZackPlex`: Slow Motion ended: voice traps are off on this server." for `apMediaVoiceTraps`; `apMediaEnabled` off posts none |
 | 🎬 `ZackPlex`: Rewind from `Watcher` fizzled: no listen through the bot in 12 hours. | an armed trap's 12 hours ran out; a switch off, on arrival, while armed or as the runner acts, reads "…fizzled: traps are off on this server." or "…fizzled: voice traps are off on this server.", several in one line ("Rewind from `Watcher` and Intermission from `Watcher` fizzled: …") |
 | 🎬 `ZackPlex`: Rewind from `Watcher` fizzled: 20 traps already wait to hit. | a voice or book trap arrives while 20 wait on the slot: no burst place, no Remote Control, several in one line |
+| 🎬 `ZackPlex` got Rewind from `Watcher`: it hits during their next listen through the bot or their next Plex play, within 12 hours. | the waiting line of Commercial Break, Intermission, Rewind or Shuffle Mode on a slot whose `control` switch acts ("Plex control"); its fizzle reads "…fizzled: no listen through the bot or Plex play in 12 hours." |
+| ⛔ `ZackPlex`: the Plex stream of **Halloween (2018)** stopped: its rights expired. | with `stops` on, once Plex has answered Rights Expired's stop of the slot's own stream of that title; "… could not be stopped (HTTP_401)." when nothing stopped it, and no line for a stream that had ended or gone on to another title (`GONE`, `MOVED`) ("Plex control") |
+| 🎬 `ZackPlex` got Intermission from `Alice` through TrapLink (Stun Trap): it hits during their next listen through the bot, within 12 hours. | a playback trap that came in through TrapLink waits; its hit line has the same clause, and a Remote Control's block reads "📺 `ZackPlex`: Remote Control blocked Intermission from `Alice` (TrapLink)." ("DeathLink and TrapLink") |
+| ⏳ `ZackPlex` got Buffering from `Alice` through TrapLink (Freeze Trap): the checks of its next credit wait 15 minutes. | a freeze trap came in through TrapLink and took hold; during a window "…: its checks wait until HH:MM." |
 | 🍀 `ZackPlex` dodged Rewind from `Watcher`, Intermission from `Watcher` and Shuffle Mode from `Watcher`: at most 2 traps hit at once. | the burst cap's line alone: live traps past the first two of a batch, naming five and then "and N more" |
 | ⏩ `ZackPlex` spent a Fast Forward on **The Matrix (1999)**: 1 check sent. 1 Fast Forward left. | the reply to `/apmedia ff`; under `timesanity_strict` the span comes first ("…: From 45m to 55m counts as heard. 1 check sent. …") |
 | 🍿 `ZackPlex` bought a Fast Forward for 10 snacks: 5 snacks and 2 trades left. `/apmedia ff <title>` spends it. | the reply to a Snack Bar trade; "🍿 `ZackPlex` bought a Remote Control for 10 snacks: …" for the other item |
@@ -3906,6 +4049,482 @@ delete in Plex during the sync that made or adopted it) and the sync that makes 
 The two are playlists of the owner's account like any other, so `/apmedia yaml playlist:` suggests
 them to every builder (`pms.playlists()` reads with the owner's token), and a list made from one
 takes what it held then.
+
+### DeathLink and TrapLink
+
+Two of Archipelago's community tags, built on 2026-12-08 in the "DeathLink, TrapLink and Plex
+control" section of `helpers/apMediaGame.js`, with `helpers/apMediaLinks.js` for the words both
+sides share. The wire is the game client's ("Link tags and bounces" under "The game client"). A slot
+takes part only while its `deathlink` or `traplink` switch is on (`switchOn`), which every seed made
+before world 0.5.0 leaves off until the slot's player sets it. Each outcome is recorded in the
+command log ("Command log" under "Lifecycle and health").
+
+**Sittings** (`apMediaWatch.js`). Each pass of `runSessions` keeps a sitting per movie or episode
+session, keyed as its baseline (`<session>|<ratingKey>`):
+`{accountId, ratingKey, type, durationMs, clientId, showKey, sessionId, firstAt, seen, offsetMs, reachMs, playedMs, state, stillSince}`,
+`clientId` the player's machineIdentifier, `showKey` the show's rating key, `reachMs` the furthest
+offset seen, `playedMs` the forward steps the pass took as spans this sitting, and `stillSince` null
+while it plays and else the first pass that found it not playing. A new key hands `onSession` a
+start, `{accountId, ratingKey, type, clientId, showKey, sessionId, offsetMs, at}`. A sitting a pass
+no longer finds is deleted, and it becomes an end only when the last pass that read Plex was at most
+two polls and 5 s earlier (`END_FRESH_SLACK_MS`): after a longer gap nobody knows when it ended. An
+end is the sitting plus `endedAt`, `stillMs` and `stillLive`, another live sitting of the same
+account and title, as after a transcode restart. Starts and then ends go out after the pass's spans
+and jumps, each awaited and only warned when it throws, none once the watcher stops. `stop()` clears
+the sittings and the last read's time, so nothing ends across a restart, and `forget(accountId)`
+drops the account's. Each pass also keeps a `sessionSnapshot()` of every row it read, any type, with
+`firstAt`, the pass that first saw it, and `liveSessions(accountId)` hands out copies; a failed pass
+keeps the last lists, whose `at` ages them. Plex control reads those ("Plex control" below).
+
+**A walk-out** (`sessionEnded`, `armWalkouts`, `fireWalkout`). The watcher's `onEnd` runs
+`sessionEnded(end)` outside the queue. It returns unless the game runs, notes the end's session in
+`sessionEnds` (the last 50), and returns unless the end is a movie's or an episode's and no other
+sitting of that account and title is live. Its candidates are the crediting bindings of the
+session's consented account, as for a session event (on account 1 that is any player, the
+household's TVs included, as for credit), not duplicates, with an index and `deathlink` on, whose
+list holds the title as a movie or an episode; with none it returns before any Plex read. It reads
+the title's markers (`pms().markers`, a failure reading as none) for the first `credits` start and
+queues `armWalkouts` with the run it began in: `runGeneration`, which `begin()` and `halt()` each
+move on, so an end whose markers read or queued step outlasts a `!restart`, or `apMediaEnabled`
+turned off and on, arms and records nothing. `armWalkouts` records for each candidate the first that
+holds: `off` (no longer crediting, a duplicate, no index or the switch off); the title's status when
+it is not ready, read as `/apmedia list` reads it (`statusFor`: `classify` with the held ids counted
+as checked), so `locked`, `done` or `unknown`; `twin` (a walk-out already armed for that seed, one
+per room, since two watches can point at one room); `short` (`playedMs` under `WALKOUT_MIN_MS`, 5
+minutes); `finished` (`reachMs` plus one poll at or past the lower of 90% of the runtime and the
+credits start); `still` (the sitting was not playing at its last pass, however short the pause,
+`STILL_MAX_MS` being 0); `resumed` or `autoplay` from `recentStarts`; and `bot`, a stop the bot made
+of that stream. The first candidate that would otherwise arm takes the bot's note (`takeBotNote`
+through `botStopped`), once for the end, and every candidate of that end that would arm then records
+`bot`, so a paused, short or finished end of the title leaves the note to the stopped session's own
+end. `botStopped` tries its rules in order across all notes, newest first within each, a stop
+counting within `BOT_STOP_MS` (2 minutes) of the end's `endedAt`: the same account and session; the
+same player and title; the same account and title once the stopped session's own end has come
+(`sessionEnds`; a note naming no session waits for none). A `still` end takes the bot's pause of its
+own session, the same account and session at any age, once, and each of its `still` records carries
+`bot: true`. A candidate none of those holds arms a walk-out in `walkouts`, keyed
+`<binding key>|<entry key>`, with a timer of the seed's grace (`index.links.graceMs`, 10 minutes)
+through `trapTimers()`, unref'd, and records `armed`.
+
+`sessionStarted(start)` keeps the movie and episode starts of the last `AUTOPLAY_MS` (60 s) and one
+poll in `recentStarts`, and drops each walk-out a start ends: one of the same account and title
+(`resumed`), or an episode that ended at `AUTOPLAY_FROM` (75%) or more of its runtime when an
+episode of the same show starts on the same player within `AUTOPLAY_MS` of that end (`autoplay`).
+The arm step runs the same tests against `recentStarts` (a start at or after the end for `resumed`),
+so the order a pass delivers a start and an end in, and a slow markers read, change nothing. At the
+grace's end `fireWalkout` runs in the queue: `off` unless the binding still credits on the same seed
+with the switch on and its player's consented account is still the walk-out's; the title's status
+again (a history row or a check that finished it meanwhile records `done`); `resumed` when the
+entry's `rt.seen` stamp is later than the end's `endedAt`, which any hit on the title after the end
+sets, from another copy of it (another ratingKey with its guid), any player or a history row, while
+the walked-out session's own spans were stamped by its last poll, before the end; and then
+`deathOut` with `walkoutCause`. `halt()` drops every walk-out, every note of a bot stop and
+`sessionEnds`, and moves the run generation on, so a restart never sends a death for a stop before
+it. An unlink drops its binding's walk-outs, and `linkAccount` and `unlinkAccount` drop, as `off`,
+the person's walk-outs of an account that is no longer their consented one (`dropAccountWalkouts`;
+the owner's implicit account 1 and a shared account keep theirs).
+
+**A song lost in voice** (`app/bot.js`). `stop(cause = null)` records `stopCause`, `'skip'` or
+`'stop'` when the cause is one of those and null otherwise, and `stopPaused`, `isPaused` read before
+the stop unpauses the player, beside `stoppedEntry`, so the latest stop decides. Only
+`commands/skip.js` (after a `!skip N` has shifted its N-1 entries) and `commands/stop.js` (after it
+empties the queue) pass a cause, and the slash forms and the now-playing card's Skip and Stop run
+those same `process` functions. Hitster's stops, the trap runner's clip skip, a received death's
+leave, the shutdown, `!restart` and `!ulala` pass none, and the forced stops of `!seek`, of Rewind
+and Shuffle Mode's restart and of a new run's teardown touch neither field. Each run makes a
+`streamFailed` and a `closedPaused` and, just before its player, attaches a `stateChange` listener
+to its connection that sets `closedPaused` from `isPaused` when the connection enters Disconnected,
+kept as `this.closeWatch`. The run's Idle removes its own; the next run's teardown, which strips the
+old player's listeners so that its Idle never runs, removes the one left, since runs share a Ready
+connection. A run that returns before its player attaches none, and a connection without `on`, as
+the plain stand-ins of the other Bot tests, plays as before. `idleCut()` gives the Idle's `cut` and
+`paused`, read before `dispatcherFunc`: null for a natural end, a replay of the head
+(`seek.afterTrack` answers `replay`: a `!loop` entry, a `!seek`, Rewind and Shuffle Mode's restart)
+or a run whose `'error'` handler ran (`streamFailed` is set after that handler's `stopped()` return,
+so a stop made before the error keeps its cause); null too once a person has moved the bot, when the
+run's connection names another channel than the run's in `joinConfig.channelId`, since the cut would
+fall on the run's channel, whose listeners heard nothing after the move; after a stop, `stopCause`
+with `stopPaused`; else `kick`, with `closedPaused`, when the run's connection reads Disconnected
+with `closeCode` 4014 and the bot's own VoiceState in the guild's voice cache is there with
+`channelId` null; else null. `@discordjs/voice` writes each channel the gateway names for the bot
+into `joinConfig` (`addStatePacket`) and skips a null one, and `destroy()` leaves it alone, so a
+kick after a move reads as moved too; a connection without `joinConfig`, or with a null channel,
+reads as never moved.
+
+The kick rests on the libraries as installed. `@discordjs/voice` 0.19.0 reads a voice socket closed
+with 4014 as Disconnected with that code, and discord.js 14.26.4 keeps a member's VoiceState on a
+disconnect with its `channelId` set to null, dropping the entry only when the member leaves the
+guild or a guild payload brings a new voice list. Discord reports a person's move of the bot with
+the new channel and a dropped gateway session not at all, so neither reads as a kick, and a missing
+entry (a voice list rebuilt after a re-identify, or the bot gone from the guild) reads null. A
+Disconnected state without 4014 (`AdapterUnavailable`, or `EndpointRemoved` when a voice server
+update brings no endpoint), a drop that rejoins through Signalling and a download that stalled read
+null too. A paused player outlives a closed connection and goes Idle only at the next `!resume`, or
+when a trap's timed pause lifts, which is why the close itself notes `closedPaused`. A kick leaves
+the queue as before: the Idle moves it on, and the next song joins its requester's channel again.
+**Which of Discord's two reports of a disconnect comes first was never seen live**: should the
+socket's 4014 come before the gateway's update of the bot's voice state, the cache still names the
+run's channel at the Idle, and a person's disconnect sends nothing.
+
+At an Idle whose run's connection reads Disconnected, whatever the cut, the Bot records one
+command-log event, `voice-close` `{reason, closeCode, runChannelId, botChannelId, cut}`: `reason`
+the name `VoiceConnectionDisconnectReason` gives the state's reason (`WebSocketClose`,
+`AdapterUnavailable`, `EndpointRemoved`), `closeCode` or `'none'`, `botChannelId` the bot's cached
+`channelId`, `'left'` for a cached state naming no channel and `'none'` for no entry, and `cut` or
+`'none'`, since `recordEvent` drops null values; a kick after a hand move reads `left` with `cut`
+`none`. It is written before the early return of a stopped
+player whose run was superseded, which makes no `track-heard`. Nothing else logs the bot's own voice
+state, and voiceHealth's connection lines need `voiceHealthEnabled`. Phase 22 of `BUGTESTING.md`
+reads the event.
+
+**`onCut`** (`apMediaVoice.js`). `attach` takes `onCut` beside `onEvent` and exports `CUTS`,
+`['skip', 'stop', 'kick']`. Once a listen has passed every gate a voice credit passes
+(`apMediaVoiceCredit` on, a queue entry, not secret, a song some slot lists, some audio out, someone
+present at both ends), a `cut` in `CUTS` calls
+`onCut({cut, paused, whole, userIds, ratingKey, partId, artist, title, fromMs, toMs, heardMs, guildId, channelId, at})`,
+`whole` being the 85% test, in a try/catch that warns
+`Plex Media: a cut in voice could not be handled:`, and the credit event goes to `onEvent` as
+before. Voice deaths need `apMediaVoiceCredit` and no trap switch, as the walk-out needs none.
+
+**The voice cut in the game** (`voiceCut`). It runs outside the queue. Its candidates are the
+crediting bindings of `cut.userIds`, not duplicates, with an index, `cut.at` at or after
+`generated_at` and `deathlink` on, whose voice hits (`credit.hitsFor`, as a voice event finds them)
+include an album or a playlist part; with none it records nothing. A paused cut records `paused` for
+each, a whole one `finished`, and one made while Hitster holds the guild's voice
+(`voiceClaims().holder(guildId, {ignore: ['audiobook']})`) `hitster`. Otherwise `voiceCutQueued`
+takes them in the queue: `off` (the binding gone, no longer crediting or the switch off), then the
+status of the song's entries (`ready` when any reads ready, else `unknown`, `locked` or `done`),
+then one death per seed: the first ready candidate whose `deathOut` sends, the ones passed over
+recording `offline` or `gap`, and once one has sent, the rest `twin`. With `played` on, a song of a
+part another player's collect checked whole sends, as `/apmedia list` shows that part ready. A death
+a cut sent joins `voiceDeaths`, `{source, time, at}` with `source` the slot name the client sent and
+`time` what `sendDeath` answered, the last 20, each for `DEATH_GAP_MS` (10 minutes), and `halt()`
+empties it.
+
+Never a death, from the code: the locked-song autoskip (`Bot.skipLocked` takes songs off before any
+player exists), a song Plex refuses (`skipUnplayable`, no player), a stream that fails or stalls,
+the queue running out, a restart or shutdown (`app/utils.js` stops the game, which drops the voice
+listener, before `bot.stop()`), Hitster (its clips are secret, the music a clip replaces makes no
+Idle, and its stops pass no cause), a stop the bot makes for a trap or a received death, a replay, a
+song on no list, and a song nobody heard start (`startListeners` is read at the first Playing, so a
+song cut while still joining or downloading makes no Idle).
+
+**Sending** (`deathOut`). `deathOut(b, {cause, line, what})` needs the slot's client ready with
+`sendDeath` (else `offline`: no line, nothing kept for later) and no death sent by the slot within
+`DEATH_SEND_GAP_MS` (5 minutes, walk-outs and cuts together; else `gap`). It sends, sets
+`rt.deathSentAt`, posts the line through `announce()` and records `apmedia-death`
+`{direction: 'out', outcome: 'sent', what}`, `what` being `walkout`, `skip`, `stop` or `kick`. The
+causes are plain text from `helpers/apMediaLinks.js`, the slot and the title each cut to 80
+characters: `walkoutCause` gives "<slot> walked out of <title> at <clock>.", and `voiceCause`
+"<slot> lost <title> to a skip at <clock>.", "… to a stop at <clock>." or "… at <clock> when the bot
+was disconnected.", naming the slot that lost the title and never who cut it, since `!skip`, `!stop`
+and the card's buttons check no requester.
+
+**A death from the room** (`onDeath`, `takeDeath`, `applyDeath`). The client's `death` event queues
+`onDeath(rt, client, info)`, which acts only for the runtime's own client, on a crediting binding
+that is no duplicate, with an index and `deathlink` on. It drops as `own`, recorded as
+`apmedia-death` `{direction: 'in'}` with no line and no window, a `(source, time)` in `voiceDeaths`,
+a death one of the game's voice cuts sent, matched on the source as sent, so a skip never also makes
+the bot leave through any of the game's slots, friends' included, their Plex streams too. Then it
+cuts the source to one line of 100 characters at most (`links.plainText(source, SENDER_MAX)`), which
+the line, `linkSeen` and the records use, and chains the death, stamped with the run generation it
+arrived in, on its person's: `deathsByPerson` maps `<Discord id>|<seed>` (`personKey`) to
+`{until, chain}`, so every copy of a bounce reaching the person's slots in the room waits on one
+chain, and a death that arrives while another waits for Plex waits for that one's outcome. Each step
+(`takeDeath`) reads, in order: `off` for a death from an earlier run, one that arrived before a
+`!restart` or an `apMediaEnabled` off and on (nothing at all while the game is stopped); `seen` for
+a pair `linkSeen` holds, the game-level Map keyed the same way of the last 50 pairs each, deaths and
+linked playback traps alike; nothing recorded while the slot's DeathLink is off; `off` while
+`apMediaTraps` is off; `cooldown` while the person's `until` is in force, taking the pair; else
+`applyDeath` in the background, with the death's generation. Only a death that acted, or met the
+person's window, takes the pair, and only one that acted starts the window, so one bounce reaching
+two of a person's slots in one room, through one watch or two, acts once whichever the room reaches
+first, and a slot that found nothing to act on, or has the switch off, leaves it to the person's
+other slot. A runtime's `deathUntil` and `deathChain` read the person's record. `halt()` clears
+`linkSeen`, while `deathsByPerson` outlives it, so a `!restart` keeps the window, and unlinking a
+person's last slot on a seed drops their key and their window there (`forgetPerson`).
+
+`applyDeath` takes the slot's own Plex session started most recently (`deathSession` over
+`ownSessions`, "Plex control" below: the newest `firstAt`, then the higher `sessionKey`). With
+`stops` acting it stops that session (`plexStop`, the reason on screen `deathReason(source, cause)`,
+cut to 100: "DeathLink from <source>: <cause>" or "DeathLink from <source>."), and only a stop that
+worked counts as acting; with only `control` acting, a playing session whose player takes the
+Companion relay is paused (`plexPause`, the control's `pauseNow`) and stays paused. A `!restart` or
+`apMediaEnabled` turned off while Plex answered (the run generation moved on, or the game stopped)
+ends the death there, recorded `off`: no runner is made, no queue cleared, no window started and no
+line posted, and the `apmedia-plex` record keeps what Plex did. Then, with `apMediaVoiceTraps` on,
+the runner's `death(userId)`. In `serial()`, a death that acted sets the person's `until` 10 minutes
+on (`DEATH_GAP_MS`), takes the pair, posts one line naming what it did and records `applied` with
+`what` (`plex-stop`, `plex-pause`, `voice`, `book`); one that acted on nothing posts nothing, starts
+no window, takes no pair and records `nothing`, a stop Plex refused included, whose words ride only
+on a line something else gave, while a stream that had ended or gone on to another title (`GONE`,
+`MOVED`) adds no words at all. The voice part waits for Plex's answer: about 3 s when terminate
+lands at the first read-back, up to about 24 s when Plex is slow. A received death never drops
+strict heard progress, and its leave never sends a death, since its stop carries no cause.
+
+**The leave** (`death(userId)`, `apMediaTraps.js`). With `apMediaVoiceTraps` off it answers `off`. A
+book session in `starting`, `playing` or `paused`, whoever's, whose channel holds the person, not
+deafened, is stopped through `controlSession` with reason `generic`, which saves the place, destroys
+the book's own connection and starts no music queued behind it (a stop with no reason is `explicit`,
+which would), and the music queue is emptied, as `!stop` does for a book:
+`{applied: true, where: 'book', line: 'the audiobook stopped, its place kept, and the bot left voice'}`,
+or the book's refusal. Otherwise music in `bot.voiceChannel` that plays, is paused or still loads
+its first track (`!stop`'s gate: `isPlaying`, or a queue), with the person among `voiceListeners`:
+Hitster's claim on the guild answers `busy`, else `songQueue = []` and `bot.stop()` with no cause,
+as `!stop` does: `{applied: true, where: 'music', line: 'the bot left voice, its queue cleared'}`.
+Anything else is `absent`. The guild lock does not hold a death back: a trap's pause in force there
+ends as `gone`, a Commercial Break clip waiting in the queue goes with it (its effect ends at its
+next 15-second look), and a Slow Motion speed goes back at its own time. `Bot.stop()` destroys the
+connection and stops the player; its Idle finds the queue empty and `playbackCompletion` clears
+`voiceChannel`, and a run still joining or downloading takes the stop in `superseded()`, so no
+player is made. Keeping the queue through a death would need a new Bot method, and was left out.
+
+**TrapLink out** (`sendTrapLinks`). `takeItems` collects the kinds whose hit gave a line (a
+Buffering or a Rights Expired that took hold) and, after `writeTrapState`, hands them to
+`sendTrapLinks(b, rt, kinds)`; `afterApply` hands it the kind of a trap that hit, unless that trap
+came in linked, so two TrapLink games never bounce one between them. Nothing goes out while
+`traplink` is off. The first kind of a call goes out when `TRAPLINK_OUT_GAP_MS` (a minute) has
+passed since the slot's last (`rt.trapLinkSentAt`), through `sendTrapLink(TRAP_LINK_OUT[kind])` on a
+ready client (`sent`, else `offline`), and every other kind of the call records `linkgap`, so a
+reconnect over many items bounces once. A blocked, dodged or fizzled trap never fired, so it never
+goes out.
+
+**TrapLink in** (`onTrapLink`). The client's `traplink` event queues `onTrapLink(rt, client, info)`,
+which takes the source as `plainText(source, 100)` and the name as `plainText(trapName, 60)`
+(`TRAP_NAME_MAX`), each once, on one line and cut between code points, for its lines, `linkSeen`,
+the records and the armed trap alike. The name maps through `trapLinkKind` (`linkWord`: lower case,
+letters only, a trailing `trap` dropped, looked up in `TRAP_LINK_IN`, a table with no prototype, so
+`constructor` finds nothing), and a name nothing maps reads `commercial_break`. Its drops post
+nothing and record
+`apmedia-traplink` `{direction: 'in'}`, in this order: `switch` (TrapLink off), `uncredited`,
+`duplicate`, `undecided` (a retried stale slot's `adopt`), `seen` (`linkSeen`, playback kinds only),
+`off` (`apMediaTraps`), `gap` (before `rt.trapLinkUntil`), and for a playback kind `voice`
+(`apMediaVoiceTraps` off) and `full` (3 linked traps armed, `LINKED_MAX`, or 20 armed in all). Past
+them `rt.trapLinkUntil` moves 5 minutes on (`TRAPLINK_GAP_MS`), and a Remote Control on hand
+(`usefulOf(b, rt.counts).remoteControl.available`) blocks the trap: `rcUsed` plus one, the blocked
+line with " (TrapLink)", `blocked`. So a linked trap its gates drop spends no Remote Control and
+starts no gap. A Buffering then takes hold at arrival, as an item Buffering does in `takeItems`,
+needing neither `apMediaVoiceTraps` nor room under the two caps: `trapHits` on a `trapState(b)` copy
+with ` through TrapLink (<name>)` after the sender (`via`), then `writeTrapState` and `armHolds`,
+recording `held`. It never goes back out, and from there it is an ordinary Buffering, which
+`holdsFor`, `holdsDue`, a Remote Control and `sweepTraps` end. A playback kind is armed as
+`{kind, at, from: source, told: false, linked: true, link: name}`, records `armed` and is tried at
+once (`tryArmed`); from there it is an ordinary playback trap whose waiting and hit lines carry the
+same clause. The store keeps `linked` and `link` (`armedList`, which cuts `link` to 60 code points
+and `from` to 100 with `charsOf`), so a restart never bounces it out when it hits.
+
+**What lives where.** The game keeps `walkouts`, `botStops` (the stops and pauses the bot made on
+Plex players, the last 50; a stop counts for 2 minutes, and a pause until its own session's paused
+end takes it; a stop answered `GONE` or `MOVED` with nothing sent, or a death's pause answered
+`GONE` or `NOT_PLAYING`, takes its own note back with `takeBackNote` unless an end took it already),
+`sessionEnds`, `recentStarts`, `linkSeen`, `deathsByPerson`, `voiceDeaths` and `runGeneration` in
+module memory, and each runtime holds `deathSentAt`, `trapLinkUntil` and `trapLinkSentAt`, so a
+`!restart` keeps the windows, cooldowns and gaps and a stop and start of the bot drops them. A death
+that arrives while the bot is down is lost: the room keeps no bounce.
+
+**Known, and left.** A title paused when its session ends sends no death however short the pause:
+`STILL_MAX_MS` stays 0 until Phase 22 measures how soon Plex drops a paused session. The order of
+Discord's two reports of a disconnect, a hand disconnect that reaches the connection with another
+reason, and a move by hand that rejoins through Connecting were not seen live; a wait of a few
+seconds for the bot's own voice state, or a kick read without the 4014, is built only if Phase 22's
+`voice-close` events show a hand disconnect sending nothing. After a person moves the bot, the songs
+it plays on there still credit the listeners of the channel it started in (a wave 1 rule), and a
+received death for a player who stayed there still makes it leave, since `death` reads
+`bot.voiceChannel`, the run's channel. A bot stop's match by title also needs the same account, so a
+friend's stream of that title ending within 2 minutes is no bot stop. A pause note marks its
+session's paused end however that end came, so a trap's pause that the person resumed, then a pause
+and a stop of their own, still records `bot: true`. Any hit on the title in the grace counts as
+picked up again, a history row of an earlier play that Plex reports late among them (an offline
+mobile view, a backfill at a reconnect). One linked playback trap reaching two of a person's slots
+in one room is taken by the slot the room reaches first, before that slot's gap, voice and cap
+tests, so a trap those tests drop arms on neither. Two of the owner's slots in one room have no live
+step before the throwaway-seed test of world 0.5.0. Of the outgoing names, no TrapLink receiver in
+the frozen 0.6.8 install takes Teleport Trap or Slow Trap, and Super Mario World 2.1.1 sends only
+its own six trap names: Ice Trap comes in as Buffering, Stun Trap as Intermission, Literature Trap
+as Commercial Break, Reverse Trap as Shuffle Mode, and Timer Trap and Thwimp Trap as the default
+Commercial Break. Super Mario World sends its deaths with an empty cause. A sender made only of
+U+200B or U+2060, zero-width characters `plainText` keeps, is not blank to the client: its death or
+linked trap acts like any other, and the game's lines, and a death's reason on the Plex screen, show
+that sender as an empty-looking name (owner, 2026-12-09).
+
+### Plex control (`helpers/apMediaPlexControl.js`)
+
+The `control` and `stops` switches let a slot's traps and the room's deaths reach the slot's own
+Plex player, built on 2026-12-08, the bot's first commands to Plex players. `plexOn(b, need)` holds
+while `apMediaTraps` is on, `apMediaPlexControl` is not false, `ownerTokenSet()` holds and the
+switch is on; each feature asks it when it acts, so a stored switch whose need fails later does
+nothing. Every request goes out with `homeOwnerToken` alone (the Companion relay takes the owner's
+token and terminate the server admin's, one account here), never `token`.
+
+**The target** (`plexRows`, `ownSessions`, `plexTarget`). Only a session that is the slot's own: a
+row of `watcher.liveSessions` for the slot's consented account, fresh within two session polls plus
+5 seconds (`sessionFreshMs`), whose title is on the slot's list (`plexRows` adds `entryKey` and
+`title` through `credit.hitsFor`), and on account 1 only on a player whose machineIdentifier
+`apMediaPlexOwnPlayers` lists, since the household's TVs share that account. A title not on the list
+is never touched, whoever plays it. The game API's `plexSessions(key)` gives the account's rows with
+those fields. `plexTarget(b, kind)` answers for the four Plex traps (`PLEX_TRAPS`: Commercial Break,
+Intermission, Rewind, Shuffle Mode) with `control` acting: of the slot's own playing sessions,
+movies and episodes before tracks, the first whose player takes the trap (`canApply`), as
+`{where: 'plex', guildId: 'plex:<machineIdentifier>', session}`, else null. `takeArmed` asks it for
+the oldest armed trap before the runner's `listeningOf`, so the Plex player goes first when both
+play; when that trap has nowhere to hit (a Slow Motion while nobody listens through the bot, say),
+the oldest armed trap behind it that `plexTarget` can place goes to the Plex player, and armed order
+holds otherwise, a trap the runner answers busy holding the ones behind it.
+`armedListeningByTrap`, behind the status's waiting lines, reads for each armed trap whether
+`plexTarget` can place it (`armedListening` is true when any can). Slow Motion and Buffering never
+reach Plex.
+
+**Where the game calls it.** The control is made on first use from `deps.plexControl` (an object, or
+a factory as `trapRunner` is), else
+`createPlexControl({pms, now, timers: trapTimers(), logger, onEnd: effectEnded, random})`; one that
+cannot load warns once, and Plex control stays off until `halt()`. `armedPass` hands a Plex target
+to `apply(kind, {session, userId, slot})`, a pause noted first with `noteBotPause`, and records
+`apmedia-plex` `{slot, action, product, outcome, code}`, `action` the trap's kind and `outcome`
+`applied` or the reason; the answer goes to `afterApply` as the runner's does, and a pause becomes
+`rt.effect = {kind, until, id, plex: true}`. A Remote Control ends it through the control's
+`end(userId)` when the runner's `end` found nothing; `end` answers `'retry'` when the player did not
+confirm the play, the pause's own end armed again to try it (true when another of the person's
+pauses did play again). The game counts `'retry'` as ended: the line reads "📺 `<slot>`: Remote
+Control ended <Trap>.", the Remote Control stays spent and `rt.effect` is cleared, so the status,
+`effectOn`, the next Remote Control and the traps waiting behind it see the trap ended. While that
+pause is still the effect in force at the Remote Control's step (a trap that hits during the
+read-back with no effect of its own leaves it so, `remoteEnding`), the runtime also keeps
+`rt.resumeRetry = {kind, id}`, and the retried end's notice, matched by `sameEffect` as
+`effectEnded` matches an effect, posts the trap's end line once (owner, 2026-12-09); that line, a
+new effect for the slot (`startEffect`) and `forgetTraps` (a halt, an unlink, `startOver`, a
+reconcile that drops the runtime) drop it. `control` turned off ends a Plex pause the game still
+holds in force (`endPlexEffect`), and the control's
+`onEnd` reaches `effectEnded`, so a pause's own end reads "🎬 `<slot>`: Commercial Break is over, the
+Plex player plays again." A `session` credit event of an account tries the armed traps of the slots
+with `control` acting on it, and `waitLine` and `fizzleArmed` name the Plex play for the four traps
+then. With `stops` acting, a Rights Expired that took hold in `takeItems` stops each of the slot's
+own playing or paused sessions of the title it took (`expiredStops`), the reason on screen "Your
+rights to <title> expired.", and posts its line once Plex answers, none for a stream that had ended
+or gone on to another title (`GONE`, `MOVED`), sent or not. `plexStop` notes the stop with
+`noteBotStop` first and records `apmedia-plex` with `action` `stop` (`stopped` or `failed`), and
+`plexPause` notes `noteBotPause` and records `pause`, each record keeping what Plex answered (its
+outcome and code, never `sent`). A stop answered `GONE` or `MOVED` with nothing sent (`sent` not
+true; an answer without the field counts as nothing sent) takes that note back (`takeBackNote`: that
+exact note, unless an end took it already), and so does a death's pause answered `GONE` or
+`NOT_PLAYING`, also when its read-back found the session gone after the pause went out. That
+session's own end then reads as the person's: after a stop its walk-out can arm, and after a pause
+that note no longer marks a `still` record of it `bot: true`. Every other stop keeps its note
+(owner, 2026-12-09), a `MOVED` after a terminate went out among them: the title the player went on
+from then ends as `bot`, so no walk-out arms for it. `halt()` calls the control's `stop()`
+(`stopPlexControl`) and returns its promise, settled once the control's own has (a rejection only
+logged), or at once with no control made; the module's `stop()` returns `halt()`'s ("Stop and
+`!restart`" under "Lifecycle and health").
+
+**What a player takes** (`capability`, `PLAYERS`). The Companion relay (pause, play, seek, stop) for
+a session whose player is on the server's network (`Player.local`, or `Session.location` `lan`), has
+a machineIdentifier and is in `PLAYERS`: `Plex HTPC`, `Plex for Roku`, a product starting
+`Plex for Xbox`, or `Plex for LG` and `Plex for Samsung` with a version in the 5.94 line; and is not
+distrusted. Terminate for every session. The table is what was reported to take a relayed command,
+and no player has taken one from the bot yet.
+
+**A trap** (`apply`). One effect per machineIdentifier: a trap for a player that has one answers
+`busy`. It reads the session list first, and a session that is not playing (or buffering), or is
+gone, answers `absent`, so the trap waits and a pause someone made stays theirs; a list that cannot
+be read answers `busy`. Every read finds the session's stream on the session's player (`streamOf`)
+by `Session.id`, else `sessionKey`, whatever title it plays now, and with neither by the same title
+there, and takes it as the session's own row (`rowOf`) only while it plays the session's ratingKey,
+since a Companion command reaches whatever the player plays now and Plex may keep a `Session.id` or
+`sessionKey` on the next title. A pause sends `pause` and reads it back; done, it holds for 30 or
+60 s from
+the command (`PAUSES`), with the words "the Plex player pauses for 30 seconds" or "the Plex player
+pauses for 60 seconds", an id from the module's own counter, starting at 1,000,000,000 so it never
+meets the runner's, and a timer. At its end the session is read: gone or stopped ends it `gone`
+("the Plex stream ended"), playing `early` ("someone resumed the Plex player early"), and still
+paused gets `play` and its read-back, `done` ("the Plex player plays again") or `paused` ("the Plex
+player did not take the resume, so it stays paused"). Rewind sends `seekTo` 5 minutes before the
+estimated offset (`BACK_MS`, at least 0), the offset Plex reported plus the time since that read,
+and Shuffle Mode to a random whole second at least `SHUFFLE_BACK_MIN_MS` (a minute) back, or 0 under
+2 minutes in, never forward; a seek has landed once the offset read back is nearer its target than
+the point it left. Its words are "the Plex player goes back 5 minutes", "the Plex player goes back
+to the start" or "the Plex player jumps back to <h:mm:ss>". A command not read back done answers
+`busy`, and so does a pause whose command a `stop()` overtook: `stop()` lifts it once PMS has
+answered the pause, its read-back then counting as done with no second play and no miss, and a
+pause answered after `stop()` lifts itself once read back. A seek read back landed is a hit whenever
+`stop()` came, since a `busy` answer would keep the trap armed to move the player again after the
+next start; one that did not land answers `busy` after a `stop()`, and else `absent` when its
+session went away. The game keeps a `busy` trap armed, as it does when the runner stops mid-apply.
+
+**Read-back and distrust.** PMS relays a Companion command, and its answer can come while the
+command never reached the player, or time out while the player acted, so every command is read back
+from the session list 3 s after it and again 5 s later (`CONFIRM_AFTER_MS`): done once the row shows
+it, gone once the session is not listed, undone when the last read that answered showed it so. With
+no read answering, a 2xx counts as done and anything else as unknown, and neither counts against the
+player. Two undone commands in a row mark its machineIdentifier untrusted for 6 hours
+(`DISTRUST_MS`), with one warning in the bot log, "Plex Media: the Plex player <title> (<product>)
+did not act on 2 commands in a row, so the bot sends it none for 6 hours."; a command read back done
+clears the count.
+
+**A death's pause, and a stop.** `pauseNow(session)` needs the Companion relay (`NO_COMPANION`) and
+reads the session list first, as a trap does: only the session's own row while it plays or buffers
+is paused, and otherwise nothing is sent, the answer `GONE` for a session not listed, `NOT_PLAYING`
+for one paused or stopped, or the read's own code (`UNREACHABLE`, `TIMEOUT`, `HTTP_<status>`). A
+trap's pause in force reads paused, so the death leaves it to the trap, whose end plays the player
+again; a trap's pause still on its way, read playing, is quietly settled so its end never lifts the
+death's. Then it sends `pause` and reads it back: `{paused: true}`, or `GONE`, `UNCONFIRMED` or the
+command's own code.
+`stopStream(session, {reason})` tries terminate before the Companion stop, with the reason cut to
+100 code points, and reads the session list before terminate (owner, 2026-12-09): the stream, found
+by `streamOf` whatever title it plays now, answers `GONE` when it is not listed or reads `stopped`,
+and `MOVED` when it plays another title, both with nothing sent, and a list that cannot be read lets
+terminate go all the same. A session without `Session.id` skips that read and terminate
+(`NO_SESSION_ID`), and so does every stop after a refusal (its code). Any answer to terminate but a
+refusal or a request never sent is read back from the session list at +3 s and +8 s by `streamOf`:
+stopped or gone counts as stopped (with no read answering, a 2xx counts), else its code stands,
+`UNCONFIRMED` for a 2xx. A 401 or 403 turns terminate off for the process, with one warning in the
+bot log: "Plex Media: Plex refused to stop a stream (HTTP_401), which needs Plex Pass on the server
+owner's account. Until the bot restarts, a Plex stop goes to the player's remote control alone."
+When terminate did not stop it, a stream its read-back last found on another title answers `MOVED`,
+and a player that takes no Companion relay answers with terminate's code. Otherwise the Companion
+stop goes only once a read of the session list finds the stream still on the session's own title,
+terminate's read-back finding it so counting as that read, and so does the read before a terminate
+refused or never sent, when that read answered: a list that cannot be read sends nothing and keeps
+terminate's code, a stream gone or `stopped` answers `GONE` when no terminate went out and stopped
+(`how: 'terminate'`) when one did, and a stream on another title answers `MOVED`; else `stop` and
+its read-back by `streamOf` follow. The answer is
+`{stopped, how: 'terminate' | 'companion' | null, code, sent}`, `code` saying why when nothing
+stopped it, and `sent` whether a stop went out (owner, 2026-12-09): true once a terminate went out
+that Plex did not refuse (any answer but a 401, a 403 or a request never sent, so a `TIMEOUT`, an
+`UNREACHABLE` or a 5xx counts) or a Companion stop went out (any answer but one never sent), and so
+whenever `stopped` is; false with `GONE`, which comes only before anything went out; and with
+`MOVED` true only when terminate's read-back, or for a Companion player the read after read-backs
+that never answered, found the other title. The game's stop line then reads "… could not be stopped
+(`<code>`)", none for `GONE` or `MOVED`.
+
+**The calls** (`apMediaPlex.js`). `companion(cmd, {target, type, params, timeoutMs = 3000})` sends
+GET `/player/playback/<cmd>?type=<video|music>&commandID=<n>[&offset=<ms>]`, `type` `music` for a
+track and `video` otherwise, with `X-Plex-Target-Client-Identifier: <machineIdentifier>`,
+`X-Plex-Token` (`homeOwnerToken`), `X-Plex-Client-Identifier: plex-discord-bot-apmedia` and
+`X-Plex-Product: Plex Discord Bot`; `commandID` is one counter for the process, and a call refused
+before sending takes none. `terminate(sessionId, reason, {timeoutMs = 5000})` sends GET
+`/status/sessions/terminate?sessionId=<Session.id>&reason=<text>`, the reason URL-encoded as one
+query value, with the same headers but the target. Both go through `ownerSettings()`, cancel the
+answer's body unread and never throw: `{ok, status, code}`, `code` being `NO_TARGET`,
+`NO_SESSION_ID`, `NO_OWNER_TOKEN` or `NO_HOST` with nothing sent, `TIMEOUT`, `UNREACHABLE` or
+`HTTP_<status>`, none of them carrying a token.
+
+**Known, and left.** Which apps take the relayed commands, and the exact `Player.product` and
+`version` they report, are not verified: Phase 22 of `BUGTESTING.md` settles them, and `control`'s
+help names the table's players until then. The LG and Samsung apps take the relay only in their 5.94
+line, so a newer app that takes it would need the version test widened. Someone who resumes during a
+trap's pause and pauses again before its end is resumed at the end, since Plex shows no count of
+pauses. A friend's remote stream is never paused or moved, only stopped, since the relay needs a
+local player. When the read before terminate fails, terminate still goes out on the snapshot's
+`Session.id`, so should Plex keep a `Session.id` on the next title (not seen), it would end that
+one. A quit while a pause trap's command still waits for PMS's answer (3 s at most) leaves the
+player paused: that pause lifts itself only once read back, 3 s or more after the answer, and the
+quit waits only for the lifts it started. A death during a trap's Plex pause leaves that pause to
+the trap, whose end plays the player again. A trap that hits in the bot's voice, or on another of
+the slot's Plex players (the paused one takes none, `plexTarget`), while a trap's Plex pause is in
+force takes that pause out of the game's view, since the game holds one trap in force per slot
+(`startEffect`): `/apmedia status` stops showing it, its end posts no line, a Remote Control never
+reaches it (it ends what else is on, or blocks the next trap), and turning `control` off no longer
+ends it (`endPlexEffect`), while the Plex player still plays again at the pause's end (owner,
+2026-12-09, left as built).
 
 ### `/apmedia` and its buttons
 
@@ -4675,8 +5294,9 @@ its 0.6.8 build, so a later Archipelago could change them unnoticed until they a
 **Boot.** On `clientReady`, after `startArchipelagoMonitor` and `bot.books.start()`, each in its own
 try/catch, `app/music.js` calls `apMediaGame.start({ discord: client, bot })`. It keeps the client
 and the bot even while `apMediaEnabled` is off, and binds `configStore.onChange` once per process
-(see "Plex Media settings"). Running, it subscribes to `onWatchChange`, starts the watcher,
-attaches voice, books and the trap listeners (`will play` and the book engine's changes), builds a
+(see "Plex Media settings"). Running, it subscribes to `onWatchChange`, starts the watcher (with the
+walk-out's `onSession` and `onEnd`), attaches voice (with `onCut`), books and the trap listeners
+(`will play` and the book engine's changes), builds a
 client for every `active` or `refused` binding, runs the start sweep (holds that ran out while it
 was down end with their checks, a Slow Motion speed goes back or is handed to the runner again,
 and the armed traps are tried), runs again each removal of Plex playlists that Plex refused
@@ -4686,20 +5306,37 @@ the playlist cache, and logs `Plex Media started.`.
 
 **Stop and `!restart`.** `app/utils.js` `stop()` calls `apMediaGame.stop()` after the monitor's
 detach and before `restartHandoff.endAll`: the watcher, the voice and book listeners and every game
-client stop, the trap timers and the Plex playlists' timers go, the trap runner's `stop()` lifts
-its pauses (never one someone made under them) and takes its queued clips off without a line, and
-lines not yet posted are held. Holds, armed traps, a Slow Motion speed and a polite exit live on
-the binding and come back with the next start, and so do the Plex playlists' ids.
-Turning `apMediaEnabled` off halts the same way, after `speedsBackForOff` has put the Slow Motion
-speeds still pending back. `bot.books.shutdown()` runs first in `stop()`, and `apMediaBooks`'
-detach delivers the steps the engine closed during it, so on a `!restart`, which keeps the
-process, listening up to the shutdown is still credited: banked provisionally, since the game
-clients are gone by the time it lands, and announced at the slot's first `items` after the
-restart. `!restart` then runs `start()` again in the same process.
-Bindings live in the store, and the slot indexes, the watcher and the announcement buffers in
-module memory, so all of that survives; each game client reconnects, its join and leave lines
-hidden by the tag. Held lines go out through the next Discord client if it comes within 5 minutes
-(`HOLD_MS`), at most 200 per channel; older ones are dropped with a warning.
+client stop, the trap timers and the Plex playlists' timers go, the trap runner's `stop()` lifts its
+pauses (never one someone made under them) and takes its queued clips off without a line, the
+walk-outs waiting out their grace, the notes of the bot's own Plex stops, the sessions whose end
+came, the voice deaths and `linkSeen` go, the run generation moves on, so an end the halt overtook,
+or a received death that came before it, waiting for Plex or on its person's chain, acts in no later
+run, the Plex control's `stop()` lifts the pauses it made on Plex players, a pause whose command PMS
+has answered among them while its read-back is still to come, and lines not yet posted are held.
+`apMediaGame.stop()` returns a promise that settles once those lifting plays have answered
+or met the 3 s Companion timeout each is sent with, at once with nothing to lift, and never rejects;
+`stop()` hands it back, and the `SIGINT` and `SIGTERM` handler (Ctrl+C, or `scripts/stop-bot.ps1`,
+which asks over the single-instance pipe and stops the process outright after 10 s) waits for it,
+3 s at most (`QUIT_WAIT_MS`), then 500 ms more (`EXIT_DELAY_MS`), with nothing to lift too, before
+`process.exit(0)`, so a quit exits within 3.5 s; `!restart` and the login retry leave it alone. An
+exit straight after a lifting play's fetch aborted on Windows on the libuv assertion `loginFailed`'s
+comment describes, with 0xC0000409 instead of 0, in 26 quits of 26 measured on 2026-12-09. A 100 ms
+wait still let 2 quits of 438 abort, and 3 of 100 with six quitting at once; with 500 ms (owner,
+2026-12-09) 595 quits of 595 exited with 0, 200 of them with six at once; the 520 timed exited
+515 to 635 ms after the quit. The full suite's load is not measured at 500 ms. The received deaths'
+windows and chains live in `deathsByPerson` and the TrapLink gaps in the runtimes, all of which a
+`!restart` keeps.
+Holds, armed traps, a Slow Motion speed and a polite exit live on the binding and come back with the
+next start, and so do the Plex playlists' ids. Turning `apMediaEnabled` off halts the same way,
+after `speedsBackForOff` has put the Slow Motion speeds still pending back. `bot.books.shutdown()`
+runs first in `stop()`, and `apMediaBooks`' detach delivers the steps the engine closed during it,
+so on a `!restart`, which keeps the process, listening up to the shutdown is still credited: banked
+provisionally, since the game clients are gone by the time it lands, and announced at the slot's
+first `items` after the restart. `!restart` then runs `start()` again in the same process. Bindings
+live in the store, and the slot indexes, the watcher and the announcement buffers in module memory,
+so all of that survives; each game client reconnects, its join and leave lines hidden by the tag.
+Held lines go out through the next Discord client if it comes within 5 minutes (`HOLD_MS`), at most
+200 per channel; older ones are dropped with a warning.
 
 **Health** (`helpers/healthCheck.js` `checkApMedia()` → `apMediaGame.health()`, shown as
 `ApMedia:` by `!diag` and the 15-minute check):
@@ -4751,22 +5388,40 @@ titles) for each slot that picked up what an unlink kept, `apmedia-leave`
 (`{slot, step, title?, sent?, held?}`, `step` being `start`, `title`, `stop` or `done`, and a
 `title` step carrying the title's name and its sent and held checks) for each step of a polite
 exit, and `apmedia-lists` (`{slot, watch, listen, outcome, code}`, `outcome` being `synced`,
-`failed`, `held` or `removed`) for each answer of a Plex playlists sync. Its bot-log lines start
-with `Plex Media`, and the waiting-on scout logs only its count there. The command log writes
-`[waiting-on marks not logged]` in place of each reply line that shows a mark (a line holding 🔑
-and ` key item`, in content and in embed titles and descriptions), since the day files keep a slash
+`failed`, `held` or `removed`) for each answer of a Plex playlists sync. DeathLink, TrapLink and
+Plex control add `apmedia-walkout` (`{slot, title, reachMs, durationMs, playedMs, outcome}`:
+`armed`, `sent`, `gap` or `offline`, or why none was armed or went: `off`, `locked`, `done`,
+`unknown`, `twin`, `short`, `finished`, `still`, with `bot: true` after a pause the bot made,
+`resumed`, `autoplay` or `bot`), `apmedia-voicecut` (`{slot, title, cut, heardMs, outcome}`, one per
+candidate slot: `sent`, `twin`, `gap`, `offline`, `off`, `unknown`, `locked`, `done`, `paused`,
+`finished` or `hitster`), `apmedia-death` (`{slot, direction, from, outcome, what}`: out, `sent`
+with `what` `walkout`, `skip`, `stop` or `kick`; in, `applied` with `what` listing `plex-stop`,
+`plex-pause`, `voice` and `book`, or `nothing`, `cooldown` (inside the person's window in that
+room), `seen`, `own` or `off`, the last also for a death whose Plex part a stop or `!restart`
+overtook, and for one that came before either and waited on its person's chain; `from` is the
+sender, cut to 100),
+`apmedia-traplink` (`{slot, direction, trap, name, from, outcome}`: out, `sent`, `linkgap` or
+`offline`; in, `armed`, `held` or `blocked`, or the drop, `switch`, `uncredited`, `duplicate`,
+`undecided`, `seen`, `off`, `gap`, `voice` or `full`) and `apmedia-plex`
+(`{slot, action, product, outcome, code}`: a Plex trap's kind with `applied` or the control's
+reason, `stop` with `stopped` or `failed`, `pause` with `paused` or `failed`). Its bot-log lines
+start with `Plex Media`, and the waiting-on scout logs only its count there. The command log writes
+`[waiting-on marks not logged]` in place of each reply line that shows a mark (a line holding 🔑 and
+` key item`, in content and in embed titles and descriptions), since the day files keep a slash
 command's first reply and every page turn with no end date and the scout is kept in memory only.
 `app/bot.js` writes `track-locked` (`{count, songs, slots, playlists}`), one per stretch of locked
-songs skipped in voice, beside one bot-log line holding the stretch's channel line.
+songs skipped in voice, beside one bot-log line holding the stretch's channel line, and
+`voice-close` (`{reason, closeCode, runChannelId, botChannelId, cut}`) at a music player's Idle
+whose connection reads Disconnected ("DeathLink and TrapLink").
 
 ### Files and stores
 
 | File | Role |
 | ---- | ---- |
-| `data/apmedia_slots.json` | Bindings, with their `pending`, `banked` and `held` checks, a strict slot's `heard` ranges, the `told` marks of the 🚧 and 🔒 lines ("Gap lines and locked lines"), the slot's `switches`, the item cursor, holds, armed traps, Slow Motion restore and items spent and bought ("Items and traps"), the checks the slot earned itself (`own`, `ownNoted`, and `ownSeed` and `ownAt`, the seed and the last credit `own` is in step with: "Own checks and collected titles"), a polite exit under way (`leave`, with the seed it started on) and the ids of its Plex playlists (`plexLists`). Durable (fsync before the rename, an hourly `.bak`), since those checks exist nowhere else once their history row is marked seen. Compact JSON. Overridable with `PLEXBOT_APMEDIA_SLOTS_FILE`. |
+| `data/apmedia_slots.json` | Bindings, with their `pending`, `banked` and `held` checks, a strict slot's `heard` ranges, the `told` marks of the 🚧 and 🔒 lines ("Gap lines and locked lines"), the slot's `switches`, the item cursor, holds, armed traps (a trap that came in through TrapLink keeps that mark and its name), Slow Motion restore and items spent and bought ("Items and traps"), the checks the slot earned itself (`own`, `ownNoted`, and `ownSeed` and `ownAt`, the seed and the last credit `own` is in step with: "Own checks and collected titles"), a polite exit under way (`leave`, with the seed it started on) and the ids of its Plex playlists (`plexLists`). Durable (fsync before the rename, an hourly `.bak`), since those checks exist nowhere else once their history row is marked seen. Compact JSON. Overridable with `PLEXBOT_APMEDIA_SLOTS_FILE`. |
 | `data/apmedia_accounts.json` | Plex account links and consent, by Discord user id. Durable, with a `.bak`. Overridable with `PLEXBOT_APMEDIA_ACCOUNTS_FILE`. |
 | `data/apmedia_marks.json` | Per Plex account: the newest `viewedAt` read, and the history keys already seen inside the 7-day window. Removed when the account's last link goes. Not durable: a lost mark only re-reads history from the seed's start, and the dedupe makes that free. Overridable with `PLEXBOT_APMEDIA_MARKS_FILE`. |
-| `data/apmedia_archive.json` | The progress an unlink kept ("Kept progress"), one record per seed, slot and Discord user, for 30 days and 20 records at most, each with the whole binding as it stood, `lastTarget` cleared, and `creditedToS`, the last second of Plex history the slot had been credited through (null when none had reached it). Durable, with a `.bak`, since a record exists nowhere else; a damaged file is moved aside as jsonStore does, and an unlink without keep still works. Compact JSON. Overridable with `PLEXBOT_APMEDIA_ARCHIVE_FILE`. |
+| `data/apmedia_archive.json` | The progress an unlink kept ("Kept progress"), one record per seed, slot and Discord user, for 30 days and 20 records at most, each with the whole binding as it stood, `lastTarget` cleared, `creditedToS`, the last second of Plex history the slot had been credited through (null when none had reached it), and `seenKeys`, the history keys the poll had read by then (at most 10,000; null past that, or for a slot that had stopped counting). Durable, with a `.bak`, since a record exists nowhere else; a damaged file is moved aside as jsonStore does, and an unlink without keep still works. Compact JSON. Overridable with `PLEXBOT_APMEDIA_ARCHIVE_FILE`. |
 | `data/archipelago/apmedia/<seed>/<slot>.json` | Each bound slot's slot_data, written once through a `.tmp` and a rename. Every path segment is the name's letters, digits, `_` and `-` (at most 32) plus the first 12 hex digits of its SHA-256, so no seed or slot name reaches outside the folder or meets another. A seed's folder goes when its last binding does. Overridable with `PLEXBOT_APMEDIA_CACHE_DIR`. |
 | `dist/plex_media.apworld` | `npm run build:apworld`'s output. |
 
@@ -4992,6 +5647,78 @@ equivalent survivor), 40 in the sync module (three survivors: two that read a ba
 `PmsError` test, which no error `createPms` throws can tell apart) and 17 in `leave.js`, and 51 for
 the third, all killed: 24 in the game, 9 in the sync module and 18 in the commands.
 
+DeathLink, TrapLink and Plex control of 2026-12-08 have files of their own.
+`test/apMediaWalkout.test.js` (33 tests), `test/apMediaVoiceDeath.test.js` (13),
+`test/apMediaDeathIn.test.js` (27), `test/apMediaTrapLink.test.js` (17) and
+`test/apMediaPlexControlGame.test.js` (30) run the real game, store and watcher against the stand-in
+room, with the harness's `LinkClient` (a `Client` subclass that records `updateTags`, `sendDeath`,
+answering a time, and `sendTrapLink`, and emits `death` and `traplink`), a recording runner with
+`death()` and a recording Plex control. Three tests of `apMediaPlexControlGame` run the game's own
+factory over the real `helpers/apMediaPlexControl.js` (a halt during a Commercial Break's read-back
+keeps the trap armed and lifts the pause; a Remote Control whose resume a deaf HTPC never takes
+posts its line, and the retried resume its own once the HTPC plays; a second Remote Control during
+that read-back stays on hand, and the retried resume still posts its line), and
+`apMediaVoiceDeath`'s `deps.voice` spreads the real `helpers/apMediaVoice.js` with `attach` alone
+replaced.
+`test/apMediaLinksPure.test.js` (10) holds the name tables, Super Mario World's own six trap names
+among them, and the causes. Three files run across the pieces: `test/apMediaDeathLinkE2E.test.js`
+(5) plays the game with the real `ApMediaClient` against the stand-in room's `ConnectUpdate` and
+`Bounce` (its `bounce()` and `tagsOf()`), `test/apMediaVoiceDeathE2E.test.js` (10) runs the real
+`Bot` over its own copy of the FakePlayer harness with `commands/skip.js`, `commands/stop.js`, the
+game's real voice attach and the real trap runner, its connections carrying the `joinConfig` a hand
+move changes, and `test/apMediaW4FixesE2E.test.js` (20) tests the final review's fixes and the
+owner's follow-ups where the pieces meet: the real game and client against the stand-in room's
+`bounce()` (the broken and blank-sender bounces, senders of control characters alone among them, the
+person's one window, a trap name holding newlines), the real Plex control over `createPms` for the
+stand-in host (a death after the player moved to a title on no list, with Plex Pass and without,
+which sends and posts nothing; a death whose stop finds the session gone, whose end then arms the
+walk-out the real client sends; a death or a Rights Expired whose terminate went out, answered 200
+or 504, before the HTPC moved to such a title, which keeps the bot's stop note, and for the death
+the title left then ends as `bot` and nothing goes to the room; a Remote Control whose resume the
+HTPC ignores, then the retried end's line; the game's `stop()` waiting for a lift) and the real
+monitor relay (a muted slot's death shown once).
+`test/apMediaTrackHeard.test.js` adds 15 tests of the voice cut on its FakePlayer harness, whose
+player now pauses and resumes as the real AudioPlayer does and whose connection emits `stateChange`:
+a kick, a kick while paused, a missing cache entry, a move, a dropped session, `EndpointRemoved`,
+and each `voice-close` event read back. `test/apMediaVoice.test.js` adds 6 of `onCut`,
+`test/apMediaClient.test.js` 14 of the link tags and bounces, the broken and blank-sender bounces it
+drops among them and one that holds its drops to `plainText` for every C0 and C1 control character,
+`test/apMediaTraps.test.js` 9 of the runner's `death()`,
+`test/apMediaWatch.test.js` 13 of the sittings and `liveSessions`, `test/apMediaRelink.test.js` the
+late row of a kept slot's history read and a rollback to the code before it,
+`test/apMediaStore.test.js` the gap fields and the cut of an armed trap's sender and name,
+`test/restartSignals.test.js` the quit's wait for the Plex lifts and the 500 ms after it,
+`test/quitExit.test.js` (1) the real quit three times in a child process, over the real Plex control
+and `createPms` against a loopback stand-in for PMS, each exiting with 0, and
+`test/archipelagoDeathRelay.test.js` (5) the relay's skip, through the real game's `describeBound`
+for a muted slot and an unmuted one; `test/apMediaSwitches.test.js` and
+`test/apMediaSwitchGame.test.js` hold the four new switches. `test/apMediaPlexControl.test.js` (43)
+drives the control against a fake PMS of scripted session rows whose players take, ignore, answer
+late or time out on the commands sent to them, on hand timers with an injected clock and random, and
+`test/apMediaPlex.test.js` adds 6 of `companion` and `terminate`, every request through a recording
+fetch on the stand-in host. Of 356 mutants run against them at the build, 354 were killed and 2 are
+equivalent: the cooldown tested only in the queue, which the chain's own test makes the same, and
+the first kind of a batch alone sent out, which the one-minute gap makes the same. The final
+review's fixes ran 172 more, 165 killed and 7 equivalent: a resume stamp equal to the end's time,
+which only a frozen test clock gives; the walk-out's check after the markers read removed, which the
+queued step's own check covers; the run generation moved by `begin()` alone or by `halt()` alone,
+since a halt and a begin still move it; a received death's check that leaves out `running`, which
+`halt()` always pairs with a move of the generation, or reads the generation a microtask late; and
+the control's `stop()` lifting a pause without its `!effect.over` test, since `settle()` takes an
+effect out of the map as it marks it over. One build mutant of the client, a `Bounced` with no data
+read as `{}`, is now equivalent too, since an empty data has no time. The owner's five follow-ups of
+2026-12-09 ran 53 more: 42 in the lanes, all killed (25 in the game, 12 in the Plex control and the
+quit, 5 in the client), and 11 across them in `test/apMediaW4FixesE2E.test.js`, 10 killed there and
+one, the death line's Plex clause for `GONE` or `MOVED` beside a voice part, left to
+`test/apMediaDeathIn.test.js`. Their repairs after the verifiers ran 36 more, all killed: 24 in the
+game (10 of them earlier ones run again on the changed code), 6 in the Plex control and 6 in the
+client. The owner's next three changes ran 47 more, all killed: 10 in the game, 12 in the Plex
+control, 11 in the client, 5 in the quit and 9 across them in `test/apMediaW4FixesE2E.test.js`
+(three of those the lanes' code as it stood before), which now kills the death line's Plex clause
+for `GONE` or `MOVED` too. Against the blank-sender tests, the client's repair and the checks after
+it ran 18 more guards: 17 killed, and one equivalent that folds the control characters before it
+trims, as `plainText` does.
+
 **Known gaps**, each accepted or waiting on Phase 17: a `!seek` splits a voice listen and each part
 is judged against the 85% alone for the track (the checkpoints each part played past count either
 way); the seconds between a session's last poll and its stop, and before its first sight, cannot be
@@ -5036,7 +5763,10 @@ per unlock", and "Gaps." under "Locked playlist songs in voice". Neither feature
 room, Plex server or voice channel; Phase 19 of `BUGTESTING.md` is their checklist. The own checks,
 waiting-on marks, polite exit and Plex playlists of 2026-11-26 add theirs where they arise ("Known,
 and left." under "Plex playlists", and the trap hint under "A polite exit"); none of them has met a
-live room, Plex server or Discord, and Phase 20 of `BUGTESTING.md` is their checklist.
+live room, Plex server or Discord, and Phase 20 of `BUGTESTING.md` is their checklist. DeathLink,
+TrapLink and Plex control add theirs under "Known, and left." in their own sections; none of it has
+met a live room, Plex player, voice channel or another DeathLink or TrapLink game, and Phase 22 of
+`BUGTESTING.md` is their checklist.
 
 ---
 
@@ -7429,7 +8159,7 @@ swallow it.
 
 ## Testing
 
-`npm test` runs Node's built-in test runner (`node --test test/*.test.js`) over 189 test files (counted 2026-11-26). They don't make network calls. Tests will fail if `config/keys.js` or `config/plex.js` are missing; copy them from the `.example.js` files first.
+`npm test` runs Node's built-in test runner (`node --test test/*.test.js`) over 204 test files (counted 2026-12-09). They don't make network calls. Tests will fail if `config/keys.js` or `config/plex.js` are missing; copy them from the `.example.js` files first. `test/quitExit.test.js` quits three times in child processes and fails when an exit aborts. With the quit's 500 ms wait before the exit, all 25 runs of the file alone passed on 2026-12-09 and 595 quits of 595 measured exited with 0, 200 of them with six at once; at 100 ms, 2 quits of 438 aborted, and 3 of 100 with six at once. It has not run under the full suite at 500 ms yet (at 100 ms the suite's run of 2026-12-09 19:43Z failed it): run it alone before reading a failure there as a fault. With the wait gone, every quit aborts.
 
 Every test that touches a store or a log points it at a pid-suffixed `os.tmpdir()` path through its env var (`PLEXBOT_LOG_DIR`, `PLEXBOT_BOOK_CATALOG_FILE` and the rest) before the first require, and never writes `data/`. `test/bookResourceFfmpeg.test.js` runs the real ffmpeg-static through the real proxy on a generated 20 s WAV (about 1 s); the engine tests run a real `AudioPlayer` on injected Opus-silence resources, so they inject timers rather than mocking the global ones, which would freeze the player's 20 ms cycle.
 
@@ -7437,7 +8167,7 @@ The read-along tests add `PLEXBOT_BOOK_TEXT_DIR` and its three `PLEXBOT_BOOK_TEX
 
 The read-along pictures tests add `PLEXBOT_BOOK_PICTURES_FILE`. `test/helpers/fakePdfTools.js` stands in for Calibre's poppler tools and ffmpeg (`node fakePdfTools.js <pdftotext|pdftoppm|ffmpeg|xpdf> ...`): the "PDF" is a JSON spec written by `writeFakePdf(file, { mode, pages })`, with modes `ok`, `damaged`, `encrypted` (exit 1, as Calibre's poppler gives for a password, with an `/Encrypt` trailer entry in the file), `no-text`, `hang` and `hang-tree` and per-page `failPages` and `hangPages`; `fakeTools()` gives the `{ exe, args }` tools a job takes, and ffmpeg reads its spec from `--fake-spec`. `test/bookPicturesWorker.test.js` forks real children, one of them through the real scan and alignment on a 7-page fake PDF; its stretched time cap runs on a fake fork under `node:test` mock timers (`setTimeout` and `Date`), so 55 minutes pass in milliseconds. The scan and alignment tests typeset a generated book in two columns (`test/fixtures/bookPictures/synth.js`), so no real book text is used.
 
-The Plex Media tests add `PLEXBOT_APMEDIA_SLOTS_FILE`, `PLEXBOT_APMEDIA_ACCOUNTS_FILE`, `PLEXBOT_APMEDIA_MARKS_FILE` and `PLEXBOT_APMEDIA_CACHE_DIR` where a test needs the store on disk; without them it is memory-only. The game client runs against `test/helpers/apMediaServer.js`, a stand-in room for game clients beside `apServer.js`'s observer one, and Plex is `test/fixtures/apmediaPlex/`'s invented library behind a fake fetch. The Plex playlists' tests build `createPms` with an injected `loadConfig` for the host `pms.test` and a recording fetch that throws for any other host, never `createPms()` alone, which would read `config/plex.js` and could reach a real server with a real token. The world itself is tested in Python by `npm run test:apworld`, which `npm test` does not run: it needs `py -3.13`, and its frozen-Archipelago half needs the install at `C:\ProgramData\Archipelago`. Its scenario G also runs `apworld/tests/e2e_bot.test.js`, the bot's side against a real MultiServer, and its scenario H runs `apworld/tests/fill_creator.js`; both sit outside `test/` and so outside `npm test`. The tests that read a player's own YAML, in `npm test` and in scenario H, need the `yaml` package in `node_modules`. See "Testing it" under "Plex Media world (Archipelago)".
+The Plex Media tests add `PLEXBOT_APMEDIA_SLOTS_FILE`, `PLEXBOT_APMEDIA_ACCOUNTS_FILE`, `PLEXBOT_APMEDIA_MARKS_FILE` and `PLEXBOT_APMEDIA_CACHE_DIR` where a test needs the store on disk; without them it is memory-only. The game client runs against `test/helpers/apMediaServer.js`, a stand-in room for game clients beside `apServer.js`'s observer one, and Plex is `test/fixtures/apmediaPlex/`'s invented library behind a fake fetch. The Plex playlists' tests build `createPms` with an injected `loadConfig` for the host `pms.test` and a recording fetch that throws for any other host, never `createPms()` alone, which would read `config/plex.js` and could reach a real server with a real token; so do the tests of Plex control's player commands, and the control's own tests drive a fake PMS of scripted session rows. The world itself is tested in Python by `npm run test:apworld`, which `npm test` does not run: it needs `py -3.13`, and its frozen-Archipelago half needs the install at `C:\ProgramData\Archipelago`. Its scenario G also runs `apworld/tests/e2e_bot.test.js`, the bot's side against a real MultiServer, and its scenario H runs `apworld/tests/fill_creator.js`; both sit outside `test/` and so outside `npm test`. The tests that read a player's own YAML, in `npm test` and in scenario H, need the `yaml` package in `node_modules`. See "Testing it" under "Plex Media world (Archipelago)".
 
 ---
 
@@ -7588,7 +8318,9 @@ The Plex Media world adds its `apmedia-*` events, each listed with its fields un
 log.** in its "Lifecycle and health" section, and keeps `[waiting-on marks not logged]` in place of
 each reply line that shows a waiting-on mark. A `/apmedia` button click is logged with path
 `button` and the command `apmedia:page`, `apmedia:consent`, `apmedia:decline`, `apmedia:unlink`,
-`apmedia:send` or `apmedia:leave`.
+`apmedia:send` or `apmedia:leave`. `app/bot.js` adds `voice-close` at a music player's Idle whose
+voice connection reads Disconnected, the one record of the bot's own voice state ("DeathLink and
+TrapLink").
 
 The read-along keeps book text out of both sinks. `commandLog.summarise` records any payload
 carrying a `bookpage:` component as `[book text not logged]`, which covers DM sends seen by the
@@ -7673,3 +8405,5 @@ them as a transcript, with `--errors`, `--command=`, `--user=`, `--since=`, `--n
 | Plex Media lists                 | `/apmedia yaml` (`commands/apmedia.js/yaml.js`), with or without an Options Creator file | `helpers/apMediaYaml.js` (`readPlayerYaml` for a file, through the `yaml` package), `apMediaPlan.js`, `apMediaPlex.js` |
 | Plex Media polite exit           | `/apmedia leave` (`commands/apmedia.js/leave.js`), the `apmedia:leave:` buttons, the minute's tick | `helpers/apMediaGame.js` (`leave`, `leaveStatus`, `stepLeaves`), `apMediaClient.js` (`say`, `scout`), `apMediaButtons.js` |
 | Plex Media playlists             | `/apmedia switch playlists on`, then each change on the slot's list | `helpers/apMediaGame.js` (`listsPlan`, `runLists`, `listsDone`, `removeLists`), `helpers/apMediaPlexLists.js`, `apMediaPlex.js` (the owner calls) |
+| DeathLink and TrapLink           | `/apmedia switch deathlink on` or `traplink on`, then a Plex session's end, a person's `!skip` or `!stop` (`bot.stop(cause)`), a disconnect, a trap that fires, a bounce from the room | `helpers/apMediaGame.js` (`sessionEnded`, `voiceCut`, `onDeath`, `applyDeath`, `sendTrapLinks`, `onTrapLink`), `apMediaLinks.js`, `apMediaClient.js` (tags and bounces), `apMediaWatch.js` (sittings), `apMediaVoice.js` (`onCut`), `apMediaTraps.js` (`death`), `archipelagoMonitor.js` (`sentByBoundSlot`) |
+| Plex control                     | `/apmedia switch control on` or `stops on`, then an armed trap, a Rights Expired or a received death | `helpers/apMediaGame.js` (`plexTarget`, `plexStop`, `expiredStops`), `helpers/apMediaPlexControl.js`, `apMediaPlex.js` (`companion`, `terminate`); `apMediaPlexControl` and `apMediaPlexOwnPlayers` in `config/config.js` |

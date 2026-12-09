@@ -13,7 +13,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { createWatcher, introStep, WINDOW_S, MAX_ROW_TRIES, MAX_POLL_S } = require('../helpers/apMediaWatch.js');
+const { createWatcher, introStep, sessionSnapshot, WINDOW_S, MAX_ROW_TRIES, MAX_POLL_S, END_FRESH_SLACK_MS } = require('../helpers/apMediaWatch.js');
 
 const NOW_MS = Date.UTC(2026, 10, 11, 12, 0, 0);
 const NOW_S = NOW_MS / 1000;
@@ -113,6 +113,8 @@ function setup(over = {}) {
 		config: over.config || { apMediaHistorySeconds: 120, apMediaSessionSeconds: 15 },
 		logger,
 		onJump: over.onJump,
+		onSession: over.onSession,
+		onEnd: over.onEnd,
 	});
 	return { w, pms, marks, events, clock, logger, timers };
 }
@@ -862,4 +864,211 @@ test('introStep: a jump over the intro, from before it or inside it, by no more 
 	assert.strictEqual(step(106, 130), false, 'a step that starts past the intro');
 	assert.strictEqual(introStep({ fromMs: 40000, toMs: 115000, wallMs: 15000 }, { startMs: 15000, endMs: 15000 }), false);
 	assert.strictEqual(introStep({ fromMs: 40000, toMs: 115000, wallMs: 15000 }, null), false);
+});
+
+// --- sittings: the end of a movie or episode session (DeathLink, 07-wave4.md 7.1) ---------------
+
+function liveRow({ user = { id: '5', title: 'friend' }, rk = '777', offset, duration = 6000000, state = 'playing', id = 'sess-1', key = '12', type = 'movie', machine = 'tv-1', show = null }) {
+	const r = {
+		ratingKey: rk, viewOffset: offset, duration, type, User: user, sessionKey: key,
+		Player: { state, machineIdentifier: machine, product: 'Plex HTPC', platform: 'Windows', platformVersion: '10', version: '1.66.1', title: 'Living Room', local: true },
+		Session: { id, location: 'lan' },
+	};
+	if (show !== null) r.grandparentRatingKey = show;
+	return r;
+}
+
+function sittingSetup(over = {}) {
+	const starts = [];
+	const ends = [];
+	const ctx = setup({ onSession: (s) => { starts.push(s); }, onEnd: (e) => { ends.push(e); }, ...over });
+	const at = (s, rows) => {
+		ctx.clock.ms = NOW_MS + s * 1000;
+		ctx.pms.state.sessions = rows;
+		return ctx.w.pollSessions();
+	};
+	return { ...ctx, starts, ends, at };
+}
+
+test('sittings: a movie seen on three polls and then gone ends once, with what the sitting saw', async () => {
+	const { starts, ends, at } = sittingSetup();
+	await at(0, [liveRow({ offset: 60000 })]);
+	assert.deepStrictEqual(starts, [{ accountId: 5, ratingKey: 777, type: 'movie', clientId: 'tv-1', showKey: null, sessionId: 'sess-1', offsetMs: 60000, at: NOW_MS }]);
+	await at(15, [liveRow({ offset: 75000 })]);
+	await at(30, [liveRow({ offset: 90000 })]);
+	assert.deepStrictEqual(ends, []);
+	assert.strictEqual(starts.length, 1, 'one start per sitting');
+	await at(45, []);
+	assert.deepStrictEqual(ends, [{
+		accountId: 5, ratingKey: 777, type: 'movie', durationMs: 6000000, clientId: 'tv-1', showKey: null, sessionId: 'sess-1',
+		firstAt: NOW_MS, seen: NOW_MS + 30000, offsetMs: 90000, reachMs: 90000, playedMs: 30000, state: 'playing', stillSince: null,
+		endedAt: NOW_MS + 45000, stillMs: 0, stillLive: false,
+	}]);
+	await at(60, []);
+	assert.strictEqual(ends.length, 1);
+});
+
+test('sittings: an episode carries its show and its client; playedMs counts only the steps that are spans', async () => {
+	const { starts, ends, at } = sittingSetup();
+	const ep = (offset, state = 'playing') => [liveRow({ offset, state, type: 'episode', show: '900', machine: 'lg-1' })];
+	await at(0, ep(0));
+	await at(15, ep(15000));
+	await at(30, ep(600000));
+	await at(45, ep(400000));
+	await at(60, ep(415000));
+	await at(75, []);
+	assert.deepStrictEqual([starts[0].showKey, starts[0].clientId, starts[0].type], [900, 'lg-1', 'episode']);
+	assert.deepStrictEqual([ends[0].playedMs, ends[0].reachMs, ends[0].offsetMs], [30000, 600000, 415000], 'a seek forward and one back are no play');
+});
+
+test('sittings: a track row makes no sitting, and an offset Plex has not reported yet waits for one', async () => {
+	const { starts, ends, at } = sittingSetup();
+	await at(0, [liveRow({ offset: 1000, type: 'track', id: 'a' }), liveRow({ offset: undefined, id: 'b', rk: '778' })]);
+	assert.deepStrictEqual(starts, []);
+	await at(15, [liveRow({ offset: 16000, type: 'track', id: 'a' }), liveRow({ offset: 5000, id: 'b', rk: '778' })]);
+	assert.deepStrictEqual(starts.map((s) => [s.ratingKey, s.offsetMs]), [[778, 5000]]);
+	await at(30, []);
+	assert.deepStrictEqual(ends.map((e) => e.ratingKey), [778]);
+});
+
+test('sittings: a poll more than two polls and 5 s after the last one that worked ends nothing', async () => {
+	assert.strictEqual(END_FRESH_SLACK_MS, 5000);
+	const late = sittingSetup();
+	await late.at(0, [liveRow({ offset: 60000 })]);
+	await late.at(15, [liveRow({ offset: 75000 })]);
+	await late.at(15 + 35.001, []);
+	assert.deepStrictEqual(late.ends, [], 'nobody knows when it ended');
+	const onTime = sittingSetup();
+	await onTime.at(0, [liveRow({ offset: 60000 })]);
+	await onTime.at(15, [liveRow({ offset: 75000 })]);
+	await onTime.at(15 + 35, []);
+	assert.strictEqual(onTime.ends.length, 1, '2 x 15 s + 5 s is still fresh');
+	const failed = sittingSetup();
+	await failed.at(0, [liveRow({ offset: 60000 })]);
+	failed.pms.state.sessionsFail = new Error('Plex answered HTTP 500 for /status/sessions.');
+	await failed.at(15, []);
+	await failed.at(30, []);
+	failed.pms.state.sessionsFail = null;
+	await failed.at(45, []);
+	assert.deepStrictEqual(failed.ends, [], 'two failed polls in between: the last good one is 45 s back');
+});
+
+test('sittings: stop() then start() ends nothing that was live before the stop', async () => {
+	const { w, ends, at } = sittingSetup();
+	w.start();
+	await at(0, [liveRow({ offset: 60000 })]);
+	w.stop();
+	w.start();
+	await at(15, []);
+	await at(30, []);
+	assert.deepStrictEqual(ends, []);
+	w.stop();
+});
+
+test('sittings: a new session id for the same title (a transcode restart) ends the old one with stillLive', async () => {
+	const { starts, ends, at } = sittingSetup();
+	await at(0, [liveRow({ offset: 60000, id: 'sess-1' })]);
+	await at(15, [liveRow({ offset: 75000, id: 'sess-2', key: '13' })]);
+	assert.deepStrictEqual(ends.map((e) => [e.sessionId, e.stillLive]), [['sess-1', true]]);
+	assert.deepStrictEqual(starts.map((s) => s.sessionId), ['sess-1', 'sess-2']);
+});
+
+test('sittings: a row paused for its last 3 polls reports how long it stood still', async () => {
+	const { ends, at } = sittingSetup();
+	await at(0, [liveRow({ offset: 60000 })]);
+	await at(15, [liveRow({ offset: 70000, state: 'paused' })]);
+	await at(30, [liveRow({ offset: 70000, state: 'paused' })]);
+	await at(45, [liveRow({ offset: 70000, state: 'paused' })]);
+	await at(60, []);
+	assert.deepStrictEqual([ends[0].state, ends[0].stillSince, ends[0].stillMs, ends[0].playedMs], ['paused', NOW_MS + 15000, 30000, 10000]);
+	const again = sittingSetup();
+	await again.at(0, [liveRow({ offset: 60000, state: 'paused' })]);
+	await again.at(15, [liveRow({ offset: 60000 })]);
+	await again.at(30, []);
+	assert.deepStrictEqual([again.ends[0].stillSince, again.ends[0].stillMs], [null, 0], 'playing again at its last poll');
+});
+
+test('sittings: deliveries come after the spans, starts before ends, and a throwing handler only warns', async () => {
+	const order = [];
+	const { at, logger } = sittingSetup({
+		onEvent: (e) => { order.push(`span ${e.ratingKey}`); },
+		onSession: (s) => { order.push(`start ${s.ratingKey}`); throw new Error('start broke'); },
+		onEnd: (e) => { order.push(`end ${e.ratingKey}`); throw new Error('end broke'); },
+	});
+	await at(0, [liveRow({ offset: 60000, rk: '1', id: 'a' })]);
+	await at(15, [liveRow({ offset: 75000, rk: '1', id: 'a' }), liveRow({ offset: 0, rk: '2', id: 'b' })]);
+	await at(30, [liveRow({ offset: 15000, rk: '2', id: 'b' })]);
+	assert.deepStrictEqual(order, ['start 1', 'span 1', 'start 2', 'span 2', 'end 1']);
+	assert.deepStrictEqual(logger.lines.filter((l) => /broke/.test(l)).map((l) => l.replace(/:.*/, '')), [
+		'warn Plex Media', 'warn Plex Media', 'warn Plex Media',
+	]);
+	assert.ok(logger.lines.some((l) => l.startsWith('warn Plex Media: a session end for account 5 failed')));
+	assert.ok(logger.lines.some((l) => l.startsWith('warn Plex Media: a session start for account 5 failed')));
+});
+
+test('liveSessions: the last good poll\'s snapshots of one account, any type; a failed poll keeps them', async () => {
+	const { w, pms, at } = sittingSetup({ targets: () => [{ accountId: 5, floorS: FLOOR }, { accountId: 1, floorS: FLOOR }] });
+	assert.deepStrictEqual(w.liveSessions(5), []);
+	const owner = { id: '1', title: 'OwnerName' };
+	await at(0, [liveRow({ offset: 60000 }), liveRow({ offset: 1000, type: 'track', rk: '55', id: 'b', key: '14', machine: 'phone' }), liveRow({ user: owner, offset: 0, rk: '66', id: 'c' })]);
+	await at(15, [liveRow({ offset: 75000 }), liveRow({ offset: 16000, type: 'track', rk: '55', id: 'b', key: '14', machine: 'phone' }), liveRow({ user: owner, offset: 15000, rk: '66', id: 'c' })]);
+	const mine = w.liveSessions(5);
+	assert.deepStrictEqual(mine.map((s) => [s.ratingKey, s.type, s.viewOffset, s.at, s.firstAt]), [[777, 'movie', 75000, NOW_MS + 15000, NOW_MS], [55, 'track', 16000, NOW_MS + 15000, NOW_MS]]);
+	assert.deepStrictEqual(mine[0], {
+		sessionId: 'sess-1', sessionKey: '12', accountId: 5, ratingKey: 777, type: 'movie', state: 'playing', viewOffset: 75000, duration: 6000000, at: NOW_MS + 15000,
+		terminateId: 'sess-1', showKey: null,
+		player: { machineIdentifier: 'tv-1', product: 'Plex HTPC', platform: 'Windows', platformVersion: '10', version: '1.66.1', title: 'Living Room', local: true },
+		firstAt: NOW_MS,
+	});
+	assert.deepStrictEqual(w.liveSessions('1').map((s) => s.ratingKey), [66]);
+	mine[0].player.product = 'changed';
+	assert.strictEqual(w.liveSessions(5)[0].player.product, 'Plex HTPC', 'a copy');
+	pms.state.sessionsFail = new Error('Plex answered HTTP 500 for /status/sessions.');
+	await at(30, []);
+	assert.deepStrictEqual(w.liveSessions(5).map((s) => s.at), [NOW_MS + 15000, NOW_MS + 15000], 'kept, aged by at');
+	pms.state.sessionsFail = null;
+	await at(45, [liveRow({ user: owner, offset: 45000, rk: '66', id: 'c' })]);
+	assert.deepStrictEqual(w.liveSessions(5), []);
+	assert.deepStrictEqual(w.liveSessions(1).map((s) => [s.ratingKey, s.firstAt]), [[66, NOW_MS]]);
+});
+
+test('forget drops the account\'s sittings and snapshots: nothing ends for it', async () => {
+	const { w, ends, at } = sittingSetup();
+	await at(0, [liveRow({ offset: 60000 })]);
+	w.forget(5);
+	assert.deepStrictEqual(w.liveSessions(5), []);
+	await at(15, []);
+	assert.deepStrictEqual(ends, []);
+});
+
+test('sessionSnapshot: one shape for any row, a row with neither Player nor Session included', () => {
+	assert.deepStrictEqual(sessionSnapshot({ ratingKey: '9', sessionKey: 4, viewOffset: '120', duration: 'x', type: 'track' }, 5, 1000), {
+		sessionId: '4', sessionKey: '4', accountId: 5, ratingKey: 9, type: 'track', state: '', viewOffset: 120, duration: null, at: 1000,
+		terminateId: null, showKey: null,
+		player: { machineIdentifier: null, product: null, platform: null, platformVersion: null, version: null, title: null, local: false },
+	});
+	const remote = sessionSnapshot(liveRow({ offset: 5, show: '31', type: 'episode' }), 7, 2000);
+	assert.deepStrictEqual([remote.showKey, remote.terminateId, remote.player.local], [31, 'sess-1', true]);
+	const away = liveRow({ offset: 5 });
+	away.Player.local = false;
+	away.Session.location = 'wan';
+	assert.strictEqual(sessionSnapshot(away, 7, 0).player.local, false);
+	assert.strictEqual(sessionSnapshot({ Session: { location: 'lan' } }, 7, 0).player.local, true);
+});
+
+test('sittings: an account the targets no longer name ends nothing: its sessions are just no longer read', async () => {
+	let list = [{ accountId: 5, floorS: FLOOR }, { accountId: 1, floorS: FLOOR }];
+	const { ends, at } = sittingSetup({ targets: () => list });
+	await at(0, [liveRow({ offset: 60000 }), liveRow({ user: { id: '1', title: 'OwnerName' }, offset: 0, rk: '66', id: 'c' })]);
+	list = [{ accountId: 1, floorS: FLOOR }];
+	await at(15, [liveRow({ offset: 75000 }), liveRow({ user: { id: '1', title: 'OwnerName' }, offset: 15000, rk: '66', id: 'c' })]);
+	assert.deepStrictEqual(ends, []);
+});
+
+test('backfill leaves out the rows a skip set names by historyKey (a relink\'s read, 7.6)', async () => {
+	const { w, pms } = setup();
+	pms.state.rows.push(row(93, 931, NOW_S - 3 * DAY), row(94, 932, NOW_S - 2 * DAY), row(95, 933, NOW_S - DAY));
+	const delivered = [];
+	const out = await w.backfill({ accountId: 5, floorS: FLOOR, deliver: (e) => { delivered.push(e.ratingKey); }, skip: new Set(['/status/sessions/history/93', '/status/sessions/history/95']) });
+	assert.deepStrictEqual([delivered, out], [[932], { rows: 3, delivered: 1 }]);
 });

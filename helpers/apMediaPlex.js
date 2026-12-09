@@ -1,16 +1,22 @@
 // helpers/apMediaPlex.js
 // Plex server access for the Plex Media world: history, sessions, accounts, sections, listings and
-// item metadata (an item's metadata carries its markers: intro, credits), and the writes of the
-// Plex Media playlists (helpers/apMediaPlexLists.js), made with homeOwnerToken only.
+// item metadata (an item's metadata carries its markers: intro, credits), the writes of the Plex
+// Media playlists (helpers/apMediaPlexLists.js) and the player commands of Plex control
+// (helpers/apMediaPlexControl.js), both made with homeOwnerToken only.
 //
 // The owner token (config/plex.js homeOwnerToken) is preferred over `token` for reads: only the
 // server owner can read every account's history and sessions, and the example config recommends a
-// managed user for `token`. A write, and every read the playlists module makes (ownerGet,
-// ownerPages), never falls back to `token`, so no playlist lands in the managed user's account:
-// without homeOwnerToken each one fails NO_OWNER_TOKEN before any request. A token counts only as
-// a string with something besides spaces in it. The token travels only in the X-Plex-Token
+// managed user for `token`. A write, a player command, and every read the playlists module makes
+// (ownerGet, ownerPages), never falls back to `token`, so no playlist lands in the managed user's
+// account: without homeOwnerToken each one fails NO_OWNER_TOKEN before any request. A token counts
+// only as a string with something besides spaces in it. The token travels only in the X-Plex-Token
 // header. It never goes into a URL, and no error built here carries it, because these errors reach
 // logs and Discord replies.
+//
+// The player commands (companion, terminate) never throw: each answers {ok, status, code}, with the
+// reply's body cancelled unread. PMS relays a Companion command to the player, and the command can
+// take effect while its answer never arrives, so the caller confirms each one through the session
+// list whatever it answered.
 //
 // Listings are read in pages (X-Plex-Container-Start/Size). One JSON parse of a whole section on
 // the main thread stalls voice playback for 200-400 ms; the episode listing alone is 21.9 MB.
@@ -34,6 +40,12 @@ const MARKER_CHECKS_MAX = 2000;
 const OWNER_TOKEN_HINT = "it needs the server owner's token (config/plex.js homeOwnerToken)";
 const CLIENT_ID = 'plex-discord-bot-apmedia';
 const PRODUCT = 'Plex Discord Bot';
+const COMPANION_TIMEOUT_MS = 3000;
+const TERMINATE_TIMEOUT_MS = 5000;
+
+// commandID rises with each command a controller sends, and every command goes out under the one
+// CLIENT_ID, so one counter serves the whole process.
+let commandCount = 0;
 
 class PmsError extends Error {
 	constructor(message, { status = null, code = null } = {}) {
@@ -120,6 +132,21 @@ function offsetOf(value) {
 	if (typeof value === 'number') return value;
 	if (typeof value === 'string' && value.trim() !== '') return Number(value);
 	return NaN;
+}
+
+// A Companion command acts on the player's timeline of that type only.
+function playerType(type) {
+	const t = String(type ?? '');
+	return t === 'track' || t === 'music' ? 'music' : 'video';
+}
+
+function textOf(value) {
+	return value === undefined || value === null ? '' : String(value).trim();
+}
+
+function waitOf(ms, fallback) {
+	const n = Math.floor(Number(ms));
+	return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
 /** An item's Marker rows as [{type, startMs, endMs, final}] sorted by start; [] for none. */
@@ -505,6 +532,67 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 		return write('DELETE', `/playlists/${segment(id)}`);
 	}
 
+	/**
+	 * One owner-token GET whose answer is its status alone. The query is built only once the request
+	 * can go out, so a command refused here takes no commandID.
+	 * @param {object|(() => object)} params
+	 * @returns {Promise<{ok: boolean, status: number|null, code: string|null}>}
+	 */
+	async function command(path, params, headers, waitMs) {
+		let s;
+		try {
+			s = ownerSettings();
+		} catch (err) {
+			return { ok: false, status: null, code: (err && err.code) || 'ERROR' };
+		}
+		try {
+			const res = await fetchImpl(s.base + withQuery(path, typeof params === 'function' ? params() : params), {
+				method: 'GET',
+				headers: { 'X-Plex-Token': s.token, 'X-Plex-Client-Identifier': CLIENT_ID, 'X-Plex-Product': PRODUCT, ...headers },
+				signal: AbortSignal.timeout(waitMs),
+			});
+			release(res);
+			return res.ok ? { ok: true, status: res.status, code: null } : { ok: false, status: res.status, code: `HTTP_${res.status}` };
+		} catch (err) {
+			return { ok: false, status: null, code: err && err.name === 'TimeoutError' ? 'TIMEOUT' : 'UNREACHABLE' };
+		}
+	}
+
+	/**
+	 * A Plex Companion command that PMS relays to one player. ok means PMS answered 2xx, which does not
+	 * show that the player acted, and a TIMEOUT may still have acted.
+	 * @param {string} cmd pause, play, stop or seekTo
+	 * @param {object} opts
+	 * @param {string} opts.target the player's machineIdentifier
+	 * @param {string} [opts.type] the session's type: track goes as music, anything else as video
+	 * @param {object} [opts.params] more query values, such as seekTo's offset in ms
+	 * @param {number} [opts.timeoutMs]
+	 * @returns {Promise<{ok: boolean, status: number|null, code: string|null}>} code: NO_TARGET,
+	 *   NO_OWNER_TOKEN or NO_HOST (nothing sent), TIMEOUT, UNREACHABLE or HTTP_<status>
+	 */
+	async function companion(cmd, { target, type, params, timeoutMs = COMPANION_TIMEOUT_MS } = {}) {
+		const to = textOf(target);
+		if (!to) return { ok: false, status: null, code: 'NO_TARGET' };
+		const query = () => ({ type: playerType(type), commandID: ++commandCount, ...(params && typeof params === 'object' ? params : {}) });
+		return command(`/player/playback/${segment(cmd)}`, query, { 'X-Plex-Target-Client-Identifier': to }, waitOf(timeoutMs, COMPANION_TIMEOUT_MS));
+	}
+
+	/**
+	 * Ends one stream on the server, on any player; the player shows `reason`. PMS refuses it (401 or
+	 * 403) without Plex Pass on the server owner's account.
+	 * @param {string} sessionId the session's Session.id, never its sessionKey
+	 * @param {string} [reason]
+	 * @param {{timeoutMs?: number}} [opts]
+	 * @returns {Promise<{ok: boolean, status: number|null, code: string|null}>} code: NO_SESSION_ID,
+	 *   NO_OWNER_TOKEN or NO_HOST (nothing sent), TIMEOUT, UNREACHABLE or HTTP_<status>
+	 */
+	async function terminate(sessionId, reason, { timeoutMs = TERMINATE_TIMEOUT_MS } = {}) {
+		const id = textOf(sessionId);
+		if (!id) return { ok: false, status: null, code: 'NO_SESSION_ID' };
+		const text = reason === undefined || reason === null ? '' : String(reason);
+		return command('/status/sessions/terminate', { sessionId: id, reason: text || undefined }, {}, waitOf(timeoutMs, TERMINATE_TIMEOUT_MS));
+	}
+
 	return {
 		get,
 		ownerGet,
@@ -534,6 +622,8 @@ function createPms({ loadConfig = defaultLoadConfig, fetchImpl = globalThis.fetc
 		removePlaylistItem,
 		clearPlaylist,
 		deletePlaylist,
+		companion,
+		terminate,
 	};
 }
 

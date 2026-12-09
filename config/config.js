@@ -182,8 +182,8 @@ const defaults = {
   'archipelagoShowGoals'  : true,      // goals, releases, collects
   'archipelagoShowMisc'   : true,      // countdowns, tutorials, command output
   // DeathLink arrives on a different packet type, and the server only routes it to clients
-  // advertising the tag. Turning this on reconnects so the tag is sent. The bot never sends a
-  // death of its own.
+  // advertising the tag. Turning this on reconnects so the tag is sent. The watch never sends a
+  // death of its own; a Plex Media slot with its deathlink switch on can.
   'archipelagoShowDeaths' : false,
 
   // --- Plex Media world (/apmedia, or the AP Media page of /config) ---
@@ -225,6 +225,14 @@ const defaults = {
   // carries it, and a list already held sends nothing. No /config row, for the same reason as
   // apMediaAutoskip: set it in data/config.overrides.json.
   'apMediaSendToOwner' : true,
+  // Lets a slot whose control or stops switch is on have its traps and DeathLink deaths reach its
+  // own Plex player. Off: they act only on the bot's voice and audiobooks. No /config row, for the
+  // same reason as apMediaAutoskip: set it in data/config.overrides.json, which is read when the
+  // bot process starts.
+  'apMediaPlexControl' : true,
+  // The machineIdentifiers of the owner's own Plex players. On account 1 traps and deaths reach
+  // only these. No /config row: set it in data/config.overrides.json.
+  'apMediaPlexOwnPlayers' : [],
 
   // --- Audiobooks and podcasts (/book, or the Audiobooks page of /config) ---
   // Plays long-form audio from the music library with a saved place per listener. Off by default

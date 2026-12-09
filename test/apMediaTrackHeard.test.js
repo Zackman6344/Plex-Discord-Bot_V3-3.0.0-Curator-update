@@ -11,8 +11,17 @@
 // Harness: test/playbackRace.test.js's FakePlayer, swapped into require.cache before app/bot.js
 // destructures @discordjs/voice, except that its states carry the resource as the real player's
 // do, and the stub resource has the two fields the Idle listener reads (playbackDuration and
-// playStream.readableEnded), which a test sets with hear() before moving the player on. Downloads
-// wait for arrive(); the guild's voice cache is a Map of fake VoiceStates.
+// playStream.readableEnded), which a test sets with hear() before moving the player on. It pauses
+// like the real one (test/apMediaTraps.test.js's model): pause() refuses anything but Playing,
+// unpause() anything but Paused, and an unforced stop of a paused player waits for unpause().
+// Downloads wait for arrive(); the guild's voice cache is a Map of fake VoiceStates. A connection is
+// an EventEmitter whose state setter emits 'stateChange' with the old and new state, as
+// @discordjs/voice's does, so a test can close it the way Discord does.
+//
+// The voice cut (wave 4): the Idle also says why the track ended early, `cut` 'skip' or 'stop' for
+// a person's !skip or !stop (the latest stop decides), 'kick' for the bot disconnected from the
+// channel (close code 4014 with the bot's cached voice state naming no channel), else null, and
+// `paused` for a stop that found the player paused or a close that came while it was.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -25,9 +34,10 @@ process.env.PLEXBOT_LOG_DIR = pathMod.join(os.tmpdir(), 'plexbot-test-track-hear
 
 const voicePath = require.resolve('@discordjs/voice');
 const voice = require(voicePath);
-const { AudioPlayerStatus, VoiceConnectionStatus } = voice;
+const { AudioPlayerStatus, VoiceConnectionStatus, VoiceConnectionDisconnectReason } = voice;
 
 const players = [];
+const connections = [];
 
 const resourceOf = (input) => ({ input, playbackDuration: 0, playStream: { readableEnded: false } });
 
@@ -35,6 +45,7 @@ class FakePlayer extends EventEmitter {
 	constructor() {
 		super();
 		this.state = { status: AudioPlayerStatus.Idle };
+		this.stopping = false;
 		players.push(this);
 	}
 
@@ -50,12 +61,36 @@ class FakePlayer extends EventEmitter {
 		this.resource.playStream.readableEnded = ended;
 	}
 
-	// Unforced, the real player plays out a few frames of silence before it goes Idle.
+	pause() {
+		if (this.state.status !== AudioPlayerStatus.Playing) return false;
+		this.go(AudioPlayerStatus.Paused);
+		return true;
+	}
+
+	unpause() {
+		if (this.state.status !== AudioPlayerStatus.Paused) return false;
+		this.go(AudioPlayerStatus.Playing);
+		if (this.stopping) this.playOutSilence();
+		return true;
+	}
+
+	// Unforced, the real player plays out a few frames of silence before it goes Idle, and a paused
+	// one does not move until it is unpaused.
 	stop(force) {
 		if (this.state.status === AudioPlayerStatus.Idle) return false;
-		if (force) this.go(AudioPlayerStatus.Idle);
-		else setImmediate(() => this.go(AudioPlayerStatus.Idle));
+		if (force) {
+			this.go(AudioPlayerStatus.Idle);
+			return true;
+		}
+		this.stopping = true;
+		if (this.state.status !== AudioPlayerStatus.Paused) this.playOutSilence();
 		return true;
+	}
+
+	playOutSilence() {
+		setImmediate(() => {
+			if (this.state.status !== AudioPlayerStatus.Paused) this.go(AudioPlayerStatus.Idle);
+		});
 	}
 
 	go(status) {
@@ -66,6 +101,27 @@ class FakePlayer extends EventEmitter {
 	}
 }
 
+class FakeConnection extends EventEmitter {
+	constructor() {
+		super();
+		this._state = { status: VoiceConnectionStatus.Ready };
+		this.subscribed = null;
+		connections.push(this);
+	}
+
+	get state() { return this._state; }
+
+	set state(next) {
+		const old = this._state;
+		this._state = next;
+		this.emit('stateChange', old, next);
+	}
+
+	subscribe(player) { this.subscribed = player; }
+
+	destroy() { this.state = { status: VoiceConnectionStatus.Destroyed }; }
+}
+
 require.cache[voicePath].exports = Object.assign({}, voice, {
 	createAudioPlayer: () => new FakePlayer(),
 	createAudioResource: resourceOf
@@ -74,11 +130,19 @@ require.cache[voicePath].exports = Object.assign({}, voice, {
 const Bot = require('../app/bot.js');
 const apMediaVoice = require('../helpers/apMediaVoice.js');
 const commandLog = require('../helpers/commandLog.js');
+const logger = require('../helpers/logger.js');
+const playbackButtons = require('../helpers/playbackButtons.js');
 const skip = require('../commands/skip.js');
+const stopCmd = require('../commands/stop.js');
+const pauseCmd = require('../commands/pause.js');
+const resumeCmd = require('../commands/resume.js');
 const seekCmd = require('../commands/seek.js');
 const loop = require('../commands/loop.js');
 
-test.beforeEach(() => { players.length = 0; });
+test.beforeEach(() => {
+	players.length = 0;
+	connections.length = 0;
+});
 test.afterEach(() => {
 	try { fs.rmSync(commandLog._dir, { recursive: true, force: true }); } catch (_) {}
 	commandLog._reset();
@@ -94,12 +158,7 @@ async function until(cond, what) {
 }
 
 function connection() {
-	return {
-		state: { status: VoiceConnectionStatus.Ready },
-		subscribed: null,
-		subscribe(player) { this.subscribed = player; },
-		destroy() { this.state = { status: VoiceConnectionStatus.Destroyed }; }
-	};
+	return new FakeConnection();
 }
 
 /**
@@ -173,7 +232,7 @@ test('the last track of a queue reports its own entry, guild and channel', async
 	assert.strictEqual(heard[1].entry, b, 'the queue entry that played, not whatever is at the head now');
 	assert.deepStrictEqual(heard.map(h => h.queueThen), [['B'], []], 'each event fires after the queue moved on');
 	const { entry, queueThen, ...rest } = heard[1];
-	assert.deepStrictEqual(rest, { heardMs: 180000, startMs: 0, natural: true, guildId: 'g1', channelId: 'c1', startListeners: ['u1'] });
+	assert.deepStrictEqual(rest, { heardMs: 180000, startMs: 0, natural: true, guildId: 'g1', channelId: 'c1', startListeners: ['u1'], cut: null, paused: false });
 });
 
 test('a skipped track reports natural false and the audio heard before the skip', async () => {
@@ -376,3 +435,290 @@ test('trackToMusic puts the ratingKey as a number and the duration in ms on the 
 	assert.strictEqual(bot.trackToMusic(track({ ratingKey: 'abc', duration: -5 })).ratingKey, null);
 	assert.strictEqual(bot.trackToMusic(track({ originalTitle: 'Guest' })).artist, 'Guest', 'the artist rule is unchanged');
 });
+
+// ---- the cut (wave 4) ---------------------------------------------------------------------------
+
+const cutOf = (h) => [h.cut, h.paused];
+const cuts = (ctx) => ctx.heard.map((h) => [h.entry.title, h.cut, h.paused]);
+
+/** `queue` in c1, its first track playing with 30 s heard, the bot's own voice state cached as `botState`. */
+async function playingA({ queue = [plex('A'), plex('B')], botState = { channelId: 'c1' } } = {}) {
+	const voiceStates = [['u1', { channelId: 'c1' }]];
+	if (botState) voiceStates.push(['bot', botState]);
+	const ctx = setup(queue, { voiceStates });
+	const player = await playNext(ctx);
+	player.hear(30000);
+	return { ...ctx, player };
+}
+
+/** Discord closing the run's voice connection, as @discordjs/voice reports it; closeCode null leaves it out. */
+function disconnect(conn, { reason = VoiceConnectionDisconnectReason.WebSocketClose, closeCode = 4014 } = {}) {
+	const next = { ...conn.state, status: VoiceConnectionStatus.Disconnected, reason };
+	if (closeCode !== null) next.closeCode = closeCode;
+	conn.state = next;
+}
+
+/** A click on the now-playing card, through the real button dispatcher and interaction adapter. */
+function press(ctx, action) {
+	return playbackButtons.handle({
+		customId: `playback:${action}`,
+		member: ctx.message.member,
+		channel: ctx.message.channel,
+		channelId: 't1',
+		user: { id: 'u1', username: 'listener' },
+		async deferReply() {},
+		async editReply(x) { ctx.sent.push(x); return {}; },
+		async followUp(x) { ctx.sent.push(x); return {}; },
+		async reply(x) { ctx.sent.push(x); return {}; }
+	}, ctx.bot, null, { skip: skip.command, stop: stopCmd.command });
+}
+
+const voiceCloses = () => commandLog.readEventLog({ kind: 'voice-close' })
+	.map(({ reason, closeCode, runChannelId, botChannelId, cut }) => ({ reason, closeCode, runChannelId, botChannelId, cut }));
+
+test('a Bot starts with no stop cause, no paused stop and no close listener', () => {
+	const bot = new Bot({});
+	assert.deepStrictEqual([bot.stopCause, bot.stopPaused, bot.closeWatch], [null, false, null]);
+});
+
+test('a !skip reports cut skip and a !stop cut stop with the queue empty; a natural end, or a !skip after the stream ended, reports none', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C'].map(plex) });
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	await until(() => ctx.heard.length === 1, 'A\'s Idle');
+	const b = await playNext(ctx);
+	b.hear(60000, { ended: true });
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	await until(() => ctx.heard.length === 2, 'B\'s Idle');
+	const c = await playNext(ctx);
+	c.hear(10000);
+	stopCmd.command.process(ctx.bot, null, ctx.message);
+	await until(() => ctx.heard.length === 3, 'C\'s Idle');
+	assert.deepStrictEqual(ctx.heard.map((h) => [h.entry.title, h.cut, h.paused, h.natural]), [['A', 'skip', false, false], ['B', null, false, true], ['C', 'stop', false, false]]);
+	assert.deepStrictEqual(ctx.heard[2].queueThen, [], '!stop emptied the queue');
+});
+
+test('the now-playing card\'s Skip and Stop report skip and stop, through the same commands', async () => {
+	const ctx = await playingA();
+	assert.strictEqual(await press(ctx, 'skip'), true);
+	await until(() => ctx.heard.length === 1, 'A\'s Idle');
+	const b = await playNext(ctx);
+	b.hear(10000);
+	assert.strictEqual(await press(ctx, 'stop'), true);
+	await until(() => ctx.heard.length === 2, 'B\'s Idle');
+	assert.deepStrictEqual(cuts(ctx), [['A', 'skip', false], ['B', 'stop', false]]);
+	assert.deepStrictEqual(ctx.bot.songQueue, []);
+});
+
+test('a !skip 3 reports skip for the track that played', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C', 'D'].map(plex) });
+	skip.command.process(ctx.bot, null, ctx.message, '3');
+	await until(() => ctx.fetches.length === 2, 'the next download');
+	assert.deepStrictEqual(cuts(ctx), [['A', 'skip', false]]);
+	assert.strictEqual(ctx.fetches[1].track.title, 'D');
+});
+
+test('a replay reports no cut: a !seek, a !skip of a !loop entry, and a forced stop of a seeking head as Rewind makes', async () => {
+	const ctx = await playingA();
+	await seekCmd.command.process(ctx.bot, null, ctx.message, '1:00');
+	const second = await playNext(ctx);
+	second.hear(20000);
+	loop.command.process(ctx.bot, null, ctx.message, '');
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	const third = await playNext(ctx);
+	loop.command.process(ctx.bot, null, ctx.message, '');
+	third.hear(15000);
+	const head = ctx.bot.songQueue[0];
+	head.isSeeking = true;
+	head.seekOffset = 0;
+	ctx.bot.dispatcher.stop(true);
+	await playNext(ctx);
+	assert.deepStrictEqual(cuts(ctx), [['A', null, false], ['A', null, false], ['A', null, false]]);
+});
+
+test('a stop with no cause, as Hitster and the trap runner make, reports none, and so does a !skip it follows before the Idle', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C'].map(plex) });
+	ctx.bot.stop();
+	await until(() => ctx.heard.length === 1, 'A\'s Idle');
+	const b = await playNext(ctx);
+	b.hear(10000);
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	ctx.bot.stop();
+	await until(() => ctx.heard.length === 2, 'B\'s Idle');
+	assert.deepStrictEqual(cuts(ctx), [['A', null, false], ['B', null, false]]);
+});
+
+test('a stream that fails reports no cut, and a !skip made before the error keeps its cause', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C'].map(plex) });
+	ctx.player.emit('error', new Error('read ECONNRESET'));
+	ctx.player.go(AudioPlayerStatus.Idle);
+	await until(() => ctx.heard.length === 1, 'A\'s Idle');
+	const b = await playNext(ctx);
+	b.hear(10000);
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	b.emit('error', new Error('read ECONNRESET'));
+	b.go(AudioPlayerStatus.Idle);
+	await until(() => ctx.heard.length === 2, 'B\'s Idle');
+	assert.deepStrictEqual(cuts(ctx), [['A', null, false], ['B', 'skip', false]]);
+});
+
+test('a !skip of a player a trap paused, and a !stop of one !pause paused, report paused', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C'].map(plex) });
+	ctx.player.pause();
+	ctx.bot.isPaused = true;
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	await until(() => ctx.heard.length === 1, 'A\'s Idle');
+	const b = await playNext(ctx);
+	b.hear(10000);
+	pauseCmd.command.process(ctx.bot, null, ctx.message);
+	assert.strictEqual(b.state.status, AudioPlayerStatus.Paused);
+	stopCmd.command.process(ctx.bot, null, ctx.message);
+	await until(() => ctx.heard.length === 2, 'B\'s Idle');
+	assert.deepStrictEqual(cuts(ctx), [['A', 'skip', true], ['B', 'stop', true]]);
+	assert.strictEqual(ctx.bot.isPaused, false);
+});
+
+test('the bot disconnected from the channel reports kick, and the next track joins again as before', async () => {
+	const ctx = await playingA();
+	const conn = ctx.bot.conn;
+	disconnect(conn);
+	ctx.cache.set('bot', { channelId: null });
+	ctx.player.go(AudioPlayerStatus.Idle);
+	await until(() => ctx.fetches.length === 2, 'B\'s download');
+	assert.deepStrictEqual(ctx.heard.map((h) => [h.entry.title, h.cut, h.paused, h.natural]), [['A', 'kick', false, false]]);
+	assert.strictEqual(ctx.fetches[1].track.title, 'B');
+	assert.notStrictEqual(ctx.bot.conn, conn, 'on a connection of its own');
+	assert.deepStrictEqual(voiceCloses(), [{ reason: 'WebSocketClose', closeCode: 4014, runChannelId: 'c1', botChannelId: 'left', cut: 'kick' }]);
+});
+
+test('a close while the player was paused reports kick with paused, as read when the connection closed', async () => {
+	const ctx = await playingA();
+	pauseCmd.command.process(ctx.bot, null, ctx.message);
+	disconnect(ctx.bot.conn);
+	ctx.cache.set('bot', { channelId: null });
+	resumeCmd.command.process(ctx.bot, null, ctx.message);
+	assert.strictEqual(ctx.bot.isPaused, false);
+	// A voice server update without an endpoint, after the close: still Disconnected, no new close.
+	disconnect(ctx.bot.conn, { reason: VoiceConnectionDisconnectReason.EndpointRemoved, closeCode: null });
+	ctx.player.go(AudioPlayerStatus.Idle);
+	await settle();
+	assert.deepStrictEqual(cutOf(ctx.heard[0]), ['kick', true], '!pause, the close, then !resume');
+
+	players.length = 0;
+	const trap = await playingA();
+	trap.player.pause();
+	trap.bot.isPaused = true;
+	disconnect(trap.bot.conn);
+	trap.cache.set('bot', { channelId: null });
+	trap.bot.isPaused = false;
+	trap.player.unpause();
+	trap.player.go(AudioPlayerStatus.Idle);
+	await settle();
+	assert.deepStrictEqual(cutOf(trap.heard[0]), ['kick', true], 'a trap\'s pause, the close, then the trap lifting it');
+});
+
+test('a close on a later track, after a !skip while one was still downloading, still reads the pause at the close', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C'].map(plex) });
+	ctx.player.hear(200000, { ended: true });
+	ctx.player.go(AudioPlayerStatus.Idle);
+	await until(() => ctx.fetches.length === 2, 'B\'s download');
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	ctx.fetches[1].arrive();
+	await until(() => ctx.fetches.length === 3, 'C\'s download');
+	ctx.fetches[2].arrive();
+	await until(() => players.length === 2, 'C\'s player');
+	const c = players[1];
+	c.go(AudioPlayerStatus.Playing);
+	c.hear(40000);
+	pauseCmd.command.process(ctx.bot, null, ctx.message);
+	disconnect(ctx.bot.conn);
+	ctx.cache.set('bot', { channelId: null });
+	resumeCmd.command.process(ctx.bot, null, ctx.message);
+	c.go(AudioPlayerStatus.Idle);
+	await settle();
+	assert.deepStrictEqual(cuts(ctx), [['A', null, false], ['C', 'kick', true]]);
+});
+
+test('a connection without events, as the other Bot tests hand in, plays as before and a !skip still reports skip', async (t) => {
+	const warnings = [];
+	t.mock.method(logger, 'warn', (...args) => { warnings.push(args.join(' ')); });
+	const ctx = setup([plex('A'), plex('B')]);
+	ctx.bot.openConnection = async () => ({
+		state: { status: VoiceConnectionStatus.Ready },
+		subscribe() {},
+		destroy() { this.state = { status: VoiceConnectionStatus.Destroyed }; }
+	});
+	const player = await playNext(ctx);
+	player.hear(20000);
+	assert.strictEqual(ctx.bot.closeWatch, null);
+	skip.command.process(ctx.bot, null, ctx.message, '');
+	await until(() => ctx.fetches.length === 2, 'B\'s download');
+	assert.deepStrictEqual(cuts(ctx), [['A', 'skip', false]]);
+	assert.deepStrictEqual(warnings, []);
+});
+
+test('a close that is no kick reports none: no cached voice state, the bot still in its channel or in another, no close code, a close Discord rejoins, a destroyed connection', async () => {
+	const cases = [
+		['no cache entry for the bot', null, (conn) => disconnect(conn)],
+		['a dropped gateway session', { channelId: 'c1' }, (conn) => disconnect(conn)],
+		['a move', { channelId: 'c1' }, (conn, cache) => { disconnect(conn); cache.set('bot', { channelId: 'c9' }); }],
+		['an endpoint removed', { channelId: 'c1' }, (conn, cache) => { disconnect(conn, { reason: VoiceConnectionDisconnectReason.EndpointRemoved, closeCode: null }); cache.set('bot', { channelId: null }); }],
+		['another close code', { channelId: 'c1' }, (conn, cache) => { conn.state = { ...conn.state, status: VoiceConnectionStatus.Signalling }; cache.set('bot', { channelId: null }); }],
+		['destroyed', { channelId: 'c1' }, (conn, cache) => { conn.destroy(); cache.set('bot', { channelId: null }); }],
+	];
+	for (const [name, botState, close] of cases) {
+		players.length = 0;
+		const ctx = await playingA({ botState });
+		close(ctx.bot.conn, ctx.cache);
+		ctx.player.go(AudioPlayerStatus.Idle);
+		await settle();
+		assert.deepStrictEqual(cutOf(ctx.heard[0]), [null, false], name);
+	}
+});
+
+test('an Idle whose connection reads Disconnected logs one voice-close event, whatever its cut; a close Discord rejoins or a destroyed connection logs none', async () => {
+	const run = async (botState, close) => {
+		players.length = 0;
+		const ctx = await playingA({ botState });
+		close(ctx.bot.conn, ctx.cache);
+		ctx.player.go(AudioPlayerStatus.Idle);
+		await settle();
+	};
+	await run({ channelId: 'c1' }, (conn, cache) => { disconnect(conn); cache.set('bot', { channelId: null }); });
+	await run({ channelId: 'c1' }, (conn) => disconnect(conn));
+	await run(null, (conn) => disconnect(conn));
+	await run({ channelId: 'c1' }, (conn, cache) => { disconnect(conn, { reason: VoiceConnectionDisconnectReason.EndpointRemoved, closeCode: null }); cache.set('bot', { channelId: null }); });
+	await run({ channelId: 'c1' }, (conn) => { conn.state = { ...conn.state, status: VoiceConnectionStatus.Signalling }; });
+	await run({ channelId: 'c1' }, (conn) => conn.destroy());
+	assert.deepStrictEqual(voiceCloses(), [
+		{ reason: 'WebSocketClose', closeCode: 4014, runChannelId: 'c1', botChannelId: 'left', cut: 'kick' },
+		{ reason: 'WebSocketClose', closeCode: 4014, runChannelId: 'c1', botChannelId: 'c1', cut: 'none' },
+		{ reason: 'WebSocketClose', closeCode: 4014, runChannelId: 'c1', botChannelId: 'none', cut: 'none' },
+		{ reason: 'EndpointRemoved', closeCode: 'none', runChannelId: 'c1', botChannelId: 'left', cut: 'none' },
+	]);
+});
+
+test('each track\'s close listener goes at its Idle, or at the teardown of the run that replaces its player, so a shared connection holds one', async () => {
+	const ctx = await playingA({ queue: ['A', 'B', 'C'].map(plex) });
+	const conn = ctx.bot.conn;
+	assert.strictEqual(conn.listenerCount('stateChange'), 1);
+	assert.strictEqual(ctx.bot.closeWatch.connection, conn);
+	ctx.player.hear(1000, { ended: true });
+	ctx.player.go(AudioPlayerStatus.Idle);
+	assert.strictEqual(conn.listenerCount('stateChange'), 0, 'A\'s Idle took its own');
+	assert.strictEqual(ctx.bot.closeWatch, null);
+	await playNext(ctx);
+	assert.strictEqual(ctx.bot.conn, conn, 'B plays on the same connection');
+	assert.strictEqual(conn.listenerCount('stateChange'), 1);
+	const bWatch = ctx.bot.closeWatch;
+
+	// What a Hitster turn does over music: unshift its clip and start it. B's Idle never runs.
+	ctx.bot.songQueue.unshift(plex('Clip'));
+	ctx.bot.playSong(ctx.message);
+	await until(() => ctx.fetches.length === 3, 'the clip\'s download');
+	ctx.fetches[2].arrive();
+	await until(() => players.length === 3, 'the clip\'s player');
+	assert.strictEqual(conn.listenerCount('stateChange'), 1, 'B\'s went with its player');
+	assert.notStrictEqual(ctx.bot.closeWatch, bWatch);
+	assert.strictEqual(ctx.bot.closeWatch.connection, conn);
+});
+

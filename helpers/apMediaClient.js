@@ -10,6 +10,12 @@
 // and 'PlexMediaBot' lets that watch recognise this client's join and leave lines as the bot's own.
 // It never loads a data package: it never shows a name.
 //
+// DeathLink and TrapLink: while the slot's switches have them on, those tags join the client's own
+// (linkTags, read at every Connect), and a change on a live connection goes out as a ConnectUpdate
+// (updateTags). The room routes a Bounce by its tags to every client carrying one of them, the
+// sender included, and stores nothing, so a death or trap this client sent comes back to it, and
+// one sent while it was down never reaches it.
+//
 // Packets are handled one at a time on the base's queue, and everything here runs synchronously
 // inside it. Listeners get plain events and must not hold the queue either: helpers/apMediaGame.js
 // does its Plex and Discord work outside.
@@ -30,12 +36,15 @@
 //   'stale'     {seedName, expected}  RoomInfo named another seed than expectedSeed() (behind a room
 //                                URL, WRONG_ROOM_TRIES times running); the client has stopped
 //                                without sending Connect
+//   'death'     {time, source, cause}     a DeathLink from another slot, never one this client sent
+//   'traplink'  {time, source, trapName}  a TrapLink from another slot, while TrapLink is in the tags
 //   'fatal' {reason, errors} and 'status' {state, detail} come from ArchipelagoClient.
 
 const WebSocket = require('ws');
 const logger = require('./logger.js');
 const { ArchipelagoClient, CLIENT_VERSION } = require('./archipelagoClient.js');
 const { GAME, CLIENT_TAGS, ITEMS_HANDLING, CLIENT_GOAL } = require('./apMediaContracts.js');
+const { plainText } = require('./apMediaLinks.js');
 
 // An archipelago.gg room keeps its seed for life, so another seed behind a room URL is another room.
 // A sleeping room wakes on a new port, and the first read of its page can still name the old one,
@@ -49,6 +58,14 @@ const SAY_MAX = 400;
 // `\!release` each run. Every Say also reaches the whole room as chat.
 const SAY_COMMAND = /^\s*["'\\!]/;
 const PRINTABLE = /^[\x20-\x7e]+$/;
+const DEATH_LINK = 'DeathLink';
+const TRAP_LINK = 'TrapLink';
+// The only tags a slot's switches add, in the order a Connect lists them.
+const LINK_TAGS = Object.freeze([DEATH_LINK, TRAP_LINK]);
+// The room hands a death back to its sender with the time it was sent, so the times of the last
+// few are what tell that echo apart.
+const DEATHS_KEPT = 20;
+const TRAP_NAME_MAX = 60;
 
 // Ids reach sendChecks from stores and slot_data, where one can turn up as a string, and the server
 // matches ints only: a "1347000005" in LocationChecks is dropped without a word.
@@ -73,6 +90,12 @@ function startsWith(list, prefix) {
 	return true;
 }
 
+function sameSet(a, b) {
+	const left = new Set(a);
+	const right = new Set(b);
+	return left.size === right.size && [...left].every((tag) => right.has(tag));
+}
+
 class ApMediaClient extends ArchipelagoClient {
 	/**
 	 * @param {object} options
@@ -87,6 +110,9 @@ class ApMediaClient extends ArchipelagoClient {
 	 *   name belongs to, or null while it belongs to none yet
 	 * @param {object} [options.target]  a fixed room, for a client without resolveWatch
 	 * @param {string} [options.password]
+	 * @param {() => string[]} [options.linkTags]  read at every Connect and updateTags: the link tags
+	 *   the slot's switches have on; only DeathLink and TrapLink count
+	 * @param {() => number} [options.now]  ms since the epoch, for the time a Bounce carries
 	 */
 	constructor(options = {}) {
 		super({
@@ -98,6 +124,12 @@ class ApMediaClient extends ArchipelagoClient {
 		this._resolveWatch = typeof options.resolveWatch === 'function' ? options.resolveWatch : null;
 		this._hasSlotData = typeof options.hasSlotData === 'function' ? options.hasSlotData : () => false;
 		this._expectedSeed = typeof options.expectedSeed === 'function' ? options.expectedSeed : () => null;
+		this._linkTags = typeof options.linkTags === 'function' ? options.linkTags : () => [];
+		this._now = typeof options.now === 'function' ? options.now : Date.now;
+		this._linkTagsFailed = false;
+		// What the last Connect or ConnectUpdate told the room, which updateTags compares with.
+		this.sentTags = null;
+		this.deathTimes = [];
 		this.slotData = null;
 		this.items = [];
 		this.inventoryKnown = false;
@@ -109,7 +141,21 @@ class ApMediaClient extends ArchipelagoClient {
 	}
 
 	get tags() {
-		return [...CLIENT_TAGS];
+		return [...CLIENT_TAGS, ...this._linkTagList()];
+	}
+
+	_linkTagList() {
+		let wanted;
+		try {
+			wanted = this._linkTags();
+		} catch (err) {
+			if (!this._linkTagsFailed) {
+				this._linkTagsFailed = true;
+				logger.warn(`[AP:${this.label}] could not read the slot's link tags, so it connects without them: ${err.message || err}`);
+			}
+			return [];
+		}
+		return Array.isArray(wanted) ? LINK_TAGS.filter((tag) => wanted.includes(tag)) : [];
 	}
 
 	/** Connected with the socket open: the only state in which a check or the goal goes anywhere. */
@@ -136,6 +182,8 @@ class ApMediaClient extends ArchipelagoClient {
 	}
 
 	connectPacket() {
+		const tags = this.tags;
+		this.sentTags = tags;
 		return {
 			cmd: 'Connect',
 			game: GAME,
@@ -144,7 +192,7 @@ class ApMediaClient extends ArchipelagoClient {
 			uuid: this.uuid,
 			version: CLIENT_VERSION,
 			items_handling: ITEMS_HANDLING,
-			tags: this.tags,
+			tags,
 			slot_data: !this._slotDataHeld(),
 		};
 	}
@@ -187,8 +235,33 @@ class ApMediaClient extends ArchipelagoClient {
 			case 'LocationInfo':
 				this.emit('scouted', { locations: Array.isArray(packet.locations) ? packet.locations : [] });
 				return;
+			case 'Bounced':
+				this._absorbBounced(packet);
+				return;
 			default:
 				return super._handlePacket(packet);
+		}
+	}
+
+	// The base renders a DeathLink as a relay line, which is the watch's business. A stock client's
+	// keep-alive is a Bounce to its own slot with neither tags nor data, and reaches this client too
+	// whenever a person plays the same slot.
+	_absorbBounced(packet) {
+		const tags = Array.isArray(packet.tags) ? packet.tags : [];
+		const data = packet.data && typeof packet.data === 'object' ? packet.data : null;
+		// The bot's own rule (D28), and a source the game would show as nothing (plainText: empty, or
+		// white space and control characters alone) counts as none; any other goes on as sent, which
+		// is what the game matches its own deaths against. The stock clients never act on a death with
+		// no time either, but do act on one with no source; without a time, one TrapLink reaching two
+		// of a person's slots would act on both.
+		if (!data || !Number.isFinite(data.time) || typeof data.source !== 'string' || !plainText(data.source)) return;
+		const { time, source } = data;
+		if (tags.includes(DEATH_LINK) && source !== this.slot && !this.deathTimes.includes(time)) {
+			this.emit('death', { time, source, cause: String(data.cause ?? '') });
+		}
+		if (tags.includes(TRAP_LINK) && this.tags.includes(TRAP_LINK) && source !== this.slot) {
+			const trapName = Array.from(String(data.trap_name ?? '')).slice(0, TRAP_NAME_MAX).join('');
+			if (trapName) this.emit('traplink', { time, source, trapName });
 		}
 	}
 
@@ -340,6 +413,46 @@ class ApMediaClient extends ArchipelagoClient {
 	say(text) {
 		if (typeof text !== 'string' || !text.trim() || !PRINTABLE.test(text) || SAY_COMMAND.test(text)) return false;
 		return this._sendNow({ cmd: 'Say', text: text.slice(0, SAY_MAX) });
+	}
+
+	/**
+	 * Tell the room the tags the slot's switches give now. MultiServer replaces a client's tags on a
+	 * ConnectUpdate and prints a TagsChanged line to the room, which a watch takes for the bot's own.
+	 * @returns {boolean} true when a ConnectUpdate went out: the set changed and the socket is ready
+	 */
+	updateTags() {
+		if (!this.isReady) return false;
+		const tags = this.tags;
+		if (this.sentTags && sameSet(tags, this.sentTags)) return false;
+		if (!this._sendNow({ cmd: 'ConnectUpdate', tags })) return false;
+		this.sentTags = tags;
+		return true;
+	}
+
+	/**
+	 * A DeathLink death from the slot, sent as a stock client sends one, with the slot name as the room
+	 * spells it for its source.
+	 * @param {string} cause plain text
+	 * @returns {number|false} the time it sent, in unix seconds, which comes back unchanged with the
+	 *   room's echo; false when DeathLink is off for the slot or nothing went out
+	 */
+	sendDeath(cause) {
+		if (!this.tags.includes(DEATH_LINK)) return false;
+		const time = this._now() / 1000;
+		if (!this._sendNow({ cmd: 'Bounce', tags: [DEATH_LINK], data: { time, source: this.slot, cause: String(cause ?? '') } })) return false;
+		this.deathTimes.push(time);
+		if (this.deathTimes.length > DEATHS_KEPT) this.deathTimes.shift();
+		return time;
+	}
+
+	/**
+	 * One of the slot's own traps, out to the room's TrapLink games under a name they know.
+	 * @param {string} trapName
+	 * @returns {boolean} false when TrapLink is off for the slot or nothing went out
+	 */
+	sendTrapLink(trapName) {
+		if (!this.tags.includes(TRAP_LINK)) return false;
+		return this._sendNow({ cmd: 'Bounce', tags: [TRAP_LINK], data: { time: this._now() / 1000, source: this.slot, trap_name: String(trapName ?? '') } });
 	}
 
 	// The base _send drops a packet silently when the socket is down; a caller holding pending checks

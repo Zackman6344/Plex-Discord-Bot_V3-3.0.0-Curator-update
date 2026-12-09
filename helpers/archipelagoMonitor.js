@@ -643,6 +643,22 @@ function describe(client, slotId, kind, query) {
     }
 }
 
+/**
+ * Whether a relayed DeathLink came from a slot a game of the bot is bound to on this watch, as that
+ * game's describer answers `bound`: Plex Media posts its own line for each death its slots send.
+ * The bot's game client sends its slot name as the source, so an aliased name finds no slot.
+ */
+function sentByBoundSlot(state, line) {
+    const data = line && line.packet && line.packet.data;
+    const source = data && data.source !== undefined && data.source !== null ? String(data.source) : '';
+    const client = state.client;
+    if (!source || !client || typeof client.canonicalSlotName !== 'function') return false;
+    const slot = client.canonicalSlotName(source);
+    const slotId = slot ? client.slotIdFor(slot) : null;
+    if (slotId === null || slotId === undefined) return false;
+    return describe(client, slotId, 'bound', { watchId: state.watch.id, seedName: client.seedName, slot, slotId }) === true;
+}
+
 const HINT_NOTE_MAX = 300;
 
 /** A describer's line for under a hint ping, trimmed and cut by code point, or '' for none. */
@@ -746,6 +762,8 @@ function attach(state) {
         // server re-sends a hint whenever somebody asks for it again, and live relays each one.
         const dedupe = line.type === 'ItemSend' || line.type === 'Goal';
         if (key && dedupe && catchup.has(watch.id, seed, key)) return;
+        // A death one of the bot's own game slots on this watch sent: that game posts its own line.
+        if (line.type === 'DeathLink' && sentByBoundSlot(state, line)) return;
 
         if (!shouldRelay(watch, line)) {
             // Recorded now, so switching the filter off later does not make a catch-up dump every

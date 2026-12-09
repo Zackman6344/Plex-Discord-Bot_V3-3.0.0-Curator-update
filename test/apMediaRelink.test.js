@@ -13,6 +13,22 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const Module = require('node:module');
+
+// config/plex.js is this stand-in, which counts its reads; the last case expects none.
+let plexConfigReads = 0;
+let plexConfigFile = null;
+try {
+	plexConfigFile = require.resolve('../config/plex.js');
+} catch (_) {}
+if (plexConfigFile) {
+	const stand = new Module(plexConfigFile, module);
+	stand.filename = plexConfigFile;
+	stand.loaded = true;
+	stand.exports = new Proxy({}, { get: () => { plexConfigReads += 1; return undefined; } });
+	require.cache[plexConfigFile] = stand;
+}
+
 const credit = require('../helpers/apMediaCredit.js');
 const logger = require('../helpers/logger.js');
 const {
@@ -133,7 +149,7 @@ function heldRunner() {
 async function trapSetup(t) {
 	const runner = heldRunner();
 	const trapTimers = handTimers();
-	const h = await setup(t, { game: { trapRunner: () => runner, trapTimers, trapDefer: (fn) => fn() } });
+	const h = await setup(t, { game: { trapRunner: () => runner, trapTimers, trapDefer: (fn) => fn(), plexConfig: {} } });
 	h.runner = runner;
 	h.trapTimers = trapTimers;
 	return h;
@@ -701,6 +717,17 @@ test('a stale slot whose retry adopts a seed with a record keeps an announce it 
 // what it read meanwhile for another slot on the same Plex account; a drop read the whole seed.
 
 const AFTER_S = AFTER / 1000;
+// A keep made while the slot counted reads from a window before its mark and skips what the poll had
+// read by the unlink (7.6): gapFromS stays the second after the mark, as wave 2 wrote it, gapWindowS
+// is a window back, and the read starts at the seed's start here, which the window reaches past.
+const GAP_S = AFTER_S - require('../helpers/apMediaWatch.js').WINDOW_S;
+const SEED_S = FIXTURE.generated_at;
+// The read a keep with its mark at AFTER_S owes: [gapFromS, gapWindowS].
+const OWED = [AFTER_S + 1, GAP_S];
+const owedOf = (h, key) => {
+	const b = h.store.bindings.get(key);
+	return [b.gapFromS, b.gapWindowS];
+};
 const TWO_ROOM = { known: true, slots: { [SLOT]: 'Plex Media', Watcher: 'ChecksFinder', ZackTwo: 'Plex Media' } };
 const TWO_SLOTS = {
 	slots: [{ name: SLOT, game: 'Plex Media' }, { name: 'Watcher', game: 'ChecksFinder' }, { name: 'ZackTwo', game: 'Plex Media' }],
@@ -758,7 +785,7 @@ for (const keep of [true, false]) {
 		const reads = backfills(h);
 		await relink(h);
 		await readsDone(h, reads);
-		assert.deepStrictEqual(reads.map((r) => r.floorS), [keep ? AFTER_S + 1 : FIXTURE.generated_at], 'a keep reads on from its mark');
+		assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S], 'a keep reads a window back from its mark, here from the start of the seed');
 		assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
 		assert.strictEqual(h.store.bindings.get(key).backfillSeed, SEED);
 		await poll(h);
@@ -778,7 +805,7 @@ test('with no other slot on the account, a play both the relink\'s read and the 
 	const reads = backfills(h);
 	await relink(h);
 	await readsDone(h, reads);
-	assert.deepStrictEqual(reads.map((r) => r.floorS), [AFTER_S + 1]);
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S]);
 	await poll(h);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
 	const credits = h.events.filter((e) => e.kind === 'apmedia-credit' && e.source === 'history' && /Matrix/.test(e.title));
@@ -807,9 +834,57 @@ test('under locked_watches ignore, a play the slot saw while its title was locke
 	await relink(h);
 	await readsDone(h, reads);
 	assert.ok(runtime(h, key).counts.units.get(N1917.unit) > 0, 'open now');
-	assert.deepStrictEqual(reads.map((r) => r.floorS), [AFTER_S + 1]);
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S]);
 	await poll(h);
 	assert.strictEqual(earned1917(), 0);
+});
+
+// The bug (final review C16): the restore wrote the window's start into gapFromS, which 505c69c reads
+// as wave 2's floor with no skip, so after a rollback an owed read took the whole window again and
+// credited a play that had earned nothing when it was made.
+test('an owed 7.6 read keeps wave 2\'s gapFromS, so a rollback\'s read starts at the mark and credits nothing locked; this code\'s read still skips what the unlink had read', async (t) => {
+	const h = await setup(t, { sd: slotData({ locked_watches: 'ignore' }) });
+	const key = await linkSlot(h);
+	play(h, N1917.rk, AFTER_S);
+	await poll(h);
+	await receive(h, key, WILD);
+	assert.ok((await h.game.redeem(key, 'Popcorn')).ok);
+	assert.strictEqual(earnedOf(h, key, N1917.ids), 0, 'locked when it was played');
+	assert.ok((await h.game.unlink(key, OWNER, { keep: true })).ok);
+	const seenKeys = keptRecord(h).seenKeys;
+	assert.strictEqual(seenKeys.length, 1);
+	h.server.pushItems(1, [{ item: N1917.unit, location: 999, player: 2, flags: 1 }]);
+	const reads = backfills(h);
+	h.pms.fail = 'Plex is restarting';
+	await relink(h);
+	await readsDone(h, reads);
+	h.pms.fail = null;
+	assert.ok(runtime(h, key).counts.units.get(N1917.unit) > 0, 'open now');
+	const b = h.store.bindings.get(key);
+	assert.deepStrictEqual([b.gapFromS, b.gapWindowS, b.gapSkip], [...OWED, seenKeys], 'the read is owed');
+
+	// 505c69c's read of this binding: from max(the seed's start, gapFromS), with no skip.
+	const delivered = [];
+	await h.game._internal.watcher().backfill({
+		accountId: 1,
+		floorS: Math.max(SEED_S, b.gapFromS),
+		deliver: (event) => {
+			delivered.push(event.ratingKey);
+			return h.game._internal.handleEvent(event, key);
+		},
+	});
+	await h.game._internal.idle();
+	assert.deepStrictEqual([delivered, earnedOf(h, key, N1917.ids)], [[], 0]);
+
+	h.game.stop();
+	h.game.start({ discord: h.discord, bot: h.bot });
+	await waitFor(() => reads.length === 3, 'this code\'s read at the start');
+	await readsDone(h, reads);
+	await waitFor(() => row(h, key).inventoryKnown, 'back after the restart');
+	await h.game._internal.idle();
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S, AFTER_S + 1, SEED_S], 'the relink\'s, 505c69c\'s, then this code\'s from the window');
+	assert.strictEqual(earnedOf(h, key, N1917.ids), 0, 'the play the unlink had read is skipped');
+	assert.deepStrictEqual([...owedOf(h, key), h.store.bindings.get(key).gapSkip], [null, null, null], 'the read ended');
 });
 
 test('a slot stale at its unlink with keep has the stretch since it stopped counting read at the relink', async (t) => {
@@ -840,6 +915,7 @@ test('a slot stale at its unlink with keep has the stretch since it stopped coun
 	assert.ok(h.store.marks.get(1).newestViewedAt >= staleS + 1800, 'read for the other room');
 	assert.ok((await h.game.unlink(key, OWNER, { keep: true })).ok);
 	assert.strictEqual(keptRecord(h).creditedToS, staleS - 1);
+	assert.strictEqual(keptRecord(h).seenKeys, null, 'a slot that had stopped counting keeps no keys, so wave 2\'s read stays (7.6)');
 
 	h.monitor.put(0, { target: home }, 'repointed');
 	const reads = backfills(h);
@@ -847,6 +923,47 @@ test('a slot stale at its unlink with keep has the stretch since it stopped coun
 	await readsDone(h, reads);
 	assert.deepStrictEqual(reads.map((r) => r.floorS), [staleS]);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
+});
+
+// The bug (wave 2's final verify, game issue 2): a row that reached Plex late with an older viewedAt
+// (an offline Plexamp play), dated before the unlink's mark and read by the poll meanwhile for
+// another slot of the account, was never credited to the restored slot.
+test('a row that reaches Plex late, dated before the unlink\'s mark and read meanwhile for another slot, counts once at the relink (7.6)', async (t) => {
+	const h = await setup(t, { room: TWO_ROOM, server: TWO_SLOTS });
+	const key = await linkSlot(h);
+	await linkSlot(h, { slot: 'ZackTwo' });
+	play(h, N1917.rk, AFTER_S);
+	await poll(h);
+	assert.ok((await h.game.unlink(key, OWNER, { keep: true })).ok);
+	assert.deepStrictEqual(keptRecord(h).seenKeys, h.store.marks.get(1).seen, 'the window the poll had read');
+	h.clock += 2 * 60 * MIN_MS;
+	play(h, MATRIX.rk, AFTER_S - 3600);
+	await poll(h);
+	assert.strictEqual(h.store.marks.get(1).seen.length, 2, 'read for ZackTwo and marked seen');
+	const reads = backfills(h);
+	await relink(h);
+	await readsDone(h, reads);
+	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
+	assert.deepStrictEqual([...owedOf(h, key), h.store.bindings.get(key).gapSkip], [null, null, null], 'the read ended');
+	await poll(h);
+	const credits = h.events.filter((e) => e.kind === 'apmedia-credit' && e.slot === SLOT && e.source === 'history');
+	assert.deepStrictEqual(credits.map((e) => e.title), ['1917', 'The Matrix (1999)'], 'each row once: 1917 before the unlink, the late row at the relink');
+	assert.strictEqual(h.store.bindings.get(key).banked.length, 8);
+});
+
+test('a window past the archive\'s cap keeps no keys, and the restore reads from the mark on (7.6)', async (t) => {
+	const h = await setup(t);
+	const key = await linkSlot(h);
+	play(h, N1917.rk, AFTER_S);
+	await poll(h);
+	const mark = h.store.marks.get(1);
+	h.store.marks.set(1, { ...mark, seen: [...mark.seen, ...Array.from({ length: h.store.archive.seenMax }, (_, i) => `/status/sessions/history/x${i}`)] });
+	assert.ok((await h.game.unlink(key, OWNER, { keep: true })).ok);
+	assert.strictEqual(keptRecord(h).seenKeys, null);
+	const reads = backfills(h);
+	await relink(h);
+	await readsDone(h, reads);
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [AFTER_S + 1]);
 });
 
 test('a record no Plex history had reached reads the whole seed at the relink once the account has a mark', async (t) => {
@@ -919,11 +1036,11 @@ test('a keep\'s read of the history the slot missed that fails is read again at 
 	await readsDone(h, reads);
 	h.pms.fail = null;
 	assert.strictEqual(matrixEarned(h, key), 0);
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, AFTER_S + 1, 'kept for the next try');
+	assert.deepStrictEqual(owedOf(h, key), OWED, 'kept for the next try');
 	assert.ok(h.logger.lines.some((l) => l.level === 'warn' && l.text.includes(`could not read the Plex history of ${SLOT}`)), JSON.stringify(h.logger.lines));
 
 	await restartGame(h, reads);
-	assert.deepStrictEqual(reads.map((r) => r.floorS), [AFTER_S + 1, AFTER_S + 1]);
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S, SEED_S]);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
 	assert.strictEqual(h.store.bindings.get(key).gapFromS, null, 'read');
 });
@@ -932,14 +1049,14 @@ test('a keep\'s read still out when the bot process stops is read by the next pr
 	const { h, key } = await gapSetup(t);
 	h.game._internal.watcher().backfill = () => new Promise(() => {});
 	await relink(h);
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, AFTER_S + 1);
+	assert.deepStrictEqual(owedOf(h, key), OWED);
 	h.game.stop();
 	h.game = h.make();
 	h.game.start({ discord: h.discord, bot: h.bot });
 	const reads = backfills(h);
 	await waitFor(() => reads.length === 1, 'the read of the next process');
 	await readsDone(h, reads);
-	assert.deepStrictEqual(reads.map((r) => r.floorS), [AFTER_S + 1]);
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S]);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
 	assert.strictEqual(h.store.bindings.get(key).gapFromS, null);
 	await waitFor(() => h.game.status().bindings.every((r) => r.inventoryKnown), 'both connected');
@@ -962,7 +1079,7 @@ test('a Plex read that fails for one row of that history holds back none of the 
 	await readsDone(h, reads);
 	assert.strictEqual(failures, 1);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length, 'the row after it counted');
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, AFTER_S + 1, 'tried again later');
+	assert.deepStrictEqual(owedOf(h, key), OWED, 'tried again later');
 
 	await restartGame(h, reads);
 	assert.strictEqual(h.store.bindings.get(key).gapFromS, null);
@@ -982,7 +1099,7 @@ test('a second keep of the slot reads its own stretch at its relink', async (t) 
 	await poll(h);
 	await relink(h);
 	await readsDone(h, reads);
-	assert.deepStrictEqual(reads.map((r) => r.floorS), [AFTER_S + 1, AFTER_S + 3601]);
+	assert.deepStrictEqual(reads.map((r) => r.floorS), [SEED_S, SEED_S]);
 	assert.strictEqual(earnedOf(h, key, HALLOWEEN.ids), HALLOWEEN.ids.length);
 });
 
@@ -1004,11 +1121,11 @@ test('a relink made while the player\'s consent is not in force reads the stretc
 	const reads = backfills(h);
 	await relink(h, { user: FRIEND, by: OWNER });
 	assert.deepStrictEqual(reads, [], 'nothing read without consent');
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, AFTER_S + 1);
+	assert.deepStrictEqual(owedOf(h, key), OWED);
 	assert.ok((await h.game.grantConsent(FRIEND)).ok);
 	await waitFor(() => reads.length === 1, 'the read at the consent');
 	await readsDone(h, reads);
-	assert.strictEqual(reads[0].floorS, AFTER_S + 1);
+	assert.strictEqual(reads[0].floorS, SEED_S);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
 });
 
@@ -1019,14 +1136,14 @@ test('a read still owed when the account has no history mark any more is left to
 	await relink(h);
 	await readsDone(h, reads);
 	h.pms.fail = null;
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, AFTER_S + 1);
+	assert.deepStrictEqual(owedOf(h, key), OWED);
 	h.store.marks.remove(1);
 	h.game.stop();
 	h.game.start({ discord: h.discord, bot: h.bot });
 	await waitFor(() => h.game.status().bindings.every((r) => r.inventoryKnown), 'both back after the restart');
 	await h.game._internal.idle();
 	assert.strictEqual(reads.length, 1, 'no second read');
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, null);
+	assert.deepStrictEqual([...owedOf(h, key), h.store.bindings.get(key).gapSkip], [null, null, null]);
 	await poll(h);
 	assert.strictEqual(matrixEarned(h, key), MATRIX.ids.length);
 });
@@ -1034,7 +1151,7 @@ test('a read still owed when the account has no history mark any more is left to
 test('a slot that takes a new seed on drops the read it still owed its old one', async (t) => {
 	const h = await setup(t);
 	const key = await linkSlot(h);
-	h.store.bindings.patch(key, { gapFromS: AFTER_S + 1 });
+	h.store.bindings.patch(key, { gapFromS: AFTER_S + 1, gapWindowS: GAP_S, gapSkip: ['/status/sessions/history/1'] });
 	const fresh = await startApMediaServer({ seedName: 'Seed_NEW', slotData: { 1: slotData() }, locations: { 1: ALL_LOCATIONS }, startInventory: { 1: START } });
 	t.after(() => fresh.close());
 	h.monitor.put(0, { target: fresh.target }, 'repointed');
@@ -1043,7 +1160,7 @@ test('a slot that takes a new seed on drops the read it still owed its old one',
 	assert.ok((await h.game.retry(key)).ok);
 	await waitFor(() => row(h, key).seedName === 'Seed_NEW' && row(h, key).inventoryKnown, 'the new seed');
 	await h.game._internal.idle();
-	assert.strictEqual(h.store.bindings.get(key).gapFromS, null);
+	assert.deepStrictEqual([...owedOf(h, key), h.store.bindings.get(key).gapSkip], [null, null, null]);
 });
 
 // --- whose progress comes back ----------------------------------------------------------------------
@@ -1238,4 +1355,9 @@ test('a link of a slot linked already that is not active names its state and the
 	assert.strictEqual(await again('orphaned', { reason: 'orphaned', errors: [], fix: gone }), `${linked} It is orphaned. ${gone}`);
 	assert.strictEqual(await again('refused', { reason: 'InvalidSlot', errors: [] }), `${linked} It is refused (\`InvalidSlot\`).`, 'a hand edit with no fix');
 	assert.strictEqual(await again('active', null), linked);
+});
+
+// Runs last, so it covers every case above.
+test('no case reads the checkout\'s config/plex.js', () => {
+	assert.strictEqual(plexConfigReads, 0);
 });

@@ -251,6 +251,7 @@ async function setup(t, options = {}) {
 		catalog: { works: {}, work: (id) => h.catalog.works[id] || null },
 		events: [],
 		clock: AFTER + 3600000,
+		start: AFTER + 3600000,
 	};
 	h.bookmarks = { marks: new Map(), forUser: (id) => h.bookmarks.marks.get(String(id)) || [] };
 	h.make = (more = {}) => createGame({
@@ -313,6 +314,126 @@ async function receive(h, key, item) {
 
 const historyEvent = (rk, extra = {}) => ({ type: 'complete', source: 'history', accountId: 1, ratingKey: rk, at: AFTER, ...extra });
 
+// --- DeathLink, TrapLink and Plex control (wave 4) ------------------------------------------
+
+// The game client with the wave 4 link methods recorded rather than sent (W4-B builds the real
+// ones): updateTags() records what linkTags() gives, sendDeath() returns the time it would send, and
+// a test emits 'death' and 'traplink' as the real client does for a Bounced packet.
+class LinkClient extends ApMediaClient {
+	constructor(options = {}) {
+		super(options);
+		this.linkTagsOf = typeof options.linkTags === 'function' ? options.linkTags : () => [];
+		this.clockOf = typeof options.now === 'function' ? options.now : Date.now;
+		this.tagUpdates = [];
+		this.deathsSent = [];
+		this.trapLinksSent = [];
+	}
+
+	updateTags() {
+		this.tagUpdates.push(this.linkTagsOf());
+		return true;
+	}
+
+	sendDeath(cause) {
+		if (!this.isReady || !this.linkTagsOf().includes('DeathLink')) return false;
+		const time = this.clockOf() / 1000;
+		this.deathsSent.push({ cause, time });
+		return time;
+	}
+
+	sendTrapLink(trapName) {
+		if (!this.isReady || !this.linkTagsOf().includes('TrapLink')) return false;
+		this.trapLinksSent.push(trapName);
+		return true;
+	}
+}
+
+// A trap runner that records: listening() answers from `where` (userId -> {where, guildId}), apply()
+// from `answer`, and death() from `deathAnswer`.
+function fakeRunner() {
+	const r = {
+		where: new Map(),
+		applied: [],
+		deaths: [],
+		ended: [],
+		answer: { applied: true, line: 'the music pauses for 60 seconds, or until someone resumes it', until: null },
+		deathAnswer: { applied: true, where: 'music', line: 'the bot left voice, its queue cleared' },
+		listening: (userId) => r.where.get(String(userId)) || null,
+		async apply(kind, { userId, slot }) {
+			r.applied.push({ kind, userId, slot });
+			return typeof r.answer === 'function' ? r.answer(kind) : r.answer;
+		},
+		async end(userId) {
+			r.ended.push(String(userId));
+			return false;
+		},
+		async restore() {},
+		stop() {},
+		async death(userId) {
+			r.deaths.push(String(userId));
+			return typeof r.deathAnswer === 'function' ? r.deathAnswer(userId) : r.deathAnswer;
+		},
+	};
+	return r;
+}
+
+// The Plex control as the game calls it (W4-C builds the real one): a Companion-capable session is a
+// local Plex HTPC; every call is recorded.
+function fakePlexControl() {
+	const c = {
+		calls: [],
+		stopAnswer: { stopped: true, how: 'terminate', code: null },
+		pauseAnswer: { paused: true, code: null },
+		applyAnswer: null,
+		endAnswer: true,
+		canApply: (kind, s) => ['commercial_break', 'intermission', 'rewind', 'shuffle_mode'].includes(kind)
+			&& !!s && !!s.player && s.player.local === true && s.player.product === 'Plex HTPC',
+		async apply(kind, { session, userId, slot }) {
+			c.calls.push({ call: 'apply', kind, sessionId: session.sessionId, userId, slot });
+			if (c.applyAnswer) return typeof c.applyAnswer === 'function' ? c.applyAnswer(kind) : c.applyAnswer;
+			const words = { commercial_break: 'the Plex player pauses for 30 seconds', intermission: 'the Plex player pauses for 60 seconds', rewind: 'the Plex player goes back 5 minutes', shuffle_mode: 'the Plex player goes back to the start' };
+			const pause = { commercial_break: 30000, intermission: 60000 }[kind];
+			return { applied: true, line: words[kind], until: pause ? c.now() + pause : undefined, id: pause ? 1000000001 : undefined };
+		},
+		async pauseNow(session) {
+			c.calls.push({ call: 'pauseNow', sessionId: session.sessionId });
+			return c.pauseAnswer;
+		},
+		async stopStream(session, { reason } = {}) {
+			c.calls.push({ call: 'stopStream', sessionId: session.sessionId, terminateId: session.terminateId, reason });
+			return typeof c.stopAnswer === 'function' ? c.stopAnswer(session) : c.stopAnswer;
+		},
+		async end(userId) {
+			c.calls.push({ call: 'end', userId: String(userId) });
+			return c.endAnswer;
+		},
+		stop() {
+			c.calls.push({ call: 'stop' });
+		},
+		now: () => Date.now(),
+	};
+	return c;
+}
+
+// One /status/sessions row as Plex sends it; account 1's User by default.
+function plexRow({ rk = MATRIX.rk, offset = 0, duration = 8160000, state = 'playing', type = 'movie', user = { id: '1', title: 'Owner' }, id = 'sess-1', key = '12', machine = 'htpc-1', product = 'Plex HTPC', local = true, show = null } = {}) {
+	const row = {
+		ratingKey: String(rk), viewOffset: offset, duration, type, User: user, sessionKey: key,
+		Player: { state, machineIdentifier: machine, product, platform: 'Windows', platformVersion: '10', version: '1.66.1', title: 'Living Room', local },
+		Session: { id, location: local ? 'lan' : 'wan' },
+	};
+	if (show !== null) row.grandparentRatingKey = String(show);
+	return row;
+}
+
+// One sessions poll at `ms` after the harness clock's start with these rows, then the queue.
+async function pollAt(h, ms, rows) {
+	h.clock = h.start + ms;
+	h.pms.sessionRows = rows;
+	await h.game._internal.watcher().pollSessions();
+	await h.game._internal.idle();
+}
+
 function hasAll(set, ids) {
 	return ids.every((id) => set.has(id));
 }
@@ -339,4 +460,5 @@ module.exports = {
 	slotData, quietLogger, handTimers, fakeMonitor, fakeConfigStore, fakeDiscord, fakePms, fakeBot, baseConfig, setup,
 	runtime, row, sentChecks, linkSlot, posts, settledPosts, receive, historyEvent, hasAll, reconnectNow,
 	sessionSpan, MIN_MS, earned,
+	LinkClient, fakeRunner, fakePlexControl, plexRow, pollAt,
 };

@@ -4,7 +4,7 @@ function stop(bot, client) {
     // !restart builds a second Bot in this same process. bot.destroy() leaves a playing track
     // alone, so this one's player and voice connection played on where no Stop could reach them.
     // Stopped here, while the gateway is still up, the connection's destroy also leaves voice.
-    // The book goes first: its saves are synchronous, and process.exit follows straight after.
+    // The book goes first: its saves are synchronous, and on a quit process.exit follows within 3.5 s.
     try { if (bot.books) bot.books.shutdown(); } catch (_) {}
     // After the books: their stop() ends each session, which queues the stub edit for any open
     // read-along DM page. On a signal the process exits before that edit is sent, and the left-over
@@ -18,13 +18,35 @@ function stop(bot, client) {
     try { require('../helpers/kometaTheater.js').stopKometaTheater(); } catch (_) {}
     try { require('../helpers/archipelagoMonitor.js').detachArchipelagoMonitor(); } catch (_) {}
     // Its game clients and pollers belong to this bot; lines not yet posted wait for the next client.
-    try { require('../helpers/apMediaGame.js').stop(); } catch (_) {}
+    // Its stop() answers a promise for the plays lifting the Plex pauses its traps made, which a
+    // quit waits on and stop() hands back.
+    let lifting;
+    try { lifting = require('../helpers/apMediaGame.js').stop(); } catch (_) {}
     // Before the music stops: a Hitster game ending here stops its own clip first.
     try { require('../helpers/restartHandoff.js').endAll(client); } catch (_) {}
     bot.songQueue = [];
     bot.stop();
     bot.destroy();
     client.destroy();
+    return lifting;
+}
+
+// A quit waits this long at most for the Plex lifts (stop-bot.ps1 gives the process 10 s). The
+// timer is unref'd, so it never holds the process open by itself.
+const QUIT_WAIT_MS = 3000;
+// Not process.exit(0) straight away: on Windows an exit right after a fetch (a lifting play's)
+// aborted on the libuv assertion loginFailed describes while V8's background threads were still
+// busy, so the process died with 0xC0000409 rather than 0. A setImmediate was not long enough, and
+// with 100 ms 2 quits of 438 still aborted.
+const EXIT_DELAY_MS = 500;
+
+function waitAtMost(promise, ms) {
+    let timer = null;
+    const cap = new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+    });
+    return Promise.race([promise, cap]).finally(() => clearTimeout(timer));
 }
 
 // !restart runs start() again in this process. A quitter per start() closed over its own bot,
@@ -39,10 +61,14 @@ async function quitter(){
     const logger = require('../helpers/logger.js');
     try {
        logger.info('Bot shutdown');
-       if (current) stop(current.bot, current.client);
+       if (current) {
+          const lifting = stop(current.bot, current.client);
+          if (lifting && typeof lifting.then === 'function') await waitAtMost(lifting, QUIT_WAIT_MS);
+       }
     } catch (e){
        logger.error('Error during shutdown:', e);
     } finally {
+       await new Promise((resolve) => setTimeout(resolve, EXIT_DELAY_MS));
        process.exit(0);
     }
 }

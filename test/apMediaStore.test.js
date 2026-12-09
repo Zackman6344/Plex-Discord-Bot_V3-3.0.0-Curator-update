@@ -638,7 +638,7 @@ test('kept progress is put, read by seed, slot and user, listed and removed, and
 	const { store, paths } = make({ now: c.now });
 	assert.strictEqual(store.archive.put(keptRecord(c)), true);
 	const got = store.archive.get('S1', ' ZACK ', ZACK);
-	assert.deepStrictEqual(Object.keys(got), ['key', 'seedName', 'slot', 'userId', 'watchId', 'archivedAt', 'creditedToS', 'binding']);
+	assert.deepStrictEqual(Object.keys(got), ['key', 'seedName', 'slot', 'userId', 'watchId', 'archivedAt', 'creditedToS', 'seenKeys', 'binding']);
 	assert.deepStrictEqual([got.key, got.seedName, got.slot, got.userId, got.watchId, got.archivedAt], [`S1::zack::${ZACK}`, 'S1', 'Zack', ZACK, 0, c.t]);
 	assert.deepStrictEqual([got.binding.banked, got.binding.wildUsed, got.binding.heard, got.binding.seedName], [[1347000005], 1, { 'movie|rk:1': [[0, 600000]] }, 'S1']);
 	assert.deepStrictEqual(store.archive.list(), [got]);
@@ -945,4 +945,62 @@ test('heard keeps a session range\'s pad, takes keys as long as an entry id allo
 	assert.strictEqual(total, 4096, 'and 4,096 a binding, the titles after that dropped');
 	assert.strictEqual(total, credit.HEARD_TOTAL_MAX, 'the game stops starting titles at the same number');
 	assert.strictEqual(Object.keys(capped).length, 64);
+});
+
+test('an armed trap that came in through TrapLink keeps linked and its name, cut to 60; an item trap keeps its four fields', () => {
+	const { store } = make();
+	const b = store.bindings.put(binding({
+		armed: [
+			{ kind: 'intermission', at: 5, from: 'Alice', told: false, linked: true, link: 'Stun Trap' },
+			{ kind: 'rewind', at: 6, from: 'Bob', told: true, linked: 'yes', link: 'Teleport Trap' },
+			{ kind: 'slow_motion', at: 7, from: 'Carol', linked: true, link: 'x'.repeat(80) },
+			{ kind: 'commercial_break', at: 8, from: 'Dan', linked: true },
+		],
+	}));
+	assert.deepStrictEqual(b.armed, [
+		{ kind: 'intermission', at: 5, from: 'Alice', told: false, linked: true, link: 'Stun Trap' },
+		{ kind: 'rewind', at: 6, from: 'Bob', told: true },
+		{ kind: 'slow_motion', at: 7, from: 'Carol', told: false, linked: true, link: 'x'.repeat(60) },
+		{ kind: 'commercial_break', at: 8, from: 'Dan', told: false, linked: true, link: '' },
+	]);
+});
+
+test('an armed trap\'s sender and TrapLink name are cut between characters, so an emoji across the cut stays whole', () => {
+	const { store } = make();
+	const ice = String.fromCodePoint(0x1f9ca);
+	const b = store.bindings.put(binding({
+		armed: [{ kind: 'intermission', at: 5, from: `${'b'.repeat(99)}${ice}${ice}`, told: false, linked: true, link: `${'a'.repeat(59)}${ice}${ice}` }],
+	}));
+	assert.deepStrictEqual([b.armed[0].from, b.armed[0].link], [`${'b'.repeat(99)}${ice}`, `${'a'.repeat(59)}${ice}`]);
+});
+
+test('a kept record keeps the history keys the restore skips (7.6): strings, deduped, none past the cap', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	assert.strictEqual(store.archive.seenMax, 10000);
+	const keys = ['/status/sessions/history/1', '/status/sessions/history/2', '/status/sessions/history/1', 7, 'x'.repeat(201), '', null];
+	store.archive.put(keptRecord(c, { seenKeys: keys }));
+	assert.deepStrictEqual(store.archive.get('S1', 'Zack', ZACK).seenKeys, ['/status/sessions/history/1', '/status/sessions/history/2', '7']);
+	const reopened = make({ now: c.now, env: paths }).store;
+	assert.deepStrictEqual(reopened.archive.get('S1', 'Zack', ZACK).seenKeys, ['/status/sessions/history/1', '/status/sessions/history/2', '7'], 'durable');
+	store.archive.put(keptRecord(c, { seenKeys: Array.from({ length: 10001 }, (_, i) => `k${i}`) }));
+	assert.strictEqual(store.archive.get('S1', 'Zack', ZACK).seenKeys, null, 'past the cap the restore reads as before');
+	store.archive.put(keptRecord(c, { seenKeys: Array.from({ length: 10000 }, (_, i) => `k${i}`) }));
+	assert.strictEqual(store.archive.get('S1', 'Zack', ZACK).seenKeys.length, 10000);
+	store.archive.put(keptRecord(c));
+	assert.strictEqual(store.archive.get('S1', 'Zack', ZACK).seenKeys, null);
+});
+
+test('a binding keeps a restore\'s owed history read through a restart: gapFromS, gapWindowS and gapSkip as the game wrote them', () => {
+	const c = clock();
+	const { store, paths } = make({ now: c.now });
+	const b = store.bindings.put(binding({ seedName: 'S1' }));
+	const owed = { gapFromS: 1731300001, gapWindowS: 1730695200, gapSkip: ['/status/sessions/history/1', '/status/sessions/history/2'] };
+	store.bindings.patch(b.key, owed);
+	const reopened = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store;
+	const back = reopened.bindings.get(b.key);
+	assert.deepStrictEqual({ gapFromS: back.gapFromS, gapWindowS: back.gapWindowS, gapSkip: back.gapSkip }, owed);
+	reopened.bindings.patch(b.key, { gapFromS: null, gapWindowS: null, gapSkip: null });
+	const ended = make({ now: c.now, env: { PLEXBOT_APMEDIA_SLOTS_FILE: paths.PLEXBOT_APMEDIA_SLOTS_FILE } }).store.bindings.get(b.key);
+	assert.deepStrictEqual([ended.gapFromS, ended.gapWindowS, ended.gapSkip], [null, null, null], 'the read ended');
 });

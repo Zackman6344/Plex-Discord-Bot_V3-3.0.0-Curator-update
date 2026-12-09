@@ -190,6 +190,34 @@ function choice(value, values, fallback) {
 	return values.includes(value) ? value : fallback;
 }
 
+// World 0.5.0's plex_control values, kept here so this reader works before the contracts list them.
+const PLEX_CONTROL = Object.freeze(['off', 'pause_and_seek', 'also_stop']);
+const GRACE_DEFAULT_MS = 10 * 60000;
+
+function flag(value) {
+	return value === true || value === 1;
+}
+
+function given(value) {
+	return value !== undefined && value !== null;
+}
+
+/**
+ * DeathLink, TrapLink and Plex control as the seed set them (world 0.5.0). An older seed has none of
+ * the keys: present false, and the per-slot switches then read their default rather than the seed.
+ */
+function linksOf(slotData) {
+	const grace = Number(slotData.death_link_grace);
+	const minutes = given(slotData.death_link_grace) && Number.isFinite(grace) ? Math.min(60, Math.max(1, Math.round(grace))) : null;
+	return {
+		present: given(slotData.death_link) || given(slotData.trap_link) || given(slotData.plex_control),
+		deathLink: flag(slotData.death_link),
+		graceMs: minutes === null ? GRACE_DEFAULT_MS : minutes * 60000,
+		trapLink: flag(slotData.trap_link),
+		plexControl: choice(slotData.plex_control, PLEX_CONTROL, 'off'),
+	};
+}
+
 function secondsToMs(value) {
 	const n = Number(value);
 	return Number.isFinite(n) && n > 0 ? n * 1000 : 0;
@@ -396,6 +424,7 @@ function indexSlot(slotData) {
 		generatedAtMs: generatedAt * 1000,
 		createdAtMs: secondsToMs(slotData.created_at),
 		label: String(slotData.label ?? ''),
+		links: linksOf(slotData),
 	};
 }
 
@@ -907,4 +936,5 @@ module.exports = {
 	packIds,
 	unpackIds,
 	parseDuration,
+	PLEX_CONTROL,
 };

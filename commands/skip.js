@@ -33,7 +33,8 @@ module.exports = {
           messageString += bot.language.SKIP_SUCESS.format({artist : bot.songQueue[0].artist, title : bot.songQueue[0].title});
         }
         message.channel.send(messageString);
-        bot.stop();
+        // A person's skip: the Plex Media game may send a DeathLink death for the song it cut short.
+        bot.stop('skip');
       } else {
         message.reply(bot.language.SKIP_FAIL);
       }

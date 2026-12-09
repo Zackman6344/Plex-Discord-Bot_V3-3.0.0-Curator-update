@@ -5,9 +5,10 @@
 // archipelago*, which would make every save re-apply the Archipelago monitor; the rows enforce the
 // ranges the watcher relies on; and the /config panel, one embed listing every setting, stays
 // inside Discord's 6,000-character embed total, past which Discord refuses the whole panel.
-// apMediaAutoskip and apMediaSendToOwner are the apMedia* keys with no row, on purpose: the panel's
-// worst case is 14 characters under that total, so the keys live in config/config.js alone,
-// outside contracts.SETTINGS, and are set in data/config.overrides.json.
+// apMediaAutoskip, apMediaSendToOwner, apMediaPlexControl and apMediaPlexOwnPlayers are the apMedia*
+// keys with no row, on purpose: the panel's worst case is 14 characters under that total, so the
+// keys live in config/config.js alone, outside contracts.SETTINGS, and are set in
+// data/config.overrides.json.
 //
 // Harness: the real configStore and config.js. The default values are compared only when there is
 // no data/config.overrides.json (as test/configStore.test.js does), since a real one overrides them.
@@ -58,6 +59,13 @@ test('every apMedia setting has a default and a row in the AP Media group', () =
 	if (!fs.existsSync(OVERRIDES)) {
 		for (const key of KEYS) assert.deepStrictEqual(config[key], contracts.SETTINGS[key].default, `${key} default`);
 	}
+});
+
+test('the apMedia keys with no row live in config/config.js alone, outside contracts.SETTINGS, with their defaults', () => {
+	const panelLess = Object.keys(config).filter((key) => key.startsWith('apMedia') && !KEYS.includes(key));
+	assert.deepStrictEqual(panelLess, ['apMediaAutoskip', 'apMediaSendToOwner', 'apMediaPlexControl', 'apMediaPlexOwnPlayers']);
+	for (const key of panelLess) assert.strictEqual(store.getSetting(key), null, `${key} has a /config row`);
+	if (!fs.existsSync(OVERRIDES)) assert.deepStrictEqual(panelLess.map((key) => config[key]), [true, true, true, []]);
 });
 
 test('no Plex Media setting is named archipelago*, and the group holds nothing else', () => {

@@ -139,8 +139,8 @@ module.exports = {
   'archipelagoShowMisc'   : true,
   'archipelagoShowDeaths' : false,         // DeathLink; reconnects the room to add the tag
 
-  // Plex Media world (see below). All but apMediaAutoskip and apMediaSendToOwner editable from
-  // /config → AP Media, and those apply live.
+  // Plex Media world (see below). All but the last four editable from /config → AP Media, and
+  // those apply live.
   'apMediaEnabled'        : false,         // /apmedia and the world; needs archipelagoEnabled too
   'apMediaChannelId'      : '',            // where its lines post; blank = each watch's own channel
   'apMediaHistorySeconds' : 120,           // how often the linked accounts' Plex history is read (30-86400)
@@ -152,6 +152,8 @@ module.exports = {
   'apMediaTrapClips'      : '',            // Plex playlist (name or ratingKey) of Commercial Break clips; blank = a 30 s pause
   'apMediaAutoskip'       : true,          // skip a locked playlist part's songs in voice; no /config row (see below)
   'apMediaSendToOwner'    : true,          // Send to the owner under a player's /apmedia yaml reply; no /config row
+  'apMediaPlexControl'    : true,          // let the control and stops switches reach Plex players; no /config row
+  'apMediaPlexOwnPlayers' : [],            // machineIdentifiers of your own Plex players; on account 1 only these
 
   // Audiobooks and podcasts (see below). All editable from /config → Audiobooks, all live.
   'audiobooksEnabled'            : false,  // turn /book on; off = no library reads, no proxy port
@@ -1499,21 +1501,24 @@ says what a list's pool will hold, and the slot's welcome what it holds.
 - **Traps** are `trap_percentage` of the filler, rounded down (0 by default, so a list has none
   unless its YAML asks), shared among the seven by their weights (`buffering_weight` and so on).
 
-| Trap | What it does |
-| ---- | ------------ |
-| Buffering | From the slot's next check, every check it earns for 15 minutes is held, then sent together. Another one adds 15 minutes, up to an hour. |
-| Rights Expired | For 45 minutes, the checks of the title its player has playing (in Plex, in voice or as their audiobook), or else of the first open title on the list, are held, then sent. |
-| Commercial Break | The bot's music plays a clip from the `apMediaTrapClips` playlist after the current track, or pauses for 30 seconds without one. An audiobook pauses for 30 seconds. |
-| Shuffle Mode | The bot's music queue is shuffled after the current track (with fewer than two tracks after it, the current one starts over). An audiobook goes back 5 minutes. |
-| Rewind | The bot's music starts the current track over. An audiobook goes back 5 minutes. |
-| Intermission | The music or the audiobook pauses for 60 seconds, then plays on. Resumed sooner, the trap is over. Paused by someone meanwhile (`!pause`, `/book pause`), it stays paused. |
-| Slow Motion | An audiobook plays at 0.75x for 10 minutes. Music never changes speed: it pauses for 30 seconds. |
+| Trap | What it does | On the slot's own Plex player (**Plex control**, below) |
+| ---- | ------------ | ------------------------------------------------------- |
+| Buffering | From the slot's next check, every check it earns for 15 minutes is held, then sent together. Another one adds 15 minutes, up to an hour. | Nothing. |
+| Rights Expired | For 45 minutes, the checks of the title its player has playing (in Plex, in voice or as their audiobook), or else of the first open title on the list, are held, then sent. | With `stops` on, the Plex stream of the title it took stops, playing or paused. |
+| Commercial Break | The bot's music plays a clip from the `apMediaTrapClips` playlist after the current track, or pauses for 30 seconds without one. An audiobook pauses for 30 seconds. | With `control` on, the player pauses for 30 seconds. |
+| Shuffle Mode | The bot's music queue is shuffled after the current track (with fewer than two tracks after it, the current one starts over). An audiobook goes back 5 minutes. | With `control` on, the player jumps back to a random point at least a minute back, or to the start within the first 2 minutes. |
+| Rewind | The bot's music starts the current track over. An audiobook goes back 5 minutes. | With `control` on, the player goes back 5 minutes, or to the start within the first 5. |
+| Intermission | The music or the audiobook pauses for 60 seconds, then plays on. Resumed sooner, the trap is over. Paused by someone meanwhile (`!pause`, `/book pause`), it stays paused. | With `control` on, the player pauses for 60 seconds. |
+| Slow Motion | An audiobook plays at 0.75x for 10 minutes. Music never changes speed: it pauses for 30 seconds. | Nothing. |
 
 The last five act only on what the bot plays for the slot's player: its music while they are in
 its voice channel, not deafened, or an audiobook of their own. Until then the trap waits, for up
 to 12 hours, with "🎬 `ZackPlex` got Rewind from `Watcher`: it hits during their next listen
-through the bot, within 12 hours.", and then fizzles with a line. A track or book on pause counts
-as no listen, a trap's own pause included. **Everyone in the voice channel hears a music trap.**
+through the bot, within 12 hours.", and then fizzles with a line. With the slot's `control` switch
+on, the four that pause or move playback also act on the player's own Plex app while it plays a
+title of the slot's list, and the Plex app goes first when both play (**Plex control**, below). A
+track or book on pause counts as no listen, a trap's own pause included. **Everyone in the voice
+channel hears a music trap.**
 One trap acts at a time in a server, and none during Hitster, a looping track or a seek: a trap
 whose player is listening then says "🎬 `ZackPlex` got Rewind from `Watcher`: it hits as soon as
 the bot can, within 12 hours." instead. A pause someone makes during a trap's pause stays when the
@@ -1761,6 +1766,16 @@ own player's slash replies (**Waiting-on marks**, below).
   deleted in Plex while an update writes to it have no live step either. A probe of the owner's Plex
   on 2026-11-26 found that a create or an update holding a rating key Plex does not have answers 200
   and leaves that title out.
+- Tested offline only, as of 2026-12-08: DeathLink (the walk-out, a song lost in voice, a death from
+  the room), TrapLink, and Plex control, the bot's first commands to Plex players. Phase 22 of
+  [BUGTESTING.md](BUGTESTING.md) is their checklist. It settles which Plex apps take the remote
+  control and the app names Plex reports for them, how soon Plex drops a paused session (until then
+  a title paused when its session ends sends no death, however short the pause), and whether Discord
+  reports a hand disconnect of the bot before its voice connection closes: when it reports it after,
+  a disconnect sends no death, and the bot's `voice-close` log line shows it. What another game does
+  with a death or a trap from the bot is up to that game's client. Two of the owner's slots in one
+  room (a death or a trap acting once for the person, a song's death dropped by the other slot) have
+  no live step before the throwaway-seed test of world 0.5.0.
 - `!viewqueue` still lists locked songs: each is skipped when it reaches the head of the queue. A
   song is matched as voice credit matches it, by rating key, then part id, then artist and title,
   so another recording with a locked song's artist and title is skipped as that song.
@@ -1831,12 +1846,12 @@ the items did.
 checks not sent yet, banked or held by a trap, what was heard of a title, Wild Tickets, Fast
 Forwards or Remote Controls used, snacks spent, Snack Bar trades, traps waiting to hit, or a trap
 hold not over yet. A slot holding only its switches, its announce setting or the record of which
-titles another player's collect checked unlinks at once (**Collected titles**, below), and
-so does one that never connected. The question names what the slot holds, as in "`ZackPlex` holds
-progress an unlink would drop: 1 check banked. An unlink can keep that progress 30 days, for a new
-link of this slot on the same seed, or drop it." When the owner asks about a friend's slot, that
-sentence and the kept reply name the friend: "for <@Ben>'s next link of this slot on the same seed".
-After the counts, "`/apmedia retry` reconnects it with nothing lost." comes for a refused slot whose
+titles another player's collect checked unlinks at once (**Collected titles**, below), and so does
+one that never connected. The question names what the slot holds, as in "`ZackPlex` holds progress
+an unlink would drop: 1 check banked. An unlink can keep that progress 30 days, for a new link of
+this slot on the same seed, or drop it." When the owner asks about a friend's slot, that sentence
+and the kept reply name the friend: "for <@Ben>'s next link of this slot on the same seed". After
+the counts, "`/apmedia retry` reconnects it with nothing lost." comes for a refused slot whose
 posted refusal gives `/apmedia retry` as its fix, as for a changed password, but not when that
 refusal met a retry taking the slot onto the room's new seed, and never for a stale, orphaned or
 duplicate slot or one that plays another game. Its two buttons, **Unlink, keep 30 days** and
@@ -1851,19 +1866,22 @@ through any watch of the room. That link's reply adds "♻️ Progress kept from
 comes back when it connects." (", if the room is still on that seed" while the watch has not read
 its seed yet), and at its first connect the slot picks up its checks, heard stretches, items spent,
 holds, traps waiting, switches, announce setting and which of its titles another player's collect
-checked, with no second welcome: "♻️ `ZackPlex` picked
-up its progress from before its unlink: 3 checks waiting, what was heard of 2 titles, 1 Wild Ticket
-used.", posted under the announce settings. A switch set on the new link before that connect keeps
-its new setting, even when the bot answers that it is already on or off, and so does an
-`/apmedia announce on` or `off`. Checks the room counted meanwhile drop out, items that came
-meanwhile act once, and the Plex history watched meanwhile counts, read from where the slot's credit
-had stopped. A Plexamp play made offline before the unlink and synced after it is left out when
-another slot follows the same Plex account; `/apmedia check` counts it by hand. A stale slot whose
-`/apmedia retry` takes on a seed holding a kept record picks it up the same way, and says so in its
-🟢 line. A record never brings back a polite exit or the Plex playlists (below). A record that
-cannot be saved unlinks nothing: "The
-progress of `ZackPlex` could not be saved, so nothing was unlinked: the bot log has the reason." The
-bot keeps 20 records at most, the oldest dropped first.
+checked, with no second welcome: "♻️ `ZackPlex` picked up its progress from before its unlink: 3
+checks waiting, what was heard of 2 titles, 1 Wild Ticket used.", posted under the announce
+settings. A switch set on the new link before that connect keeps its new setting, even when the bot
+answers that it is already on or off, and so does an `/apmedia announce on` or `off`. Checks the
+room counted meanwhile drop out, items that came meanwhile act once, and the Plex history watched
+meanwhile counts, read from a week before where the slot's credit had stopped, leaving out the
+history rows the bot had read by the unlink, so a Plexamp play made offline before the unlink and
+synced after it counts too. The read starts where the credit had stopped instead for a record an
+earlier version of the bot kept, for a slot that had stopped counting before its unlink (stale or
+orphaned), and when the account's last week held more than 10,000 history rows; there such a late
+play is left out when another slot follows the same Plex account, and `/apmedia check` counts it by
+hand. A stale slot whose `/apmedia retry` takes on a seed holding a kept record picks it up the same
+way, and says so in its 🟢 line. A record never brings back a polite exit or the Plex playlists
+(below). A record that cannot be saved unlinks nothing: "The progress of `ZackPlex` could not be
+saved, so nothing was unlinked: the bot log has the reason." The bot keeps 20 records at most, the
+oldest dropped first.
 
 **Collected titles.** The room never says who checked a location, so the bot keeps a record of the
 checks each slot earned itself: by playing, with `/apmedia check`, with a Fast Forward, in a polite
@@ -1999,6 +2017,196 @@ the bot made still in Plex. Three failed updates in a row post "⚠️ `ZackPlex
 could not be updated 3 times in a row (HTTP_503). `/apmedia switch playlists off` deletes them." in
 the channel, whatever the announce settings say.
 
+**DeathLink.** The `deathlink` switch (`/apmedia switch deathlink on`, also `death` or `dl`) makes a
+slot one of the room's DeathLink games: it sends a death when its player walks out of a title or
+loses a song in the bot's voice channel, and the room's deaths reach what its player plays. Every
+seed made so far (world 0.4.0 and older) has it off for every slot until the slot's player turns it
+on, and turning it on or off tells the room at once.
+
+- **A walk-out.** A movie or episode of the slot's list, open and not finished, whose Plex session
+  ends after at least 5 minutes played in that sitting, and is not picked up again within 10 minutes
+  (the grace), sends a death when the grace ends: "💀 `ZackPlex` walked out of **The Matrix (1999)**
+  and sent a DeathLink." Any play of the title that Plex reports in the grace picks it up again, on
+  any player and in any copy of it, such as a 4K copy in another library. A title counts as finished
+  from 90% of its runtime, or from Plex's credits marker when that comes first. A session paused
+  when it ended sends nothing, however short the pause, and neither does an episode stopped from 75%
+  on when the show's next episode starts on the same player within a minute (Plex's autoplay), a
+  stream the bot stopped itself, a session that ended while the bot was stopped or restarting or
+  more than two polls went by without a read of Plex, or a walk-out whose Plex account is no longer
+  the player's linked, consented one when the grace ends. Music in a Plex app makes no walk-out. The
+  session is any of the player's linked Plex account, as for credit, so on account 1 a stop on any
+  of the household's players counts.
+- **A song lost in voice.** A song of an album or playlist part that is open and not finished on the
+  slot's list, cut short in the bot's voice channel by a person's `!skip` or `!stop` (their slash
+  forms and the now-playing card's Skip and Stop too) or by the bot being disconnected from the
+  channel in Discord, sends a death from each slot with DeathLink on whose player was in the
+  channel, not deafened, when the song started and when it was cut, however little of it had played:
+  "💀 `ZackPlex` lost **Hey Jude** to a skip in voice and sent a DeathLink.", "… to a stop in voice
+  …", or "… when the bot was disconnected from voice, and sent a DeathLink." None comes for a song
+  that was paused when it was stopped or disconnected, one 85% heard (it counts as heard), a song
+  that failed or stalled, the end of the queue, a restart or shutdown, a replay (`!loop`, `!seek`,
+  Rewind), a song on no list, a skip while Hitster holds the voice, or the bot's own skips and
+  stops: the locked-song autoskip, a trap's, a received death's and Hitster's. None comes while
+  `apMediaVoiceCredit` is off. Moving the bot to another channel by hand sends none either, nor does
+  a song cut while the bot plays on in the channel it was moved to, and after a disconnect the next
+  song joins its requester's channel again, as before.
+
+The slots linked to one room send one death between them for one walk-out or one song, and each
+slot sends at most one every 5 minutes, walk-outs and songs together; a death due inside that gap,
+or while the slot's game client is not connected, is never sent later. The other games see a cause
+in plain text, "ZackPlex walked out of The Matrix (1999) at 48:10." or "ZackPlex lost Hey Jude to a
+skip at 1:12.", which names the slot that lost the title and never who cut it. **Audiobooks and
+podcasts never send a death**: a stop there keeps the place and works as a pause.
+
+A death from the room acts on what the slot's player plays, and one line names what it did: "💀
+`ZackPlex` got a DeathLink from `Alice` (Alice fell in a pit): the bot left voice, its queue
+cleared." The bot leaves the voice channel the player listens in, the way `!stop` leaves, its queue
+cleared, whether the music plays, is paused or is still loading; an audiobook there, playing or
+paused, whoever's it is, stops with its place kept and the bot leaves with it ("the audiobook
+stopped, its place kept, and the bot left voice"), and `/book play` picks it up again. Hitster
+holding the voice is left alone, and so is a player in no channel of the bot's, or deafened. With
+`stops` on, the player's own Plex stream of a title on the slot's list stops too, the one started
+most recently, its screen showing "DeathLink from Alice: Alice fell in a pit"; with only `control`
+on, a playing one pauses and stays paused (**Plex control**, below); the bot then leaves voice once
+Plex has answered, about 3 seconds later, or up to about 24 when Plex is slow. The other game's
+sender shows on one line, cut to 100 characters, and a death or linked trap that comes without a
+numeric time, or with no sender or a blank one (empty, or only white space and control characters),
+is ignored. After a death that acted, the deaths of the next 10 minutes pass the player by in that
+room, whichever of their slots there they reach, and one that comes while another is still at work
+for them waits for it; a death that found nothing to act on posts nothing and starts no wait. A
+received death never takes away a check or heard progress. **A death the bot sent for a song lost in
+voice never acts on its own other slots** in the room, their Plex streams included, so a skip never
+also makes the bot leave; a walk-out's death does reach them. One death reaching two of a person's
+slots in one room acts once, whichever of them the room reaches first, and a slot that finds nothing
+to act on leaves it to their other slot. One that comes while the bot is stopped or restarting is
+lost, and a `!restart`, or `apMediaEnabled` turned off, ends a death waiting for Plex's answer and
+every death waiting behind it: what Plex did stays, and the bot's voice is left alone, with no line.
+With `apMediaTraps` off received deaths do nothing, and with `apMediaVoiceTraps` off they leave the
+bot's voice alone.
+
+The 💀 lines follow the announce settings, as the trap lines do. The watch's relay posts deaths only
+with its `deaths` filter on (`archipelagoShowDeaths`, or `!ap filter <id> deaths on`), and leaves
+out a death a Plex Media slot linked on that watch sent while the game posts that slot's own 💀 line;
+with the slot's lines off (`/apmedia announce off`, or `apMediaAnnounce` `off`) the relay shows it.
+
+**TrapLink.** The `traplink` switch (`/apmedia switch traplink on`, also `tl`) sends the slot's own
+traps to the room's TrapLink games and brings theirs in as Plex Media traps. It is off for every
+slot until its player turns it on. A trap of the slot's own goes out when it takes effect: Buffering
+and Rights Expired as they take hold, the others when they act on what the player plays. One that
+was blocked, dodged or fizzled never goes out, nor one that came in through TrapLink, and a slot
+sends at most one a minute and one per batch of items, so a reconnect over many items sends one.
+Each goes out under a name other worlds know:
+
+| Plex Media trap | Goes out as |
+| --------------- | ----------- |
+| Buffering | Freeze Trap |
+| Rights Expired | Paralyze Trap |
+| Commercial Break | Cutscene Trap |
+| Shuffle Mode | Confusion Trap |
+| Rewind | Teleport Trap |
+| Intermission | Stun Trap |
+| Slow Motion | Slow Trap |
+
+What a game does with one is up to that game: Super Mario World, the TrapLink world Archipelago
+0.6.8 ships, takes Freeze, Paralyze, Cutscene, Confusion and Stun Trap while its player's own
+weight for the trap each one becomes is above 0, and drops Teleport Trap and Slow Trap without a
+word. A trap coming in is read by its name in lower case, letters only, with a
+trailing "Trap" dropped, so `Stun Trap`, `stun` and `STUN-TRAP` are one name:
+
+| Comes in as | Names |
+| ----------- | ----- |
+| Buffering | Freeze, Frozen, Ice, Iceland, Buffering |
+| Intermission | Stun, Paralyze, Paralysis, Chaos Control, Time Stop, Stop, Pause, Intermission |
+| Slow Motion | Slow, Slowness, Slowdown, Slow Motion, Honey, Sticky, Slime, Slimed, Gooey, Heavy, Heavy Gravity, Molasses |
+| Shuffle Mode | Confusion, Confuse, Confound, Reverse, Reversal, Reverse Controls, Screen Flip, Fuzzy, Shuffle, Shuffle Mode, Nauseated, Drunk, Atbash |
+| Commercial Break | Cutscene, Exposition, Literature, Tutorial, Commercial, Commercial Break, Ad, Advertisement, Rights Expired, and any name not listed here |
+| Rewind | Teleport, Random Teleport, Rewind, Bonk, Knockback, Nudge, Spring, Banana, Pushback, Warp |
+
+Rights Expired never comes in: its own name, Paralyze Trap, comes in as Intermission. One linked
+trap comes in per slot every 5 minutes, of any kind, and its sender and its name show on one line,
+cut to 100 and 60 characters. **A freeze trap comes in as Buffering** and takes hold at once, as an
+item Buffering does: the checks of the slot's next credit wait 15 minutes, or a hold in force runs
+15 minutes longer, up to an hour from now: "⏳ `ZackPlex` got Buffering from `Alice` through TrapLink
+(Freeze Trap): the checks of its next credit wait 15 minutes." It needs no listen and no
+`apMediaVoiceTraps`, and holds each of a person's slots it reaches. The other kinds wait for a
+listen as an item trap does, three of them at most and 20 traps in all, with "🎬 `ZackPlex` got
+Intermission from `Alice` through TrapLink (Stun Trap): it hits during their next listen through the
+bot, within 12 hours."; one reaching two of a person's slots in one room acts once at most, taken by
+the slot it reaches first. A Remote Control on hand blocks a linked trap that would take hold or
+wait: "📺 `ZackPlex`: Remote Control blocked Intermission from `Alice` (TrapLink)." A linked trap the
+rules turn away posts nothing and spends no Remote Control. With `apMediaTraps` off nothing goes out
+or comes in, and with `apMediaVoiceTraps` off only Buffering and Rights Expired go out and only
+freeze traps come in.
+
+**Plex control.** Two switches let a slot's traps and the room's deaths reach the slot's own Plex
+player: `control` (`/apmedia switch control on`, also `plex control`) for Commercial Break,
+Intermission, Rewind and Shuffle Mode, and `stops` (also `plex stops`) for Rights Expired and
+DeathLink deaths. Both need `homeOwnerToken` in `config/plex.js`, which every command goes out with,
+never `token`; without it the switch answers "Plex control needs `homeOwnerToken` in
+config/plex.js." They act only while `apMediaTraps` is on, and only on a session that is the slot's
+own: a live Plex session of the slot's player's linked account, playing a title on the slot's list,
+and on account 1, the server owner's, only on a player `apMediaPlexOwnPlayers` names. **A title not
+on the slot's list is never touched, whoever plays it**, and since the household's TVs share account
+1 and that setting starts empty, nothing on account 1 is touched until the owner names his own
+players. Each player turns the two on for their own slot, friends included, and every seed made so
+far starts with both off.
+
+- **`control`**: with a list title playing, Commercial Break pauses the player for 30 seconds and
+  Intermission for 60, then it plays again ("🎬 `ZackPlex`: Commercial Break is over, the Plex player
+  plays again."); Rewind goes back 5 minutes, and Shuffle Mode jumps back to a random point at least
+  a minute back, never forward. Slow Motion and Buffering never reach Plex. A trap waits while the
+  title is paused, and a waiting trap's line reads "… it hits during their next listen through the
+  bot or their next Plex play, within 12 hours." Waiting traps hit in the order they came, but when
+  the oldest has nowhere to hit, such as a Slow Motion while nobody listens through the bot, the
+  oldest Plex trap behind it takes the Plex play. Someone resuming during the pause ends the trap
+  ("someone resumed the Plex player early"), and a Remote Control ends it at once and plays again
+  ("📺 `ZackPlex`: Remote Control ended Commercial Break."). Should the player not confirm that play,
+  the bot tries it again at the pause's own end, or 5 seconds later once that end has passed, and
+  that try posts the trap's end line, such as "🎬 `ZackPlex`: Commercial Break is over, the Plex
+  player plays again." or "… the Plex player did not take the resume, so it stays paused." A trap
+  that hits in the bot's voice or on another of the slot's Plex players during a trap's Plex pause
+  takes its place: `/apmedia status` stops showing the pause, a Remote Control ends that trap or
+  blocks the next one, turning `control` off no longer ends the pause, and the Plex player plays
+  again at the pause's own end, with no end line. With `apMediaVoiceTraps` off no trap reaches the
+  Plex player.
+- **`stops`**: Rights Expired stops the slot's Plex stream of the title it takes, playing or paused,
+  its screen showing "Your rights to The Matrix (1999) expired.", with "⛔ `ZackPlex`: the Plex
+  stream of **The Matrix (1999)** stopped: its rights expired." once Plex has answered, or "… could
+  not be stopped (`<code>`)." when nothing stopped it, such as `HTTP_401` when Plex refused the
+  stop. A stream that had ended already, or whose player had gone on to another title, gets no line.
+  A death from the room stops the slot's own stream started most recently. Its line can add "the
+  Plex stream of **…** could not be stopped (HTTP_401)" beside what else the death did, but says
+  nothing of a stream that had ended or moved on. With only `control` on, a death pauses a playing
+  stream instead and leaves it paused; one a trap has paused stays the trap's, and plays again at
+  the trap's end.
+
+Pause, play, seek and the second way to stop go through Plex's remote control (the Companion relay),
+which a player takes only on the server's network and only in some apps. The bot sends it to Plex
+HTPC, Plex for Roku, Plex for Xbox, and the LG and Samsung TV apps while their version reads 5.94;
+every other app (Plex Web, the desktop and mobile apps, the Android TV app, Plexamp) gets none, and
+a trap then acts on the bot's voice and audiobooks as before. A stop goes through Plex's terminate
+first, which ends a stream on any player, a friend's remote stream included (it is reported not to
+reach Plexamp or the Android apps), then through the remote control's stop while the stream is still
+listed. The bot reads Plex's session list before every pause, move and stop, terminate included, and
+acts only while the player is still on that title of the slot's list, so a player that has moved on
+to another title, or a stream that has ended, is left alone; when the list cannot be read, a stop
+still goes through terminate. **No player has taken a command from the bot yet**: Phase 22 of
+[BUGTESTING.md](BUGTESTING.md) tests the HTPC, Plex Web, Plexamp, the LG and the Android TV, and
+Roku, Xbox and Samsung stay untested until a session on one takes a command. The bot reads each
+command back from Plex's session list 3 and 8 seconds later, and a player that leaves two in a row
+undone gets none for 6 hours, which the bot log says. Terminate needs Plex Pass on the server
+owner's account: answered 401 or 403, it stays off until the bot restarts, with one warning in the
+bot log, and stops go through the remote control alone.
+
+`"apMediaPlexControl": false` in `data/config.overrides.json` turns all of it off for the server,
+the switches staying as they are, and `"apMediaPlexOwnPlayers": ["<machineIdentifier>"]` names the
+players of account 1 it may reach. Like `apMediaAutoskip`, neither has a `/config` row, and both
+are read when the bot process starts. Phase 22 shows how to read a player's machineIdentifier from
+Plex's session list. Turning `control` off ends a pause in force and plays again, and so do a
+`!restart`, turning `apMediaEnabled` off and stopping the bot, which waits up to 3 seconds for those
+plays to answer before it exits. Of the four, only `control` off leaves such a pause to its own end
+once another trap has taken its place (the `control` item above).
+
 **Health, logs and files.** `!diag` and the 15-minute health check carry an `ApMedia:` line. It
 warns while `archipelagoEnabled` is off, shows an error for a refused slot, a slot whose watch is
 gone (naming 5 slots at most), or 3 failed Plex history reads in a row, and otherwise reads like
@@ -2014,13 +2222,23 @@ each trap with its `outcome`: `hit`, `armed` (waiting to hit), `blocked` (by a R
 `dodged` or `fizzled`, an `apmedia-leave` line for each step of a polite exit (`start`, `title`,
 `stop` or `done`), an `apmedia-lists` line for each update of the Plex playlists with its `outcome`
 (`synced`, `failed`, `held` or `removed`), and a `track-locked` line for each stretch of locked
-songs skipped in voice. Slot links are kept in `data/apmedia_slots.json`, with their unsent and
-held checks, the item cursor, the holds and traps at work, the items spent and bought, the record
-of the checks each slot earned itself, a polite exit under way and the ids of its Plex playlists.
-Plex account links and consent are in `data/apmedia_accounts.json`, the progress an unlink kept in
-`data/apmedia_archive.json` (with no room address), the Plex history rows already read in
-`data/apmedia_marks.json`, and each slot's slot_data under `data/archipelago/apmedia/`. All of
-them are gitignored.
+songs skipped in voice. DeathLink, TrapLink and Plex control add an `apmedia-walkout` line for each
+walk-out a slot could send, with its `outcome` (`armed`, then `sent`, or why none went, such as
+`short`, `finished`, `still`, `resumed`, `autoplay`, `bot`, `gap` or `offline`), an
+`apmedia-voicecut` line for each slot a song lost in voice reached (`sent`, or why not, such as
+`paused`, `finished`, `hitster`, `locked`, `done`, `twin` or `gap`), an `apmedia-death` line for
+each death sent or received (`direction` `out` or `in`; a received one's `outcome` is `applied`,
+with `what` it acted on, or `nothing`, `cooldown`, `seen`, `own` or `off`), an `apmedia-traplink`
+line for each trap sent or received through TrapLink, and an `apmedia-plex` line for each command to
+a Plex player, with the player's app and the outcome. The bot adds a `voice-close` line whenever a
+song ends while its voice connection is disconnected, with the reason Discord gave and the channel
+the bot's own voice state named then. Slot links are kept in `data/apmedia_slots.json`, with their
+unsent and held checks, the item cursor, the holds and traps at work, the items spent and bought,
+the record of the checks each slot earned itself, a polite exit under way and the ids of its Plex
+playlists. Plex account links and consent are in `data/apmedia_accounts.json`, the progress an
+unlink kept in `data/apmedia_archive.json` (with no room address, and the history rows read by
+then), the Plex history rows already read in `data/apmedia_marks.json`, and each slot's slot_data
+under `data/archipelago/apmedia/`. All of them are gitignored.
 
 **Building and testing the world.** `npm run build:apworld` writes `dist/plex_media.apworld`
 (gitignored), the same file `/apmedia apworld` attaches. `npm run test:apworld` runs
@@ -2065,7 +2283,7 @@ unlike `/config`'s first-run bootstrap.
 | `/apmedia ff <title> [slot]` | The bound player | Spends a Fast Forward on a title: its first checkpoint not earned yet, at any distance, or under `timesanity_strict` the next 10 minutes counted as heard. Never a watch, a track or a finish. |
 | `/apmedia snackbar [buy] [slot]` | The bound player | The slot's snacks, the Snack Bar's price and the trades left; with `buy:`, one trade for a Fast Forward or a Remote Control. A Remote Control bought while a trap is at work goes straight to it. |
 | `/apmedia announce <on\|off> [slot]` | The bound player | Turns the slot's lines in the channel on or off. Refusals and other problems are posted either way. |
-| `/apmedia switch [name] [on] [slot]` | The bound player | The slot's opt-ins. With no name it lists each switch and what it does, with a name alone it shows that one, and with `on:` (prefix: `on`, `off`, `yes`, `no`, `true`, `false`, `1` or `0`) it sets it. The switches are `intro` (also `skip intro`), **Skip Intro as heard** (**Timesanity**, above); `played` (also `played only`), the goal counts only titles the slot earned itself (**Collected titles**, above); `waiting` (also `waiting for`), waiting-on marks in the player's private list and status (**Waiting-on marks**, above); and `playlists` (also `plex playlists`), the two Plex playlists, for the bot owner's own slot only (**Plex playlists**, above). `name:` is suggested as you type, with each switch's state. |
+| `/apmedia switch [name] [on] [slot]` | The bound player | The slot's opt-ins. With no name it lists each switch and what it does, with a name alone it shows that one, and with `on:` (prefix: `on`, `off`, `yes`, `no`, `true`, `false`, `1` or `0`) it sets it. The switches are `intro` (also `skip intro`), **Skip Intro as heard** (**Timesanity**, above); `played` (also `played only`), the goal counts only titles the slot earned itself (**Collected titles**, above); `waiting` (also `waiting for`), waiting-on marks in the player's private list and status (**Waiting-on marks**, above); `playlists` (also `plex playlists`), the two Plex playlists, for the bot owner's own slot only (**Plex playlists**, above); `deathlink` (also `death` or `dl`), deaths sent and received (**DeathLink**, above); `traplink` (also `tl`), traps sent and received (**TrapLink**, above); and `control` (also `plex control`) and `stops` (also `plex stops`), traps and deaths on the slot's own Plex player, each needing `homeOwnerToken` (**Plex control**, above). The view of `deathlink` or `traplink` adds a warning while `apMediaTraps` or `apMediaVoiceTraps` is off, `deathlink`'s also while `apMediaVoiceCredit` is off, and the view of `control` one while `apMediaPlexControl` is false or `apMediaVoiceTraps` is off; `stops` adds none. `name:` is suggested as you type, with each switch's state. |
 | `/apmedia leave <slot>` | Owner | Gives up a slot in its seed, the owner's own or a friend's. It asks first, with **Give it up** and **Cancel**; given up, the bot sends the slot's open titles' checks itself, one title every 15 minutes in the question's order (hinted titles first, then the ones other players are waiting on, then the rest), as items open more. The room gets one chat line, and the slot's channel a line when it starts, when every open title is sent and when it ends. Asked again, it says how far it got, with **Stop leaving**. Buffering pauses it, a title whose rights are out waits, and nothing goes while the slot is not connected; an unlink or a retry onto a new seed ends it. It offers no `!release` and spends no Wild Ticket. See **Giving up a slot**, above. |
 | `/apmedia help` | Anyone | The sub-help that `!apmedia ?` shows, privately. |
 
@@ -2080,9 +2298,10 @@ the one on you.", "Snacks: 12. The Snack Bar takes 10 snacks a trade, 3 trades l
 the slot's next check and holds its checks for 15 minutes."), "⛔ Rights expired until 21:40:
 **The Matrix (1999)**, 2 checks held.", "🎬 Intermission until 21:40." (for a clip, "🎬 Commercial
 Break until its commercial has played."), "🐢 Slow Motion until 21:40.", and for traps still to
-hit, "🎬 Waiting to hit as soon as the bot can: Rewind from `Watcher`." while their player listens
-through the bot, or "🎬 Waiting for a listen through the bot: Rewind from `Watcher`." while they do
-not (a trap's own pause counts as not listening).
+hit, "🎬 Waiting to hit as soon as the bot can: Rewind from `Watcher`." for each trap that can
+reach its player now (a listen through the bot, or with Plex control a Plex play it can take), and
+"🎬 Waiting for a listen through the bot: Slow Motion from `Watcher`." for the rest, a line for
+each kind (a trap's own pause counts as not listening).
 
 **On `!`.** The same subcommands take their options as text:
 

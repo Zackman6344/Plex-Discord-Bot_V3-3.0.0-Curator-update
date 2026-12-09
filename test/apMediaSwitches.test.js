@@ -32,8 +32,8 @@ function clashes(words) {
 	return out;
 }
 
-test('the registry holds intro, played, waiting and playlists, in list order', () => {
-	assert.deepStrictEqual(sw.names(), ['intro', 'played', 'waiting', 'playlists']);
+test('the registry holds the eight switches, in list order', () => {
+	assert.deepStrictEqual(sw.names(), ['intro', 'played', 'waiting', 'playlists', 'deathlink', 'traplink', 'control', 'stops']);
 	const intro = sw.SWITCHES[0];
 	assert.deepStrictEqual([...intro.aliases], ['skipintro']);
 	assert.strictEqual(intro.label, 'Skip Intro as heard');
@@ -156,4 +156,97 @@ test('the planned names of later waves are unique and none reads as a name plus 
 	assert.deepStrictEqual(clashes(words), []);
 	assert.deepStrictEqual(clashes([...words, 'waitingon']), ['waitingon = waiting + on']);
 	for (const s of sw.SWITCHES) assert.ok(PLANNED.some((row) => row[0] === s.name && row.slice(1).join() === s.aliases.join()), s.name);
+});
+
+// --- the link switches (spec 07-wave4.md 7.1-7.3, 02-interfaces.md 2.10) ----------------------
+
+const LINKS = (links) => ({ links: { present: true, deathLink: false, graceMs: 600000, trapLink: false, plexControl: 'off', ...links } });
+const OLD = { links: { present: false, deathLink: false, graceMs: 600000, trapLink: false, plexControl: 'off' } };
+const OWNER = { userId: '9', owner: true };
+const FRIEND = { userId: '1', owner: false };
+
+test('deathlink has the texts of spec 7.1: a help of 949 characters, its three warns in order', () => {
+	const dl = sw.switchNamed('death link');
+	assert.strictEqual(sw.switchNamed('dl'), dl);
+	assert.strictEqual(sw.switchNamed('death'), dl);
+	assert.strictEqual(dl.label, 'DeathLink');
+	assert.strictEqual(dl.short, 'Stopping a movie, episode or song of your list early sends a death; a death from the room makes the bot leave voice and stops what you play.');
+	assert.strictEqual(dl.help, "Stopping a movie or episode before its end, and not picking it up again within the grace (10 minutes unless the YAML set another), sends a death to the room's DeathLink games. So does a song of an album or playlist part you have open and not finished that someone skips or stops in the bot's voice channel while you listen there, or the bot being disconnected from that channel, unless the song was paused at the time or 85% of it had played. The bot's own skips, a song that fails, the end of the queue and audiobooks never send one, nor does a title paused when it ends, and you send at most one every 5 minutes. A death from the room makes the bot leave the voice channel you listen in, its queue cleared (an audiobook there stops with its place kept), and reaches your Plex stream of a title on your list: with `stops` on it stops, with only `control` on it pauses and stays paused. After one does, the deaths of the next 10 minutes pass you by.");
+	assert.strictEqual(dl.help.length, 949);
+	assert.strictEqual(dl.onText('Zack'), 'DeathLink is on for `Zack`.');
+	assert.strictEqual(dl.offText('a`b'), "DeathLink is off for `a'b`.");
+	const traps = 'Traps are off on this server, so a death from the room stops nothing for now.';
+	const voice = "Voice traps are off on this server, so a death from the room leaves the bot's voice alone for now.";
+	const credit = "The bot's voice counts for nothing on this server, so a song skipped there sends no death.";
+	assert.strictEqual(dl.warn(null, {}, 'Zack'), null);
+	assert.strictEqual(dl.warn(null, { apMediaTraps: false, apMediaVoiceTraps: false }, 'Zack'), traps, 'the first two never hold together');
+	assert.strictEqual(dl.warn(null, { apMediaVoiceTraps: false }, 'Zack'), voice);
+	assert.strictEqual(dl.warn(null, { apMediaVoiceCredit: false }, 'Zack'), credit);
+	assert.strictEqual(dl.warn(null, { apMediaVoiceTraps: false, apMediaVoiceCredit: false }, 'Zack'), `${voice} ${credit}`);
+	assert.strictEqual(dl.warn(null, { apMediaTraps: false, apMediaVoiceCredit: false }, 'Zack'), `${traps} ${credit}`);
+	assert.strictEqual(`${voice} ${credit}`.length, 189);
+	assert.strictEqual(dl.needs, undefined);
+});
+
+test('traplink has the texts of spec 7.2: a help of 353 characters and two warns that never hold together', () => {
+	const tl = sw.switchNamed('tl');
+	assert.strictEqual(sw.switchNamed('Trap Link'), tl);
+	assert.strictEqual(tl.label, 'TrapLink');
+	assert.strictEqual(tl.short, 'Your traps go out to TrapLink games, and theirs come in as Plex Media traps.');
+	assert.strictEqual(tl.help, "Your traps also go out to the room's TrapLink games, and theirs come in as Plex Media traps, at most one every 5 minutes: a freeze trap comes in as Buffering, which holds the checks of your next credit for 15 minutes (up to an hour as more arrive), and the others as traps that act on what you play, three waiting at once. Rights Expired never comes in.");
+	assert.strictEqual(tl.help.length, 353);
+	assert.strictEqual(tl.onText('Zack'), 'TrapLink is on for `Zack`.');
+	assert.strictEqual(tl.offText('Zack'), 'TrapLink is off for `Zack`.');
+	assert.strictEqual(tl.warn(null, { apMediaTraps: false, apMediaVoiceTraps: false }, 'Zack'), 'Traps are off on this server, so no trap goes out or comes in for now.');
+	const voice = tl.warn(null, { apMediaVoiceTraps: false }, 'Zack');
+	assert.strictEqual(voice, 'Voice traps are off on this server, so only Buffering and Rights Expired go out, and only a freeze trap comes in, as Buffering, for now.');
+	assert.strictEqual(voice.length, 136);
+	assert.strictEqual(tl.warn(null, {}, 'Zack'), null);
+});
+
+test('control and stops have the texts of spec 7.3 and need homeOwnerToken, with one gate text', () => {
+	const control = sw.switchNamed('plex control');
+	assert.strictEqual(sw.switchNamed('control'), control);
+	assert.strictEqual(control.label, 'Plex control');
+	assert.strictEqual(control.short, 'Traps may pause your Plex player or move it back.');
+	assert.match(control.help, /^On Plex HTPC, Plex for Roku, Plex for Xbox and the LG and Samsung TV apps on the server's network, Commercial Break and Intermission pause your Plex player while it plays a title on your list, Rewind goes back 5 minutes and Shuffle Mode jumps back to a random earlier point\. Other Plex apps take no remote control, so those traps act on the bot's voice and audiobooks instead\. A title on your list playing on your Plex account counts as yours\.$/);
+	assert.strictEqual(control.onText('Zack'), 'Plex control is on for `Zack`.');
+	assert.strictEqual(control.offText('Zack'), 'Plex control is off for `Zack`.');
+	const off = 'The owner has it off for this server (`apMediaPlexControl`), so nothing reaches your Plex player for now.';
+	const voice = 'Voice traps are off on this server, so no trap reaches your Plex player for now.';
+	assert.strictEqual(control.warn(null, { apMediaPlexControl: false }, 'Zack'), off);
+	assert.strictEqual(control.warn(null, { apMediaVoiceTraps: false }, 'Zack'), voice);
+	assert.strictEqual(control.warn(null, { apMediaPlexControl: false, apMediaVoiceTraps: false }, 'Zack'), `${off} ${voice}`);
+	assert.strictEqual(control.warn(null, { apMediaPlexControl: true }, 'Zack'), null);
+	const stops = sw.switchNamed('plexstops');
+	assert.strictEqual(sw.switchNamed('stops'), stops);
+	assert.strictEqual(stops.label, 'Plex stops');
+	assert.strictEqual(stops.short, 'Rights Expired and DeathLink deaths may stop your Plex stream.');
+	assert.strictEqual(stops.help, 'Rights Expired stops your Plex stream of the title it takes, and a DeathLink death stops your Plex stream of a title on your list, on most Plex apps (Plexamp and the Android apps may not take it); the reason shows on the screen. A title on your list playing on your Plex account counts as yours.');
+	assert.strictEqual(stops.onText('Zack'), 'Plex stops are on for `Zack`.');
+	assert.strictEqual(stops.offText('Zack'), 'Plex stops are off for `Zack`.');
+	assert.strictEqual(stops.warn, undefined);
+	for (const s of [control, stops]) {
+		assert.deepStrictEqual({ ...s.needs }, { ownerToken: true });
+		assert.deepStrictEqual({ ...s.gate }, { ownerToken: 'Plex control needs `homeOwnerToken` in config/plex.js.' });
+	}
+});
+
+test('the link seeds: an older seed reads the default, and Plex control and stops take the seed on the owner\'s binding only', () => {
+	const [dl, tl, control, stops] = ['deathlink', 'traplink', 'control', 'stops'].map(sw.switchNamed);
+	for (const s of [dl, tl, control, stops]) {
+		assert.deepStrictEqual(sw.effective(s, {}, OLD, OWNER), { on: false, from: 'default' }, s.name);
+		assert.deepStrictEqual(sw.effective(s, {}, { strict: true }, OWNER), { on: false, from: 'default' }, `${s.name}, no links at all`);
+	}
+	assert.deepStrictEqual(sw.effective(dl, {}, LINKS({ deathLink: true }), FRIEND), { on: true, from: 'seed' });
+	assert.deepStrictEqual(sw.effective(dl, {}, LINKS({}), FRIEND), { on: false, from: 'seed' });
+	assert.deepStrictEqual(sw.effective(dl, { deathlink: false }, LINKS({ deathLink: true }), FRIEND), { on: false, from: 'switch' }, 'D30: the switch turns off what the YAML turned on');
+	assert.deepStrictEqual(sw.effective(tl, {}, LINKS({ trapLink: true }), null), { on: true, from: 'seed' });
+	const plex = (value, binding) => [control, stops].map((s) => sw.effective(s, {}, LINKS({ plexControl: value }), binding));
+	assert.deepStrictEqual(plex('also_stop', OWNER), [{ on: true, from: 'seed' }, { on: true, from: 'seed' }]);
+	assert.deepStrictEqual(plex('pause_and_seek', OWNER), [{ on: true, from: 'seed' }, { on: false, from: 'seed' }]);
+	assert.deepStrictEqual(plex('off', OWNER), [{ on: false, from: 'seed' }, { on: false, from: 'seed' }]);
+	assert.deepStrictEqual(plex('also_stop', FRIEND), [{ on: false, from: 'default' }, { on: false, from: 'default' }], 'a YAML never turns either on for a friend');
+	assert.deepStrictEqual(plex('also_stop', null), [{ on: false, from: 'default' }, { on: false, from: 'default' }]);
+	assert.deepStrictEqual(sw.effective(control, { control: true }, LINKS({}), FRIEND), { on: true, from: 'switch' });
 });
