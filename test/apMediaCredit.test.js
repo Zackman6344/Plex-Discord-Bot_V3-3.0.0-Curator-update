@@ -94,6 +94,23 @@ test('the index reads the slot settings slot_data carries', () => {
 	}
 });
 
+test('index.links: an older seed has none of the link keys, and the four seed switches read it as absent', () => {
+	assert.deepStrictEqual(ix.links, { present: false, deathLink: false, graceMs: 600000, trapLink: false, plexControl: 'off' });
+	const links = (extra) => credit.indexSlot(slot([], extra)).links;
+	assert.deepStrictEqual(links({ death_link: true, death_link_grace: 5, trap_link: 1, plex_control: 'also_stop' }), { present: true, deathLink: true, graceMs: 300000, trapLink: true, plexControl: 'also_stop' });
+	assert.deepStrictEqual(links({ death_link: false }), { present: true, deathLink: false, graceMs: 600000, trapLink: false, plexControl: 'off' });
+	assert.deepStrictEqual(links({ trap_link: 0 }).present, true);
+	assert.deepStrictEqual(links({ plex_control: 'pause_and_seek' }), { present: true, deathLink: false, graceMs: 600000, trapLink: false, plexControl: 'pause_and_seek' });
+	assert.strictEqual(links({ plex_control: 2 }).plexControl, 'also_stop', 'an option index reads as its value');
+	assert.strictEqual(links({ plex_control: 'everything' }).plexControl, 'off');
+	assert.strictEqual(links({ plex_control: null }).present, false);
+	assert.deepStrictEqual([0, 61, 30, 'x', 7.4].map((g) => links({ death_link: true, death_link_grace: g }).graceMs), [60000, 3600000, 1800000, 600000, 420000]);
+	assert.strictEqual(links({ death_link_grace: 20 }).graceMs, 1200000, 'the grace reads whatever present says');
+	assert.strictEqual(links({ death_link_grace: 20 }).present, false);
+	assert.strictEqual(links({ death_link: 'yes' }).deathLink, false);
+	assert.deepStrictEqual([...credit.PLEX_CONTROL], ['off', 'pause_and_seek', 'also_stop']);
+});
+
 test('every location id in the slot belongs to exactly one entry', () => {
 	let total = 0;
 	for (const entry of ix.entries) {

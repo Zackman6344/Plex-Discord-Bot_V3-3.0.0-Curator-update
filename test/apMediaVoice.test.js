@@ -51,7 +51,7 @@ function recordingLogger() {
 	return { warns, warn: (...args) => warns.push(args.join(' ')), info() {}, error() {}, debug() {} };
 }
 
-function setup({ resolve = () => ({ durationMs: 999999 }), config = {}, present, onEvent, defer, now } = {}) {
+function setup({ resolve = () => ({ durationMs: 999999 }), config = {}, present, onEvent, onCut, defer, now } = {}) {
 	const { bot, guild } = fakeBot(present ? { present } : undefined);
 	const events = [];
 	const logger = recordingLogger();
@@ -59,6 +59,7 @@ function setup({ resolve = () => ({ durationMs: 999999 }), config = {}, present,
 		bot,
 		resolve,
 		onEvent: onEvent || ((e) => { events.push(e); }),
+		onCut,
 		getConfig: () => config,
 		now: now || (() => NOW),
 		defer,
@@ -331,4 +332,104 @@ test('with createResolver, a twin copy queued without a length is judged on the 
 	await tick();
 
 	assert.deepStrictEqual(ctx.events.map((e) => [e.type, e.partId, e.title]), [['span', 19877, 'Aerodynamic'], ['complete', 19877, 'Aerodynamic']]);
+});
+
+// ---- a song cut short in voice (wave 4) ---------------------------------------------------------
+
+test('CUTS are the three ways a person cuts a song short, frozen', () => {
+	assert.deepStrictEqual(voice.CUTS, ['skip', 'stop', 'kick']);
+	assert.ok(Object.isFrozen(voice.CUTS));
+});
+
+test('a listed song cut by a skip, a stop or a kick calls onCut once, after the state setter returned, before its credit event', async () => {
+	const queued = [];
+	const order = [];
+	const cuts = [];
+	const ctx = setup({
+		defer: (fn) => queued.push(fn),
+		present: { c1: ['u2', 'u1', 'u9'] },
+		onCut: (cut) => { order.push('cut'); cuts.push(cut); },
+		onEvent: (e) => { order.push(e.type); }
+	});
+
+	ctx.bot.emit('track-heard', heard({ heardMs: 72000, natural: false, cut: 'skip', paused: false, startListeners: ['u1', 'u2', 'u3'] }));
+	assert.deepStrictEqual(cuts, [], 'nothing runs inside the emit');
+	queued.shift()();
+	assert.deepStrictEqual(cuts, [{
+		cut: 'skip', paused: false, whole: false, userIds: ['u1', 'u2'], ratingKey: 346, partId: 9876, artist: 'Daft Punk', title: 'One More Time',
+		fromMs: 0, toMs: 72000, heardMs: 72000, guildId: 'g1', channelId: 'c1', at: NOW
+	}]);
+	assert.deepStrictEqual(order, ['cut', 'span'], 'the span still reaches onEvent, after the cut');
+
+	ctx.bot.emit('track-heard', heard({ heardMs: 2000, startMs: 60000, natural: false, cut: 'stop', paused: true }));
+	ctx.bot.emit('track-heard', heard({ heardMs: 30000, natural: false, cut: 'kick', paused: true }));
+	queued.shift()();
+	queued.shift()();
+	assert.deepStrictEqual(cuts.slice(1).map((c) => [c.cut, c.paused, c.fromMs, c.toMs, c.heardMs]), [['stop', true, 60000, 62000, 2000], ['kick', true, 0, 30000, 30000]]);
+	assert.deepStrictEqual(order, ['cut', 'span', 'cut', 'span', 'cut', 'span']);
+});
+
+test('a song cut once 85% had gone out carries whole beside its complete', async () => {
+	const cuts = [];
+	const ctx = setup({ onCut: (cut) => cuts.push(cut) });
+	ctx.bot.emit('track-heard', heard({ heardMs: 271999, natural: false, cut: 'skip' }));
+	ctx.bot.emit('track-heard', heard({ heardMs: 272000, natural: false, cut: 'skip' }));
+	await tick();
+	assert.deepStrictEqual(cuts.map((c) => c.whole), [false, true]);
+	assert.deepStrictEqual(ctx.events.map((e) => e.type), ['span', 'complete']);
+});
+
+test('no onCut for a listen that is no cut, or for one no credit event comes from', async () => {
+	const cuts = [];
+	const config = {};
+	const ctx = setup({ config, onCut: (cut) => cuts.push(cut), resolve: (entry) => (entry.title === 'Elsewhere' ? null : { durationMs: 320000 }) });
+	const skip = (extra) => heard({ heardMs: 60000, natural: false, cut: 'skip', ...extra });
+
+	ctx.bot.emit('track-heard', heard({ heardMs: 60000, natural: false, cut: null }));
+	ctx.bot.emit('track-heard', heard({ heardMs: 60000, natural: false }));
+	ctx.bot.emit('track-heard', heard({ heardMs: 60000, natural: false, cut: 'replay' }));
+	await tick();
+	assert.deepStrictEqual(cuts, [], 'no cut, or none of the three');
+	assert.strictEqual(ctx.events.length, 3, 'each still credited');
+
+	ctx.events.length = 0;
+	ctx.bot.emit('track-heard', skip({ entry: { ...ONE_MORE_TIME, secret: true } }));
+	ctx.bot.emit('track-heard', skip({ entry: { ...ONE_MORE_TIME, title: 'Elsewhere' } }));
+	ctx.bot.emit('track-heard', skip({ startListeners: ['u7'] }));
+	ctx.bot.emit('track-heard', skip({ heardMs: 0 }));
+	await tick();
+	config.apMediaVoiceCredit = false;
+	ctx.bot.emit('track-heard', skip());
+	await tick();
+	assert.deepStrictEqual(cuts, [], 'a secret clip, a song on no list, nobody there at both ends, no audio out, voice credit off');
+	assert.deepStrictEqual(ctx.events, []);
+});
+
+test('an onCut that throws or rejects is logged and the credit still goes', async () => {
+	let calls = 0;
+	const ctx = setup({
+		onCut: () => {
+			calls++;
+			if (calls === 1) throw new Error('game gone');
+			return Promise.reject(new Error('queue closed'));
+		}
+	});
+	ctx.bot.emit('track-heard', heard({ heardMs: 60000, natural: false, cut: 'skip' }));
+	ctx.bot.emit('track-heard', heard({ heardMs: 60000, natural: false, cut: 'stop' }));
+	await tick();
+	await tick();
+	assert.strictEqual(calls, 2);
+	assert.strictEqual(ctx.events.length, 2);
+	assert.deepStrictEqual(ctx.logger.warns, [
+		'Plex Media: a cut in voice could not be handled: game gone',
+		'Plex Media: a cut in voice could not be handled: queue closed'
+	]);
+});
+
+test('attach without onCut credits a cut song as before', async () => {
+	const ctx = setup();
+	ctx.bot.emit('track-heard', heard({ heardMs: 60000, natural: false, cut: 'kick', paused: true }));
+	await tick();
+	assert.deepStrictEqual(ctx.events.map((e) => [e.type, e.toMs]), [['span', 60000]]);
+	assert.deepStrictEqual(ctx.logger.warns, []);
 });

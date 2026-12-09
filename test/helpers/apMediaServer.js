@@ -23,6 +23,15 @@
 //  - Say goes to the room as a Chat line from the slot's aliased name, to every authenticated client
 //    but the NoText ones, unless it starts with `!admin`; one whose first word starts with `!` runs
 //    as a command as well (marked in `said`, never acted on).
+//  - ConnectUpdate stores the tags as sent. When they differ as a set, the NoText and tracker rules
+//    are worked out again and a TagsChanged line goes to every client that did not ask for NoText,
+//    carrying team, slot and the new tags; the client itself is answered nothing, and its Part
+//    line later names the new list.
+//  - Bounce goes, as Bounced, to every authenticated client of the sender's team (or of `teams`)
+//    that meets any condition the packet gives: its slot's game in `games`, a tag shared with
+//    `tags`, its slot in `slots`. The sender and NoText clients are included, `data` goes as it
+//    came, nothing is kept for a client that connects later, and a Bounce with no condition reaches
+//    nobody. bounce() is another client's Bounce on team 0.
 //
 // RoomInfo carries no data package checksums and a GetDataPackage is answered with no games, so an
 // observer connected here never writes to the data package cache. Get is never answered.
@@ -289,6 +298,42 @@ function startApMediaServer(options = {}) {
 		}
 	}
 
+	// process_client_cmd, ConnectUpdate. The bot sends tags only; items_handling is not modelled.
+	function handleConnectUpdate(client, packet) {
+		if (!Array.isArray(packet.tags)) return;
+		const old = client.tags;
+		client.tags = packet.tags;
+		const before = new Set(old);
+		const after = new Set(client.tags);
+		if (before.size === after.size && [...before].every((tag) => after.has(tag))) return;
+		client.noLocations = isNonGame(client.tags);
+		client.noText = client.tags.includes('NoText');
+		broadcastText(
+			`${aliasOf(client.slot)} (Team #${team + 1}) has changed tags from ${pyList(old)} to ${pyList(client.tags)}.`,
+			{ type: 'TagsChanged', team, slot: client.slot, tags: client.tags });
+	}
+
+	// process_client_cmd, Bounce, with no `operator`: BounceTarget.match_clients_legacy. The packet
+	// is renamed in place and sent once, the same to every match.
+	function routeBounce(packet, fromTeam) {
+		const teams = Array.isArray(packet.teams) ? packet.teams : [fromTeam];
+		const games = Array.isArray(packet.games) ? new Set(packet.games) : null;
+		const tags = Array.isArray(packet.tags) ? new Set(packet.tags) : null;
+		const slots = Array.isArray(packet.slots) ? new Set(packet.slots) : null;
+		const bounced = { ...packet, cmd: 'Bounced' };
+		let reached = 0;
+		for (const client of clients) {
+			if (!client.auth || !teams.includes(client.team)) continue;
+			const matched = (games !== null && games.has(gameOf(client.slot)))
+				|| (tags !== null && client.tags.some((tag) => tags.has(tag)))
+				|| (slots !== null && slots.has(client.slot));
+			if (!matched || client.socket.readyState !== WebSocket.OPEN) continue;
+			send(client, [bounced]);
+			reached++;
+		}
+		return reached;
+	}
+
 	function handle(client, packet) {
 		if (!packet || typeof packet.cmd !== 'string') return undefined;
 		if (packet.cmd === 'Connect') return handleConnect(client, packet);
@@ -321,6 +366,12 @@ function startApMediaServer(options = {}) {
 					return;
 				}
 				updateStatus(client.slot, packet.status);
+				return;
+			case 'ConnectUpdate':
+				handleConnectUpdate(client, packet);
+				return;
+			case 'Bounce':
+				routeBounce(packet, client.team);
 				return;
 			default:
 				return;
@@ -394,6 +445,21 @@ function startApMediaServer(options = {}) {
 			},
 			/** Checks registered by another client of the slot, as a person's own game client would. */
 			checkFromElsewhere: (slot, ids) => register(slot, ids),
+			/**
+			 * Another client's Bounce on team 0 (a DeathLink or TrapLink game, or a stock client's
+			 * keep-alive with `slots` alone), routed as the room routes one. Only the fields given go out.
+			 * @returns {number} how many clients it reached
+			 */
+			bounce({ tags, data, games, slots } = {}) {
+				const packet = { cmd: 'Bounce' };
+				if (games !== undefined) packet.games = games;
+				if (slots !== undefined) packet.slots = slots;
+				if (tags !== undefined) packet.tags = tags;
+				if (data !== undefined) packet.data = data;
+				return routeBounce(packet, team);
+			},
+			/** The tags the room holds for each client of `slot` now, one list per client in connection order. */
+			tagsOf: (slot) => [...clients].filter(client => client.auth && client.slot === slot).map(client => [...client.tags]),
 			/** One frame to every authenticated client of `slot`, or to every socket without one. */
 			sendFrame,
 			sendPacket: (packet, where = {}) => sendFrame([packet], where),

@@ -300,10 +300,11 @@ function reset() {
     dirty = false;
 }
 
-// app/utils.js quits with process.exit(0) straight away, so anything committed since the last
-// chunk's persist would otherwise be lost and reposted on the next boot. 'exit' handlers must be
-// synchronous, which persist() is. Registered once per process through a shared registry, so a
-// test that clears the require cache and loads this module again adds no second listener.
+// app/utils.js ends a quit with process.exit(0), which runs no pending work, so anything
+// committed since the last chunk's persist would otherwise be lost and reposted on the next boot.
+// 'exit' handlers must be synchronous, which persist() is. Registered once per process through a
+// shared registry, so a test that clears the require cache and loads this module again adds no
+// second listener.
 const EXIT_HOOKS = Symbol.for('plexbot.archipelagoCatchup.exitHooks');
 function flushOnExit() {
     if (!store.usable || !dirty) return;

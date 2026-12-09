@@ -23,6 +23,7 @@ const {
 	entersState,
 	AudioPlayerStatus,
 	VoiceConnectionStatus,
+	VoiceConnectionDisconnectReason,
 	joinVoiceChannel,
 	getVoiceConnection
 } = require('@discordjs/voice');
@@ -73,6 +74,14 @@ class Bot extends EventEmitter{
 				this.playRun = 0;
 				this.stopGeneration = 0;
 				this.stoppedEntry = null;
+				// Set by every stop, so the latest one decides what the stopped track's Idle reports:
+				// 'skip' or 'stop' from a person's !skip or !stop, else null, and whether the player
+				// was paused then.
+				this.stopCause = null;
+				this.stopPaused = false;
+				// {connection, listener}: the playing run's stateChange listener, which notes whether
+				// the player was paused when Discord closed the voice connection.
+				this.closeWatch = null;
 				// The stopGeneration the queue has been resolved against.
 				this.stopsHandled = 0;
 				// Entries a skip or stop is still owed to, queued behind another head (takeOwedStop).
@@ -846,11 +855,19 @@ class Bot extends EventEmitter{
 		return ids;
 	}
 
-	stop() {
+	/**
+	 * @param {'skip'|'stop'|null} [cause] a person's cut of the song: 'skip' from commands/skip.js and
+	 *   'stop' from commands/stop.js only. Hitster, the Plex Media trap runner, a received death and
+	 *   the shutdown stop with none, and the Plex Media game sends a DeathLink death for none of those.
+	 */
+	stop(cause = null) {
 		// A runPlayback still waiting on the join or the download has no player yet for this to
 		// stop, so it checks these once the wait is over.
 		this.stopGeneration++;
 		this.stoppedEntry = this.songQueue[0];
+		this.stopCause = cause === 'skip' || cause === 'stop' ? cause : null;
+		// Before the unpause below, which every paused player gets.
+		this.stopPaused = this.isPaused;
 		// With nothing left to play, playback is over now rather than when the stopped player goes
 		// Idle. A player still buffering gets there only once ffmpeg's output turns readable or its
 		// download fails, seconds later behind a deep seek, and until then a !play only queued its
@@ -878,6 +895,95 @@ class Bot extends EventEmitter{
 				this.dispatcher.stop();
 			} catch (_) {}
 		}
+	}
+
+	/**
+	 * Why a music player went Idle before its track's end, which 'track-heard' carries: the cause of
+	 * the latest stop, 'kick' for the bot disconnected from the channel in Discord, or null.
+	 *
+	 * Null for any cut once a person has moved the bot: the run's connection then names another
+	 * channel, and the cut would fall on the people in the run's channel, who heard nothing after the
+	 * move (a paused song survives a move and plays on in the new channel at the next !resume). Each
+	 * channel the gateway names for the bot goes into the connection's joinConfig (@discordjs/voice's
+	 * addStatePacket), which keeps the last one through a disconnect, so a kick after the move reads
+	 * the same.
+	 *
+	 * The kick: @discordjs/voice reads a voice socket closed with 4014 as Disconnected, and discord.js
+	 * keeps the bot's VoiceState on a disconnect with its channel set to none. A person's move of the
+	 * bot names the new channel, and a dropped gateway session leaves the old one, so neither is a
+	 * kick. A missing entry means discord.js rebuilt the guild's voice list or the bot left the guild.
+	 * Which of Discord's two reports of a disconnect comes first was never seen live: should the
+	 * socket's close come before the gateway's, the cache still names the run's channel here, and the
+	 * 'voice-close' event shows it.
+	 * @returns {{cut: ('skip'|'stop'|'kick'|null), paused: boolean}}
+	 */
+	idleCut({ natural, failed, stopped, connection, channel, closedPaused }) {
+		if (natural || failed || seek.afterTrack(this.songQueue) === 'replay') return { cut: null, paused: false };
+		const joinedId = connection && connection.joinConfig ? connection.joinConfig.channelId : null;
+		if (joinedId != null && String(joinedId) !== String(channel.id)) return { cut: null, paused: false };
+		if (stopped) return { cut: this.stopCause, paused: this.stopPaused };
+		const state = connection && connection.state;
+		if (state && state.status === VoiceConnectionStatus.Disconnected && state.closeCode === 4014) {
+			const own = this.ownVoiceState(channel);
+			if (own && own.channelId == null) return { cut: 'kick', paused: closedPaused };
+		}
+		return { cut: null, paused: false };
+	}
+
+	/** The bot's own VoiceState in the channel's guild cache, or null when it holds none. */
+	ownVoiceState(channel) {
+		const botId = this.client && this.client.user && this.client.user.id;
+		const cache = channel && channel.guild && channel.guild.voiceStates && channel.guild.voiceStates.cache;
+		if (!botId || !cache || typeof cache.get !== 'function') return null;
+		return cache.get(botId) || null;
+	}
+
+	/**
+	 * One 'voice-close' event at an Idle whose run's connection reads Disconnected, whatever the cut:
+	 * nothing else logs the bot's own voice state, and voiceHealth's lines need voiceHealthEnabled.
+	 * recordEvent drops null values, so each unknown is written as a word.
+	 */
+	noteVoiceClose(connection, channel, cut) {
+		const state = connection && connection.state;
+		if (!state || state.status !== VoiceConnectionStatus.Disconnected) return;
+		const own = this.ownVoiceState(channel);
+		commandLog.recordEvent('voice-close', {
+			reason: VoiceConnectionDisconnectReason[state.reason] || 'none',
+			closeCode: state.closeCode ?? 'none',
+			runChannelId: channel && channel.id ? String(channel.id) : 'none',
+			botChannelId: own ? (own.channelId ? String(own.channelId) : 'left') : 'none',
+			cut: cut || 'none'
+		});
+	}
+
+	/**
+	 * Call onClose when the run's connection enters Disconnected, kept as this.closeWatch. A
+	 * connection without events (the plain stand-ins of the Bot tests) gets no listener.
+	 */
+	watchClose(connection, onClose) {
+		if (!connection || typeof connection.on !== 'function') return null;
+		const listener = (oldState, newState) => {
+			if (!newState || newState.status !== VoiceConnectionStatus.Disconnected) return;
+			if (oldState && oldState.status === VoiceConnectionStatus.Disconnected) return;
+			onClose();
+		};
+		try {
+			connection.on('stateChange', listener);
+		} catch (err) {
+			logger.warn('Could not watch the voice connection for a disconnect:', (err && err.message) || err);
+			return null;
+		}
+		this.closeWatch = { connection, listener };
+		return this.closeWatch;
+	}
+
+	dropCloseWatch() {
+		const watch = this.closeWatch;
+		this.closeWatch = null;
+		if (!watch || !watch.connection || typeof watch.connection.removeListener !== 'function') return;
+		try {
+			watch.connection.removeListener('stateChange', watch.listener);
+		} catch (_) {}
 	}
 
 	/**
@@ -1092,6 +1198,9 @@ class Bot extends EventEmitter{
 					try { this.dispatcher.removeAllListeners(); } catch (_) {}
 					try { this.dispatcher.stop(true); } catch (_) {}
 				}
+				// That player's Idle, which drops its run's close listener, never runs now, and runs
+				// share a Ready connection.
+				this.dropCloseWatch();
 				// With its listeners gone, that Idle clears nothing. A Hitster clip replaces paused
 				// music this way, and the player built below starts unpaused.
 				this.isPaused = false;
@@ -1104,6 +1213,12 @@ class Bot extends EventEmitter{
 				// stop from here on is a stop of this one.
 				const stopsBefore = this.stopGeneration;
 				const stopped = () => this.stopGeneration !== stopsBefore;
+				// Read by this run's Idle. A paused player outlives its connection's close and goes
+				// Idle only once someone resumes it, so whether a kick came while it was paused is
+				// noted at the close.
+				let streamFailed = false;
+				let closedPaused = false;
+				const closeWatch = this.watchClose(joined, () => { closedPaused = this.isPaused; });
 				// Who could hear this track when it started. 'track-heard' credits only the people
 				// there at both ends, so joining for the last second of a song earns nothing.
 				let startListeners = null;
@@ -1124,15 +1239,21 @@ class Bot extends EventEmitter{
 					// that went out (from the seek point after a !seek), so a seek near the end does not
 					// pass for a listen. readableEnded tells the stream's end from a stop, and survives
 					// voice destroying the stream just before this runs.
+					const natural = !!oldState?.resource?.playStream?.readableEnded;
+					const { cut, paused } = this.idleCut({ natural, failed: streamFailed, stopped: stopped(), connection: joined, channel, closedPaused });
 					const heard = {
 						entry: track,
 						heardMs: oldState?.resource?.playbackDuration ?? 0,
 						startMs: seekMs || 0,
-						natural: !!oldState?.resource?.playStream?.readableEnded,
+						natural,
 						guildId: channel.guild?.id ?? null,
 						channelId: channel.id,
-						startListeners: startListeners || []
+						startListeners: startListeners || [],
+						cut,
+						paused
 					};
+					this.noteVoiceClose(joined, channel, cut);
+					if (this.closeWatch === closeWatch) this.dropCloseWatch();
 					readstream.destroy();
 					// A paused player goes Idle too, when its stream fails or stops being readable.
 					this.isPaused = false;
@@ -1187,8 +1308,9 @@ class Bot extends EventEmitter{
 					logger.error('AudioPlayer error:', err.message || err);
 					try { readstream.destroy(); } catch (_) {}
 					// The user already stopped this track, and the head may be one queued since, which
-					// then plays.
+					// then plays. That stop keeps its cause.
 					if (stopped()) return;
+					streamFailed = true;
 					const failed = this.songQueue[0];
 					const label = failed && failed.title ? `**${failed.title}**` : 'this track';
 					if (message && message.channel) {

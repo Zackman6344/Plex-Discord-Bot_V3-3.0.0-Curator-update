@@ -22,7 +22,10 @@ to 15 songs at a time, and of the bot skipping a locked playlist part's songs in
 the first live pass of the bot's collected marks and its `played` switch, the waiting-on marks, the
 owner's polite exit (`/apmedia leave`) and the Plex playlists, the bot's first writes to Plex.
 Phase 21 is the first live pass of `!ap trackerhide`, the list the bot keeps in an Archipelago room
-for the Divinity Original Sin 2 PopTracker pack, and the bot's first writes to a room.
+for the Divinity Original Sin 2 PopTracker pack, and the bot's first writes to a room. Phase 22 is
+the first live pass of the Plex Media world's DeathLink (a walk-out on Plex, a song lost in the
+bot's voice channel, a death from the room), TrapLink both ways, and Plex control, the bot's first
+commands to Plex players, whose steps come first in it.
 
 The bot now persists its own logs to `data/logs/`, so a failure you didn't happen to be watching
 is still there afterwards:
@@ -2764,6 +2767,299 @@ checks for finished slots".
       tracker shows every check again." The bot log has `clearing the tracker key for slot <n>`,
       PopTracker logs `[dos2] relay: ignored (no value)` and greys out both counters, and
       `data/archipelago_trackerhide.json` no longer lists the slot.
+
+---
+
+## Phase 22: Plex Media DeathLink, TrapLink and Plex control (live)
+
+The bot of 2026-12-08 makes a Plex Media slot one of the room's DeathLink games, with its
+`deathlink` switch: it sends a death when its player walks out of a list movie or episode on Plex,
+or loses a list song in the bot's voice channel to a person's skip or stop or to a disconnect, and a
+death from the room makes the bot leave the voice channel where the slot's player listens. The
+`traplink` switch sends the slot's traps to the room's TrapLink games and brings theirs in, a freeze
+trap as Buffering. The `control` and `stops` switches let traps and deaths reach the slot's own Plex
+player, the bot's first commands to Plex players. It is tested offline only: the game's own files
+(`test/apMediaWalkout.test.js`, `test/apMediaVoiceDeath.test.js`, `test/apMediaDeathIn.test.js`,
+`test/apMediaTrapLink.test.js`, `test/apMediaPlexControlGame.test.js`, 120 tests), the real
+`app/bot.js` over a FakePlayer whose connection closes as `@discordjs/voice`'s does (15 tests in
+`test/apMediaTrackHeard.test.js`), the real game client against a stand-in room that routes `Bounce`
+as MultiServer 0.6.8 does, three end-to-end files across them (35 tests,
+`test/apMediaW4FixesE2E.test.js` among them, which tests the final review's fixes and the follow-ups
+where the pieces meet), the Plex control module against a fake Plex server whose players take or
+ignore its commands (43 tests), and the bot's quit in a process of its own against a stand-in Plex
+on this PC (`test/quitExit.test.js`, which checks that it exits with 0 three times; with the quit's
+500 ms wait it passed 25 runs of 25 alone on 2026-12-09, after 2 quits of 438 had aborted at 100 ms,
+and it has not yet run under the full suite at 500 ms). The full suite passed 4,089 of 4,089 tests
+in 203 files once the final review's fixes were in, and the 27 tests the owner's five follow-ups
+added on 2026-12-09, and the 12 his next three changes added that day, pass file by file.
+What MultiServer 0.6.8 and its stock clients do with a tag change, a bounce, a death and a trap name
+was read from the frozen install's own code. **Nothing below has met a live room, Plex player, voice
+channel or another DeathLink or TrapLink game yet.**
+
+**The Plex control steps come first**, before any step relies on a Plex stop or pause: which apps
+take the bot's commands, and the names Plex reports for them, are what this phase settles. Note each
+app's answers as you go; `control`'s own help names the apps the bot sends commands to, and the
+owner narrows it to the ones that took them.
+
+Known, and no bug when seen: a title paused when its Plex session ends sends no death, however short
+the pause, until the pause drop below is measured; the LG and Samsung apps get the bot's commands
+only while their version reads 5.94, and the Android TV app, Plex Web and Plexamp never do, so their
+traps go to the bot's voice instead; someone who resumes during a trap's Plex pause and pauses again
+before its end is resumed at the end; a received death's voice part waits for Plex's answer to its
+stop or pause, up to about 24 seconds; Super Mario World drops Rewind's and Slow Motion's TrapLink
+names (Teleport Trap, Slow Trap) without a word.
+
+You need world 0.4.0 installed on this PC (Phase 17's apworld steps), `homeOwnerToken` set in
+`config/plex.js`, Plex Pass on your Plex account (Plex refuses a stream stop without it), a voice
+channel, `audiobooksEnabled` on with an audiobook in the catalog, and these Plex apps signed in to
+your own account (account 1): Plex HTPC on this PC, Plex Web in a browser, Plexamp, the LG TV's app
+and the Android TV's app. The room needs one more game whose client runs DeathLink and TrapLink,
+played by you or a friend: the stock Text Client cannot (it connects TextOnly, with no command that
+adds DeathLink), and ChecksFinder 0.6.8 has no DeathLink. Super Mario World through SNIClient takes
+both, with DeathLink and TrapLink turned on for its slot. `<Other>` below is that game's slot. Use a
+room of its own: every death the slot sends reaches every DeathLink game in the room.
+
+**Reading Plex's session list.** The steps compare what the bot does with what Plex reports. From
+the bot's folder, in PowerShell, this prints one line per stream Plex is playing, with the player's
+app, version and machineIdentifier, read with the token in `config/plex.js` and never printing it:
+
+```
+node -e "require('./helpers/apMediaPlex.js').createPms().sessions().then((rows) => { for (const r of rows) { const p = r.Player || {}; console.log([r.type, r.title, p.title, p.product, p.version, p.machineIdentifier, p.state, p.local, r.Session ? 'Session' : 'no Session'].join(' | ')); } })"
+```
+
+**The list and the room**
+
+- [ ] `/apmedia yaml name:LinkPlex preset:none movies:4 playlist:<a music playlist of 10 songs or more> unwatched:False`.
+      Put `LinkPlex.yaml` and `<Other>`'s YAML in a folder of their own, generate it
+      (`ArchipelagoGenerate.exe --player_files_path <folder>`) and host it on this PC
+      (`ArchipelagoServer.exe --port 38281 <its AP_*.zip>`), or upload it to archipelago.gg, where
+      the room page's command box stands in for the server window in every step below.
+- [ ] `!ap watch localhost:38281 <Other>` (or the room's URL; its id is W below), then
+      `/apmedia link slot:LinkPlex`: the welcome posts. `/apmedia list slot:LinkPlex` shows what is
+      open; spend the Wild Tickets (`/apmedia redeem`) so that at least two movies of 30 minutes or
+      more and one playlist part are open, leaving another part locked.
+- [ ] `/apmedia switch slot:LinkPlex`: the list ends with `deathlink`, `traplink`, `control` and
+      `stops`, all off (a 0.4.0 seed sets none of them).
+      `/apmedia switch name:control slot:LinkPlex` shows Plex control's help, with a warning only
+      while `apMediaPlexControl` is false or `apMediaVoiceTraps` is off (neither should hold here).
+
+**Plex control: who is touched**
+
+- [ ] Play each app once (a movie on the HTPC, Plex Web, the LG and the Android TV, a song in
+      Plexamp) and run the session list: note each line's app (`Player.product`), its version, its
+      machineIdentifier, and whether it reads `true` for local. The bot sends commands to
+      `Plex HTPC`, `Plex for Roku`, `Plex for Xbox*` and `Plex for LG` or `Plex for Samsung` at
+      version 5.94, and only to a local player: note any app whose name or version differs from
+      those.
+- [ ] `/apmedia switch name:control on:True slot:LinkPlex`: "Plex control is on for `LinkPlex`."
+      Then `name:stops`: "Plex stops are on for `LinkPlex`." (With `homeOwnerToken` blank either
+      answers "Plex control needs `homeOwnerToken` in config/plex.js." and changes nothing.)
+- [ ] With `apMediaPlexOwnPlayers` still empty, play the open movie on the HTPC, stay out of voice,
+      and in the server window `/send LinkPlex Commercial Break`: "🎬 `LinkPlex` got Commercial Break
+      from `Archipelago`: it hits during their next listen through the bot or their next Plex play,
+      within 12 hours.", and the HTPC plays on: **nothing on account 1 is touched while the list is
+      empty**, and `data/logs/commands-<date>.jsonl` holds no `apmedia-plex` row.
+- [ ] Stop the bot, add
+      `"apMediaPlexOwnPlayers": ["<HTPC's id>", "<Plex Web's id>", "<Plexamp's id>", "<LG's id>"]`
+      to `data/config.overrides.json` (the Android TV left out for now), and start the bot. With the
+      movie playing on the HTPC, the waiting Commercial Break hits within a minute: "🎬 `LinkPlex`
+      got Commercial Break from `Archipelago`: the Plex player pauses for 30 seconds", the HTPC
+      pauses, and 30 seconds later it plays again with "🎬 `LinkPlex`: Commercial Break is over, the
+      Plex player plays again." The command log has an `apmedia-plex` row with `action`
+      `commercial_break`, `product` `Plex HTPC` and `outcome` `applied`. If it reads `busy` or the
+      HTPC never paused, the HTPC did not take the command: note it.
+
+**Plex control: traps and stops on the HTPC**
+
+- [ ] With the movie past its 15th minute, `/send LinkPlex Intermission`: "…: the Plex player pauses
+      for 60 seconds". Within those 60 seconds, `/send LinkPlex Remote Control`: "📺 `LinkPlex`:
+      Remote Control ended Intermission.", and the HTPC plays at once.
+- [ ] `/send LinkPlex Intermission` again, then within its 60 seconds
+      `/send LinkPlex Remote Control`, and the moment the HTPC plays, pause it by hand, so that the
+      bot reads its resume as not taken. About 8 seconds after the Remote Control, "📺 `LinkPlex`:
+      Remote Control ended Intermission." posts all the same. Leave the HTPC alone from then on: at
+      the Intermission's own end, 60 seconds after it hit (or 5 seconds after that line, once that
+      end has passed), the HTPC plays again, and "🎬 `LinkPlex`: Intermission is over, the Plex
+      player plays again." follows. The Remote Control's line about 3 seconds after it means Plex
+      saw the HTPC playing before your pause: send another Intermission and Remote Control, and
+      pause sooner.
+- [ ] `/send LinkPlex Commercial Break`, and resume the HTPC by hand within the 30 seconds: at its
+      end "🎬 `LinkPlex`: Commercial Break is over, someone resumed the Plex player early."
+- [ ] Pause the HTPC by hand, then `/send LinkPlex Rewind`: it waits with the "…or their next Plex
+      play, within 12 hours." line, and goes back 5 minutes within a minute of your resume.
+- [ ] `/send LinkPlex Rewind`: "…: the Plex player goes back 5 minutes", and the HTPC's position
+      goes back 5 minutes. Then `/send LinkPlex Shuffle Mode`: "…: the Plex player jumps back to
+      <m:ss>", a point at least a minute earlier, never later. A Rewind under 5 minutes in, or a
+      Shuffle Mode under 2, posts "…: the Plex player goes back to the start" instead.
+- [ ] With the movie playing, `/send LinkPlex Rights Expired`: the ⛔ hold line, then within a few
+      seconds the HTPC's stream ends, its screen showing "Your rights to <movie> expired.", and "⛔
+      `LinkPlex`: the Plex stream of **<movie>** stopped: its rights expired." The `apmedia-plex`
+      row reads `action` `stop`, `outcome` `stopped`. "… could not be stopped (HTTP_401)." with a
+      bot-log warning naming Plex Pass means Plex refused the stop: the bot then stops through the
+      player's remote control alone until it restarts.
+- [ ] Play the other open movie on the HTPC for a minute, then type `/send LinkPlex Rights Expired`
+      in the server window without sending it, switch the HTPC to a movie that is not on the list,
+      and send it at once, within 10 seconds of the switch: the ⛔ hold line comes, the new movie
+      plays on, and no line about a Plex stream follows. The new `apmedia-plex` row reads `action`
+      `stop`, `outcome` `failed` and `code` `MOVED` (or `GONE` when Plex gave the new movie a
+      session of its own): the bot read Plex's session list before its stop and sent nothing. No new
+      `apmedia-plex` row means the bot read Plex after the switch (it reads every 15 seconds), so
+      the Rights Expired found no stream to stop: play the list movie for a minute again and repeat
+      it quicker. Stop the HTPC afterwards.
+
+**Plex control: the other apps**
+
+- [ ] **Plex Web.** Play the movie in Plex Web and `/send LinkPlex Commercial Break`: Plex Web is
+      never sent a command, so the trap waits with the Plex play line; join the voice channel and
+      play a song through the bot, and it acts on the bot's music instead (a clip, or a 30-second
+      pause). `/send LinkPlex Rights Expired` with Plex Web playing: the stream still stops, through
+      Plex's own stop, with the stopped line.
+- [ ] **Plexamp.** Play a song of the open playlist part in Plexamp and
+      `/send LinkPlex Rights Expired`: note whether Plexamp's stream stops (the line says stopped or
+      "could not be stopped (`<code>`)"); a stop is reported not to reach Plexamp. No line at all,
+      with an `apmedia-plex` row reading `GONE` or `MOVED`, means the song had ended or Plexamp had
+      gone on to the next one before the stop: send it again early in a song. `MOVED` while Plexamp
+      jumped to the next song as you sent it means Plex's stop went out and Plexamp went on with the
+      next song, which the bot still counts as its own stop: note that.
+- [ ] **The LG.** Note the app's version from the session list. Play the movie on the LG and `/send`
+      a Commercial Break, a Rewind and, with the movie playing, a Rights Expired. At version 5.94
+      the pause and the seek reach the TV; at any other version they wait for the bot's voice, as on
+      Plex Web, and the stop still comes through Plex. Note what the TV did, with its version.
+- [ ] **The Android TV.** Play the movie there and `/send LinkPlex Rights Expired`: the TV is not in
+      `apMediaPlexOwnPlayers`, so it plays on and no `apmedia-plex` row is added. Add its
+      machineIdentifier, stop and start the bot, and send it again: note whether the stream stops (a
+      stop is reported not to reach the Android apps). A Commercial Break there waits for the bot's
+      voice.
+- [ ] `npm run logs -- --raw` (or the day's `data/logs/commands-<date>.jsonl`): each step above has
+      its `apmedia-plex` row, `product` the app's name as Plex gave it. Note which apps answered
+      `applied`, `stopped` or `paused`.
+- [ ] Clear the traps the LG and the Android TV left waiting, which would otherwise hit the HTPC's
+      movie in the steps below. `/apmedia status slot:LinkPlex` lists them after "🎬 Waiting for a
+      listen through the bot:", and each title a Rights Expired of the steps above still holds (for
+      45 minutes) on a "⛔ Rights expired until …" line. `/send LinkPlex Remote Control` once for
+      each ⛔ line and once for each trap: the first ones end the holds, "📺 `LinkPlex`: Remote
+      Control ended Rights Expired on **<title>**." (", <n> checks sent" before the full stop when
+      the hold held some), and the rest block the traps, "📺 `LinkPlex`: Remote Control blocked
+      <trap> from `Archipelago`." Check that the status then lists neither, and no Remote Controls
+      on hand. If one is left on hand (a hold ran out in between), spend it:
+      `/send LinkPlex Commercial Break` answers "📺 `LinkPlex`: Remote Control blocked Commercial
+      Break from `Archipelago`."
+
+**How soon Plex drops a paused session**
+
+- [ ] On each household player in turn (the HTPC, the LG, the Android TV and Plex Web), start a
+      movie, pause it, and run the session list every minute or so for 20 minutes: note when its
+      line leaves the list, or that it stayed. The shortest of those times decides whether a title
+      paused for a moment before its session ended may one day send a walk-out's death; until then
+      it never does.
+
+**DeathLink: a walk-out**
+
+- [ ] `/apmedia switch name:deathlink on:True slot:LinkPlex`: "DeathLink is on for `LinkPlex`." In
+      the server window, `/status DeathLink` counts LinkPlex's connection among those tagged
+      DeathLink, and the other game's client shows LinkPlex changing its tags; the watch's relay
+      shows nothing of it. `!ap filter W deaths on`: the watch reconnects with the DeathLink tag.
+- [ ] Play an open movie on the HTPC for at least 8 minutes, then stop it with its stop button while
+      it plays, before 90% and before its credits. Ten minutes later: "💀 `LinkPlex` walked out of
+      **<movie>** and sent a DeathLink.", and `<Other>`'s player dies (its client logs "DeathLink:
+      LinkPlex walked out of <movie> at <time>."). The watch's relay posts no 💀 line for it, since
+      LinkPlex is linked on that watch and its lines are on. The command log has `apmedia-walkout`
+      `armed`, then `sent`, and `apmedia-death` with `direction` `out` and `what` `walkout`. A
+      walk-out row reading `still` means the HTPC reported the stream paused at the bot's last look
+      before it ended: note it with the pause drop above.
+- [ ] Play it again for 8 minutes, stop it, and play it again within 10 minutes: no line; the
+      walk-out row reads `resumed`.
+
+**DeathLink: a song lost in voice**
+
+- [ ] At least 5 minutes after the walk-out's death (a slot sends one every 5 minutes at most): join
+      the voice channel, queue a song of the open playlist part and then a song on no list, and
+      `!skip` the first after about 30 seconds: "💀 `LinkPlex` lost **<song>** to a skip in voice and
+      sent a DeathLink.", `<Other>`'s player dies (its client logs "DeathLink: LinkPlex lost <song>
+      to a skip at 0:30."), and the next song plays. The command log has `apmedia-voicecut` `sent`
+      and `apmedia-death` `out` with `what` `skip`.
+- [ ] 5 minutes later, with a list song playing again, the now-playing card's Stop: "💀 `LinkPlex`
+      lost **<song>** to a stop in voice and sent a DeathLink."
+- [ ] 5 minutes after that, with a list song playing and another queued behind it, disconnect the
+      bot from the channel by hand (right-click it in the voice channel, Disconnect): "💀 `LinkPlex`
+      lost **<song>** when the bot was disconnected from voice, and sent a DeathLink.", and the bot
+      rejoins your channel for the next song. Turn `voiceHealthEnabled` on in `/config` before this
+      step if the voice socket's own connection line is wanted too. In the command log, the
+      `voice-close` row reads `reason` `WebSocketClose`, `closeCode` `4014` and `cut` `kick`. Its
+      `botChannelId` says which of Discord's two reports came first: `left` means Discord reported
+      the bot's channel before the connection closed, as the bot expects. The run's channel id
+      there, with `cut` `none` and no 💀 line, means the close came first, and a hand disconnect then
+      sends nothing; so does one logged with a `reason` other than `WebSocketClose`. Note either:
+      each has a fix that waits on this step.
+- [ ] At least 5 minutes after that death, with list songs playing, each of these posts no 💀 line: a
+      move of the bot to another channel by hand; `!pause` on a list song, a drag of the bot to
+      another channel while you stay in yours, `!resume` from the text channel and, once the bot's
+      speaking ring shows in that channel, a `!skip`; a `!seek`; `!pause` and then `!stop`;
+      `!pause`, a hand disconnect, then `!resume`; a song of the locked part, which the bot skips
+      itself with its ⏭️ line; the queue playing to its end; and `!restart`. A move while a song
+      plays can end that song, and the next song then brings the bot back to your channel, where a
+      `!skip` is an ordinary skip and sends its death. The command log then has no new
+      `apmedia-voicecut` row but two, each with `outcome` `paused`: the `!stop` made while paused
+      and the disconnect made while paused.
+- [ ] `/apmedia announce mode:off slot:LinkPlex`, then, with list songs playing, `!skip` one about
+      30 seconds in: no 💀 line from the game, and the watch's relay posts the death as "💀 LinkPlex
+      lost <song> to a skip at 0:30." Then `/apmedia announce mode:on slot:LinkPlex`.
+
+**DeathLink: a death from the room**
+
+- [ ] With the bot playing music in your channel, have `<Other>`'s player die: "💀 `LinkPlex` got a
+      DeathLink from `<Other>`: the bot left voice, its queue cleared." The bot leaves, and
+      `!viewqueue` is empty. The watch's relay posts the death as "💀 <Other> died", since the deaths
+      filter is on and `<Other>` is no Plex Media slot of the watch. Super Mario World's deaths
+      carry no cause; a game whose deaths carry one adds it in brackets after its slot ("… from
+      `<Other>` (<its cause>): …"), the relay posts it as "💀 <its cause>" and the Plex screen of the
+      step below shows it after a colon ("DeathLink from <Other>: <its cause>").
+- [ ] Within 10 minutes of that one, another death: nothing happens, and its `apmedia-death` row
+      reads `cooldown`.
+- [ ] At least 10 minutes later, with your audiobook playing through the bot (`/book play`): another
+      death stops it, "…: the audiobook stopped, its place kept, and the bot left voice."
+      `/book play` picks it up at the saved place.
+- [ ] At least 10 minutes later, with `stops` on and the open movie playing on the HTPC: a death
+      stops the stream, its screen showing "DeathLink from <Other>.", and the line reads
+      "…: the Plex stream of **<movie>** stopped." Turn `stops` off (`name:stops on:False`) and, 10
+      minutes on, with the movie playing again: a death pauses it, "…: the Plex player paused
+      **<movie>**.", and it stays paused.
+- [ ] At least 10 minutes on, with nothing playing anywhere, a death: no line, and its row reads
+      `nothing`.
+
+**TrapLink**
+
+- [ ] `/apmedia switch name:control on:False slot:LinkPlex`, so that the lines below read as
+      written, then `/apmedia switch name:traplink on:True slot:LinkPlex`: "TrapLink is on for
+      `LinkPlex`."
+- [ ] A freeze trap from `<Other>`, by its own name: from Super Mario World an Ice Trap ("⏳
+      `LinkPlex` got Buffering from `<Other>` through TrapLink (Ice Trap): the checks of its next
+      credit wait 15 minutes."), from Final Fantasy VII a Frozen Trap, or from another Plex Media
+      slot of the bot a Freeze Trap. Then
+      `/apmedia check title:<an open movie you have not played> at:15m`: the check is held for 15
+      minutes, and goes out with "⏳ `LinkPlex`: Buffering is over, 1 check sent."
+- [ ] More than 5 minutes after it, a stun trap from `<Other>` (Super Mario World's Stun Trap) while
+      you are out of voice and nothing of the list plays in Plex: "🎬 `LinkPlex` got Intermission
+      from `<Other>` through TrapLink (Stun Trap): it hits during their next listen through the
+      bot…", and it hits once you listen. Another linked trap within 5 minutes of it posts nothing,
+      and its `apmedia-traplink` row reads `gap`.
+- [ ] `/send LinkPlex Buffering` from the server window: LinkPlex's own Buffering takes hold, and
+      `<Other>` gets it as a Freeze Trap (Super Mario World's Stun Trap); the command log has
+      `apmedia-traplink` `out` with `name` `Freeze Trap` and `outcome` `sent`. A
+      `/send LinkPlex Rewind` that hits while you listen goes out as Teleport Trap, which Super
+      Mario World drops without a word.
+- [ ] `/send LinkPlex Remote Control` until one is kept: one that finds the Buffering above still at
+      work ends it ("📺 `LinkPlex`: Remote Control ended Buffering."), and the next answers "📺
+      `LinkPlex` got a Remote Control from `Archipelago`: it blocks the next trap." Then, more than
+      5 minutes after the last linked trap, a trap from `<Other>`: "📺 `LinkPlex`: Remote Control
+      blocked <trap> from `<Other>` (TrapLink)."
+
+**Cleanup**
+
+- [ ] Turn the four switches off (`/apmedia switch name:<switch> on:False slot:LinkPlex`),
+      `/apmedia unlink slot:LinkPlex` (**Unlink and drop** if it asks), `!ap filter W deaths off`,
+      `!ap unwatch W`, and close the server window. Set `apMediaPlexOwnPlayers` to the players that
+      are yours alone, such as the HTPC, and stop and start the bot.
 
 ---
 

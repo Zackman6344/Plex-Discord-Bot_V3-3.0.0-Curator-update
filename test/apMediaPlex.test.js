@@ -1,6 +1,6 @@
 // helpers/apMediaPlex.js: Plex access for the Plex Media world: URL and header building, the owner
-// token, paging, history and the other reads, metadata caching, error text, and the owner-token
-// writes of the Plex Media playlists.
+// token, paging, history and the other reads, metadata caching, error text, the owner-token writes
+// of the Plex Media playlists, and the owner-token player commands (Companion and terminate).
 //
 // The token this module sends is the server owner's. A token in a URL, a log line or an error
 // message reaches log files and Discord replies, so every failure path here is checked for the
@@ -590,4 +590,136 @@ test('removePlaylistItem, clearPlaylist and deletePlaylist send DELETE to their 
 		['DELETE', 'http://pms.test:32400/playlists/9001/items', OWNER_TEST],
 		['DELETE', 'http://pms.test:32400/playlists/9001', OWNER_TEST],
 	]);
+});
+
+const PLAYER_HEADERS = { 'X-Plex-Client-Identifier': 'plex-discord-bot-apmedia', 'X-Plex-Product': 'Plex Discord Bot' };
+
+function noTestTokenIn(value) {
+	const text = JSON.stringify(value);
+	assert.ok(!text.includes(OWNER_TEST) && !text.includes(BOT_TEST), `a token leaked into: ${text}`);
+}
+
+test('companion sends one GET to /player/playback/<cmd> with the media type, a commandID counting up, and the target and owner token as headers only', async () => {
+	const fetch = recordingFetch();
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	assert.deepStrictEqual(await pms.companion('pause', { target: 'htpc-1', type: 'movie' }), { ok: true, status: 200, code: null });
+	assert.deepStrictEqual(await pms.companion('seekTo', { target: 'htpc-1', type: 'episode', params: { offset: 300000 } }), { ok: true, status: 200, code: null });
+	assert.deepStrictEqual(await pms.companion('play', { target: 'roku-7', type: 'track' }), { ok: true, status: 200, code: null });
+	const first = Number(fetch.calls[0].query.get('commandID'));
+	assert.ok(Number.isSafeInteger(first) && first > 0, `commandID ${first}`);
+	assert.deepStrictEqual(fetch.calls.map((c) => [c.method, c.path, [...c.query.entries()]]), [
+		['GET', '/player/playback/pause', [['type', 'video'], ['commandID', String(first)]]],
+		['GET', '/player/playback/seekTo', [['type', 'video'], ['commandID', String(first + 1)], ['offset', '300000']]],
+		['GET', '/player/playback/play', [['type', 'music'], ['commandID', String(first + 2)]]],
+	]);
+	assert.strictEqual(fetch.calls[0].url, `http://pms.test:32400/player/playback/pause?type=video&commandID=${first}`);
+	assert.deepStrictEqual(fetch.calls[0].headers, { 'X-Plex-Target-Client-Identifier': 'htpc-1', 'X-Plex-Token': OWNER_TEST, ...PLAYER_HEADERS });
+	assert.strictEqual(fetch.calls[2].headers['X-Plex-Target-Client-Identifier'], 'roku-7');
+	for (const call of fetch.calls) {
+		assert.ok(!call.url.includes(OWNER_TEST) && !call.url.includes(BOT_TEST) && !call.url.includes('X-Plex-Token'), call.url);
+		assert.ok(call.signal instanceof AbortSignal);
+	}
+
+	const tokenless = createPms({ loadConfig: ownerConfig({ homeOwnerToken: '' }), fetchImpl: fetch });
+	await tokenless.companion('pause', { target: 'htpc-1', type: 'movie' });
+	await pms.companion('pause', { type: 'movie' });
+	const other = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	await other.companion('play', { target: 'htpc-1', type: 'movie' });
+	assert.strictEqual(fetch.calls.length, 4);
+	assert.strictEqual(fetch.calls[3].query.get('commandID'), String(first + 3), 'one counter for the process; a command refused before sending takes none');
+});
+
+test('companion answers TIMEOUT, HTTP_404 and UNREACHABLE without throwing, and no answer carries a token', async () => {
+	const never = recordingFetch((u, init) => new Promise((resolve, reject) => {
+		init.signal.addEventListener('abort', () => reject(init.signal.reason));
+	}));
+	const slow = createPms({ loadConfig: ownerConfig(), fetchImpl: never });
+	const timedOut = await slow.companion('pause', { target: 'htpc-1', type: 'movie', timeoutMs: 40 });
+	assert.deepStrictEqual(timedOut, { ok: false, status: null, code: 'TIMEOUT' });
+	const missing = createPms({ loadConfig: ownerConfig(), fetchImpl: recordingFetch(() => new Response(`no client for ${OWNER_TEST}`, { status: 404 })) });
+	const notFound = await missing.companion('pause', { target: 'htpc-1', type: 'movie' });
+	assert.deepStrictEqual(notFound, { ok: false, status: 404, code: 'HTTP_404' });
+	const down = createPms({ loadConfig: ownerConfig(), fetchImpl: recordingFetch(() => {
+		throw Object.assign(new Error(`connect ECONNREFUSED while sending ${OWNER_TEST}`), { cause: { code: 'ECONNREFUSED', message: OWNER_TEST } });
+	}) });
+	const refused = await down.companion('stop', { target: 'htpc-1', type: 'movie' });
+	assert.deepStrictEqual(refused, { ok: false, status: null, code: 'UNREACHABLE' });
+	for (const answer of [timedOut, notFound, refused]) noTestTokenIn(answer);
+});
+
+test('terminate sends the Session.id and the reason as encoded query values with homeOwnerToken alone, and answers as companion does', async () => {
+	const fetch = recordingFetch((u) => (u.searchParams.get('sessionId') === 'refused' ? new Response(null, { status: 401 }) : null));
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	const reason = 'DeathLink from Alice: fell in a pit & lost 100%?';
+	assert.deepStrictEqual(await pms.terminate('8x2kq0abc', reason), { ok: true, status: 200, code: null });
+	const [call] = fetch.calls;
+	assert.strictEqual(call.method, 'GET');
+	assert.strictEqual(call.url, 'http://pms.test:32400/status/sessions/terminate?sessionId=8x2kq0abc&reason=DeathLink%20from%20Alice%3A%20fell%20in%20a%20pit%20%26%20lost%20100%25%3F');
+	assert.deepStrictEqual([...call.query.entries()], [['sessionId', '8x2kq0abc'], ['reason', reason]]);
+	assert.deepStrictEqual(call.headers, { 'X-Plex-Token': OWNER_TEST, ...PLAYER_HEADERS });
+	assert.ok(call.signal instanceof AbortSignal);
+	const no = await pms.terminate('refused', `Your rights to ${OWNER_TEST} expired.`);
+	assert.deepStrictEqual(no, { ok: false, status: 401, code: 'HTTP_401' });
+	noTestTokenIn(no);
+	assert.ok(!fetch.calls[1].url.includes('X-Plex-Token'));
+});
+
+test('companion waits 3 s and terminate 5 s by default, whatever the reads wait', async () => {
+	const waits = [];
+	const timeout = AbortSignal.timeout;
+	AbortSignal.timeout = (ms) => {
+		waits.push(ms);
+		return timeout.call(AbortSignal, ms);
+	};
+	try {
+		const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: recordingFetch(), timeoutMs: 10000 });
+		await pms.companion('play', { target: 'htpc-1', type: 'movie' });
+		await pms.terminate('8x2kq0abc', 'x');
+		await pms.companion('play', { target: 'htpc-1', type: 'movie', timeoutMs: 1500 });
+		await pms.terminate('8x2kq0abc', 'x', { timeoutMs: 2500 });
+	} finally {
+		AbortSignal.timeout = timeout;
+	}
+	assert.deepStrictEqual(waits, [3000, 5000, 1500, 2500]);
+});
+
+test('companion and terminate cancel the reply body unread, an error reply too', async () => {
+	let cancelled = 0;
+	const body = () => new ReadableStream({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode('<Response code="200" status="OK"/>'));
+		},
+		cancel() {
+			cancelled += 1;
+		},
+	});
+	const fetch = recordingFetch((u) => new Response(body(), { status: u.pathname.endsWith('/stop') ? 500 : 200 }));
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	await pms.companion('play', { target: 'htpc-1', type: 'movie' });
+	assert.deepStrictEqual(await pms.companion('stop', { target: 'htpc-1', type: 'movie' }), { ok: false, status: 500, code: 'HTTP_500' });
+	await pms.terminate('8x2kq0abc', 'x');
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.strictEqual(cancelled, 3);
+});
+
+test('without homeOwnerToken, a host, a target or a session id, companion and terminate answer a code and send nothing', async () => {
+	for (const homeOwnerToken of ['', '   ', false, 0, null, undefined]) {
+		const fetch = recordingFetch();
+		const pms = createPms({ loadConfig: ownerConfig({ homeOwnerToken }), fetchImpl: fetch });
+		const answers = [await pms.companion('pause', { target: 'htpc-1', type: 'movie' }), await pms.terminate('8x2kq0abc', 'x')];
+		assert.deepStrictEqual(answers, [{ ok: false, status: null, code: 'NO_OWNER_TOKEN' }, { ok: false, status: null, code: 'NO_OWNER_TOKEN' }], JSON.stringify(homeOwnerToken));
+		assert.strictEqual(fetch.calls.length, 0, `requests went out with homeOwnerToken ${JSON.stringify(homeOwnerToken)}`);
+	}
+	const fetch = recordingFetch();
+	const pms = createPms({ loadConfig: ownerConfig(), fetchImpl: fetch });
+	const hostless = createPms({ loadConfig: ownerConfig({ hostname: '' }), fetchImpl: fetch });
+	assert.deepStrictEqual(await hostless.companion('pause', { target: 'htpc-1', type: 'movie' }), { ok: false, status: null, code: 'NO_HOST' });
+	assert.deepStrictEqual(await hostless.terminate('8x2kq0abc', 'x'), { ok: false, status: null, code: 'NO_HOST' });
+	for (const target of [undefined, null, '', '   ']) {
+		assert.deepStrictEqual(await pms.companion('pause', { target, type: 'movie' }), { ok: false, status: null, code: 'NO_TARGET' }, JSON.stringify(target));
+	}
+	for (const sessionId of [undefined, null, '', '  ']) {
+		assert.deepStrictEqual(await pms.terminate(sessionId, 'x'), { ok: false, status: null, code: 'NO_SESSION_ID' }, JSON.stringify(sessionId));
+	}
+	assert.strictEqual(fetch.calls.length, 0);
 });

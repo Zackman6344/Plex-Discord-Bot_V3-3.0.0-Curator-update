@@ -56,6 +56,8 @@ const TOLD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 // the cap only keeps a hand-edited file small.
 const ARMED_MAX = 20;
 const SENDER_MAX = 100;
+// The trap name another game gave a trap that came in through TrapLink (apMediaLinks.TRAP_NAME_MAX).
+const LINK_NAME_MAX = 60;
 const TRAP_KINDS = new Set(Object.keys(contracts.TRAPS));
 // What a strict slot has heard of each title, as apMediaCredit.strictLocations keeps it. A key is
 // `<kind>|<id>`, and an entry id may be 1,000 characters (apworld/plex_media/entries.py).
@@ -67,6 +69,10 @@ const ACCOUNT_FIELDS = new Set(['userId', 'accountId', 'name', 'linkedAt', 'link
 const MARK_FIELDS = new Set(['accountId', 'newestViewedAt', 'seen']);
 const ARCHIVE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ARCHIVE_MAX = 20;
+// The history keys a record keeps of its account's 7-day window, for the restore's read to skip
+// (wave 4, 7.6). A window past it keeps none, and the restore reads from the mark on, as before.
+const ARCHIVE_SEEN_MAX = 10000;
+const HISTORY_KEY_MAX = 200;
 // apMediaCredit.packIds of the whole location band (60,000 ids, 7,500 bytes).
 const OWN_MAX = 10000;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
@@ -250,7 +256,11 @@ function armedList(value) {
 		if (!raw || typeof raw !== 'object' || !TRAP_KINDS.has(raw.kind)) continue;
 		const at = Number(raw.at);
 		if (!Number.isFinite(at) || at < 0) continue;
-		out.push({ kind: raw.kind, at, from: String(raw.from ?? '').slice(0, SENDER_MAX), told: raw.told === true });
+		const trap = { kind: raw.kind, at, from: charsOf(raw.from, SENDER_MAX), told: raw.told === true };
+		// A trap that came in through TrapLink keeps its mark, or a restart would bounce it back out
+		// when it hits, and its lines would lose the name the other game gave it.
+		if (raw.linked === true) Object.assign(trap, { linked: true, link: charsOf(raw.link, LINK_NAME_MAX) });
+		out.push(trap);
 	}
 	return out;
 }
@@ -289,6 +299,11 @@ function leaveOf(value) {
 
 function cut(value, max) {
 	return typeof value === 'string' && value ? [...value].slice(0, max).join('') : null;
+}
+
+/** At most max characters of the text, '' for none, cut between code points so no emoji splits. */
+function charsOf(value, max) {
+	return [...String(value ?? '')].slice(0, max).join('');
 }
 
 /** One Plex playlist the bot keeps, or null for a list that holds no id, no triedAt and no ownCheck. */
@@ -540,8 +555,15 @@ function shapeArchive(input, now) {
 		watchId,
 		archivedAt: timeOf(input.archivedAt) ?? now(),
 		creditedToS: timeOf(input.creditedToS),
+		seenKeys: seenKeysOf(input.seenKeys),
 		binding: shapeBinding({ ...input.binding, lastTarget: null }, now),
 	};
+}
+
+/** A record's history keys: strings of at most HISTORY_KEY_MAX, deduped; null for none or past the cap. */
+function seenKeysOf(value) {
+	if (!Array.isArray(value) || value.length > ARCHIVE_SEEN_MAX) return null;
+	return stringList(value).filter((key) => key.length <= HISTORY_KEY_MAX);
 }
 
 /** Repairs records on read and drops the ones nothing could use, so a hand edit cannot wedge a lookup. */
@@ -912,6 +934,7 @@ function createApMediaStore({ now = Date.now } = {}) {
 		remove: (seedName, slot, userId) => archiveRecords.drop(archiveKey(seedName, slot, userId)),
 		list: () => archiveRecords.values().filter((record) => !expired(record)),
 		ttlMs: ARCHIVE_TTL_MS,
+		seenMax: ARCHIVE_SEEN_MAX,
 		file: archiveStore.file,
 		healthy: archiveStore.healthy,
 	};
@@ -956,4 +979,5 @@ module.exports = {
 	safeSegment,
 	ARCHIVE_TTL_MS,
 	ARCHIVE_MAX,
+	ARCHIVE_SEEN_MAX,
 };

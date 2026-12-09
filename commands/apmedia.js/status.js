@@ -123,10 +123,13 @@ function itemLines(row) {
 	if (row.effect) lines.push(`> \u{1F3AC} ${row.effect.name} until ${row.effect.until === null ? 'its commercial has played' : stamp(row.effect.until)}.`);
 	if (row.slowMotion) lines.push(`> \u{1F422} Slow Motion until ${stamp(row.slowMotion.until)}.`);
 	if (row.armed && row.armed.length) {
-		const traps = row.armed.map((trap) => `${trap.name} from ${common.slot(trap.from)}`).join(', ');
-		// The words of the trap's own waiting line: a player listening now waits for the bot, not for a listen.
-		const wait = row.armedListening ? 'Waiting to hit as soon as the bot can' : 'Waiting for a listen through the bot';
-		lines.push(`> \u{1F3AC} ${wait}: ${traps}.`);
+		const byTrap = row.armedListeningByTrap || row.armed.map(() => !!row.armedListening);
+		const now = [];
+		const later = [];
+		row.armed.forEach((trap, i) => (byTrap[i] ? now : later).push(`${trap.name} from ${common.slot(trap.from)}`));
+		// The words of each trap's own waiting line: a trap that can reach its player now waits for the bot, not for a listen.
+		if (now.length) lines.push(`> \u{1F3AC} Waiting to hit as soon as the bot can: ${now.join(', ')}.`);
+		if (later.length) lines.push(`> \u{1F3AC} Waiting for a listen through the bot: ${later.join(', ')}.`);
 	}
 	return lines;
 }

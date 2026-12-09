@@ -12,7 +12,11 @@
 // stays when the trap ends. A book speed goes back only while it is still 0.75, through the
 // bookmark's speed alone when the session is gone (that book keeps its turn among the listener's
 // newest), and after a restart through restore(). Each pause and clip has an id its end notice
-// carries; a speed put back says so instead. end() and stop() undo what is still in force.
+// carries; a speed put back says so instead. end() and stop() undo what is still in force. A
+// received DeathLink death (death(), wave 4) makes the bot leave the voice channel the person hears
+// it in, playing, paused or still loading, as !stop leaves it: music loses its queue to one
+// unforced stop with no cause, and an audiobook there, whoever's, stops with reason generic, so the
+// music queued behind it stays put and is cleared too. Hitster's voice is left alone.
 //
 // Harness: the real app/bot.js with @discordjs/voice swapped in require.cache before bot.js
 // destructures it, as in test/pauseState.test.js. This FakePlayer pauses like the real one: pause()
@@ -848,6 +852,132 @@ test('stop() lifts a trap\'s pause, takes an unplayed clip off and drops every t
 	assert.deepStrictEqual([...ctx.ended, ...clip.ended], []);
 });
 
+// ---- music: a DeathLink death received (wave 4) ---------------------------------------------
+
+const DEATH_SONG = { applied: true, where: 'music', line: 'the bot left voice, its queue cleared' };
+
+/** Every Bot.stop() call's arguments, the real stop still made. */
+function recordStops(bot) {
+	const stops = [];
+	const real = bot.stop.bind(bot);
+	bot.stop = (...args) => {
+		stops.push(args);
+		return real(...args);
+	};
+	return stops;
+}
+
+test('a death with music playing empties the queue and makes one unforced stop with no cause: the bot leaves voice and its Idle reads no cut', async () => {
+	const ctx = musicSetup([plex('A'), plex('B'), plex('C')]);
+	const { runner, bot, fetches } = ctx;
+	const heard = [];
+	bot.on('track-heard', (h) => heard.push(h));
+	await startPlaying(ctx);
+	const conn = bot.conn;
+	const stops = recordStops(bot);
+
+	assert.deepStrictEqual(runner.death('u1'), DEATH_SONG);
+	assert.deepStrictEqual(stops, [[]], 'one stop, with no cause');
+	assert.deepStrictEqual(titles(bot), []);
+	assert.strictEqual(conn.state.status, VoiceConnectionStatus.Destroyed, 'the bot left the channel at once');
+	assert.strictEqual(players[0].state.status, AudioPlayerStatus.Playing, 'unforced, the player plays out its silence first');
+	await settle();
+	assert.strictEqual(players[0].state.status, AudioPlayerStatus.Idle);
+	assert.strictEqual(bot.isPlaying, false);
+	assert.strictEqual(bot.voiceChannel, null);
+	assert.strictEqual(fetches.length, 1, 'nothing else plays');
+	assert.deepStrictEqual(heard.map((h) => [h.entry.title, h.cut]), [['A', null]], 'so the leave sends no death of its own');
+});
+
+test('a death while the music is paused, by !pause or by a trap, still makes the bot leave, and the trap\'s pause ends gone', async () => {
+	const ctx = musicSetup([plex('A'), plex('B')]);
+	await startPlaying(ctx);
+	pause.command.process(ctx.bot, null, ctx.message);
+	assert.strictEqual(ctx.runner.listening('u1'), null, 'paused music is no listen for a trap');
+	assert.deepStrictEqual(ctx.runner.death('u1'), DEATH_SONG);
+	await settle();
+	assert.strictEqual(players[0].state.status, AudioPlayerStatus.Idle);
+	assert.deepStrictEqual(titles(ctx.bot), []);
+	assert.strictEqual(ctx.bot.isPlaying, false);
+
+	players.length = 0;
+	const trapped = musicSetup([plex('A'), plex('B')]);
+	await startPlaying(trapped);
+	const r = await trapped.runner.apply('intermission', { userId: 'u1', slot: 'Zack' });
+	assert.strictEqual(players[0].state.status, AudioPlayerStatus.Paused);
+	assert.deepStrictEqual(trapped.runner.death('u2'), DEATH_SONG, 'whoever listens there');
+	await settle();
+	assert.strictEqual(players[0].state.status, AudioPlayerStatus.Idle);
+	assert.deepStrictEqual(trapped.ended, [{ id: r.id, userId: 'u1', slot: 'Zack', kind: 'intermission', where: 'music', line: 'the paused track was stopped', how: 'gone' }]);
+	assert.deepStrictEqual(trapped.timers.live(), []);
+});
+
+test('a death while the first track still downloads empties the queue, and no player is made', async () => {
+	const ctx = musicSetup([plex('A'), plex('B')]);
+	const { runner, bot, message, fetches } = ctx;
+	bot.playSong(message);
+	await until(() => fetches.length === 1, 'the download of A');
+	assert.strictEqual(bot.isPlaying, false, 'its stream has not opened yet');
+	assert.deepStrictEqual(runner.death('u1'), DEATH_SONG);
+	assert.deepStrictEqual(titles(bot), []);
+	fetches[0].arrive();
+	await settle();
+	assert.strictEqual(players.length, 0);
+	assert.strictEqual(fetches[0].cancelled, true, 'its download dropped');
+	assert.strictEqual(bot.voiceChannel, null);
+	assert.strictEqual(bot.conn, null);
+});
+
+test('a death while a Commercial Break clip waits takes the clip with the queue, and the clip\'s effect ends at its next poll', async () => {
+	const ctx = musicSetup([plex('A'), plex('B')], { cfg: { apMediaTrapClips: '901' }, pms: fakePms({ items: CLIPS }) });
+	const { runner, bot, timers } = ctx;
+	await startPlaying(ctx);
+	const r = await runner.apply('commercial_break', { userId: 'u1', slot: 'Zack' });
+	assert.deepStrictEqual(titles(bot), ['A', CLIP_TITLE, 'B']);
+	assert.deepStrictEqual(runner.death('u1'), DEATH_SONG, 'the clip\'s hold on the guild stops no death');
+	assert.deepStrictEqual(titles(bot), []);
+	await settle();
+	assert.deepStrictEqual(ctx.ended, [], 'until its next poll');
+	assert.strictEqual(timers.fire(15 * SEC), 1);
+	await settle();
+	assert.deepStrictEqual(ctx.ended, [{ id: r.id, userId: 'u1', slot: 'Zack', kind: 'commercial_break', where: 'music', line: 'the commercial is over', how: 'done' }]);
+	assert.strictEqual(ctx.fetches.length, 1, 'the clip never plays');
+});
+
+test('a death finds nobody when nothing plays there or the person is deafened or elsewhere, leaves Hitster\'s voice alone, and is off with voice traps off', async () => {
+	const idle = musicSetup([]);
+	assert.deepStrictEqual(idle.runner.death('u1'), { applied: false, reason: 'absent' }, 'nothing plays or loads');
+
+	const ctx = musicSetup([plex('A'), plex('B')]);
+	const { runner, bot, voiceStates, claims, settings } = ctx;
+	await startPlaying(ctx);
+	const stops = recordStops(bot);
+	const untouched = (why) => {
+		assert.deepStrictEqual(stops, [], why);
+		assert.strictEqual(players[0].state.status, AudioPlayerStatus.Playing, why);
+		assert.deepStrictEqual(titles(bot), ['A', 'B'], why);
+	};
+	assert.deepStrictEqual(runner.death('u3'), { applied: false, reason: 'absent' }, 'in another channel');
+	assert.deepStrictEqual(runner.death('u9'), { applied: false, reason: 'absent' }, 'not in voice');
+	assert.deepStrictEqual(runner.death(''), { applied: false, reason: 'absent' });
+	voiceStates.set('u2', { channelId: 'c1', selfDeaf: true });
+	assert.deepStrictEqual(runner.death('u2'), { applied: false, reason: 'absent' }, 'deafened');
+	untouched('absent');
+
+	claims.on = true;
+	assert.deepStrictEqual(runner.death('u1'), { applied: false, reason: 'busy' }, 'Hitster holds the voice');
+	claims.on = false;
+	untouched('busy');
+
+	settings.apMediaVoiceTraps = false;
+	assert.deepStrictEqual(runner.death('u1'), { applied: false, reason: 'off' });
+	settings.apMediaVoiceTraps = true;
+	settings.apMediaTraps = false;
+	assert.deepStrictEqual(runner.death('u1'), { applied: false, reason: 'off' });
+	settings.apMediaTraps = true;
+	untouched('off');
+});
+
 // ---- books on a fake director -------------------------------------------------------------------
 
 /**
@@ -869,11 +999,18 @@ function fakeDirector(clock) {
 		sessionById: (id) => list.find((s) => s.id === id && s.state !== 'ended') || null,
 		position: (s) => s.pos,
 		onChange: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
-		controlSession(s, member, action, arg) {
+		controlSession(s, member, action, arg, opts) {
 			const id = String((member && (member.id || (member.user && member.user.id))) || '');
-			calls.push({ session: s.id, by: id, action, arg });
+			const call = { session: s.id, by: id, action, arg };
+			if (opts !== undefined) call.opts = opts;
+			calls.push(call);
 			if (!list.includes(s) || s.state === 'ended') return { ok: false, code: 'no-session' };
 			if (id !== s.userId) return { ok: false, code: 'forbidden' };
+			if (action === 'stop') {
+				s.state = 'ended';
+				notify(s, 'ended');
+				return { ok: true, code: 'ok' };
+			}
 			if (s.state === 'starting') return { ok: false, code: 'starting' };
 			switch (action) {
 				case 'pause':
@@ -908,7 +1045,7 @@ function fakeDirector(clock) {
 	};
 }
 
-function bookSetup({ cfg = {}, marks = {}, catalogWorks = { w1: { id: 'w1' }, w2: { id: 'w2' } }, claims = hitsterClaims() } = {}) {
+function bookSetup({ cfg = {}, marks = {}, catalogWorks = { w1: { id: 'w1' }, w2: { id: 'w2' } }, claims = hitsterClaims(), bot = null } = {}) {
 	const clock = { t: T0 };
 	const director = fakeDirector(clock);
 	const timers = fakeTimers();
@@ -929,7 +1066,7 @@ function bookSetup({ cfg = {}, marks = {}, catalogWorks = { w1: { id: 'w1' }, w2
 	};
 	const catalog = { work: (id) => catalogWorks[id] || null };
 	const runner = createTrapRunner({
-		getBot: () => null,
+		getBot: () => bot,
 		getBooks: () => director,
 		settings: () => settings,
 		logger: quietLogger(warns),
@@ -1335,6 +1472,59 @@ test('without change notices, a pause the listener made after resuming is still 
 	assert.deepStrictEqual(ctx.ended.map((e) => e.how), ['early']);
 });
 
+// ---- books: a DeathLink death received (wave 4) ---------------------------------------------
+
+const DEATH_BOOK = { applied: true, where: 'book', line: 'the audiobook stopped, its place kept, and the bot left voice' };
+
+test('a death stops the audiobook the person hears, theirs or someone else\'s, playing, paused or starting, with reason generic, and empties the music queue', async () => {
+	for (const [name, extra] of [
+		['their own book playing', {}],
+		['their own book paused', { state: 'paused' }],
+		['their own book still starting', { state: 'starting' }],
+		['someone else\'s book in their channel', { userId: 'u2' }]
+	]) {
+		const bot = { songQueue: [plex('Queued')] };
+		const ctx = bookSetup({ bot });
+		const s = ctx.session(extra);
+		assert.deepStrictEqual(ctx.runner.death('u1'), DEATH_BOOK, name);
+		assert.deepStrictEqual(ctx.director.calls, [{ session: s.id, by: s.userId, action: 'stop', arg: undefined, opts: { reason: 'generic' } }], `${name}: as its own listener, with no queued music started`);
+		assert.strictEqual(s.state, 'ended', name);
+		assert.deepStrictEqual(bot.songQueue, [], name);
+	}
+});
+
+test('a death during a trap\'s book pause ends that pause gone', async () => {
+	const ctx = bookSetup();
+	const s = ctx.session();
+	const r = await ctx.runner.apply('intermission', { userId: 'u1', slot: 'Zack' });
+	assert.strictEqual(s.state, 'paused');
+	assert.deepStrictEqual(ctx.runner.death('u1'), DEATH_BOOK);
+	await settle();
+	assert.deepStrictEqual(ctx.ended, [{ id: r.id, userId: 'u1', slot: 'Zack', kind: 'intermission', where: 'book', line: 'the book was stopped', how: 'gone' }]);
+	assert.deepStrictEqual(ctx.timers.live(), []);
+});
+
+test('a death reaches no audiobook whose channel the person is not in or hears deafened, nor one that ended, and is off with voice traps off', async () => {
+	const ctx = bookSetup();
+	const s = ctx.session();
+	ctx.voiceStates.set('u1', { channelId: 'v1', selfDeaf: true });
+	assert.deepStrictEqual(ctx.runner.death('u1'), { applied: false, reason: 'absent' }, 'deafened');
+	ctx.voiceStates.set('u1', { channelId: 'v1', serverDeaf: true });
+	assert.deepStrictEqual(ctx.runner.death('u1'), { applied: false, reason: 'absent' }, 'deafened by the server');
+	ctx.voiceStates.set('u1', { channelId: 'v2' });
+	assert.deepStrictEqual(ctx.runner.death('u1'), { applied: false, reason: 'absent' }, 'in another channel');
+	ctx.voiceStates.delete('u1');
+	assert.deepStrictEqual(ctx.runner.death('u1'), { applied: false, reason: 'absent' }, 'not in voice');
+	ctx.voiceStates.set('u1', { channelId: 'v1' });
+	ctx.settings.apMediaVoiceTraps = false;
+	assert.deepStrictEqual(ctx.runner.death('u1'), { applied: false, reason: 'off' });
+	ctx.settings.apMediaVoiceTraps = true;
+	assert.deepStrictEqual(ctx.director.calls, [], 'nothing was touched');
+	ctx.director.end(s);
+	assert.deepStrictEqual(ctx.runner.death('u1'), { applied: false, reason: 'absent' }, 'ended');
+	assert.deepStrictEqual(bookSetup().runner.death('u1'), { applied: false, reason: 'absent' }, 'no book at all');
+});
+
 // ---- against a real book director ---------------------------------------------------------------
 
 const SILENCE = Buffer.from([0xf8, 0xff, 0xfe]);
@@ -1426,6 +1616,8 @@ function realDirector(t, config = {}) {
 		commandLog: { recordEvent() {} },
 		getVoiceConnection: () => conns[conns.length - 1]
 	};
+	// What the engine asked of music: a playSong is the queued music starting.
+	const played = [];
 	const bot = {
 		songQueue: [],
 		musicBusy: () => false,
@@ -1434,7 +1626,10 @@ function realDirector(t, config = {}) {
 			conns.push(c);
 			return Promise.resolve(c);
 		},
-		playSong: () => Promise.resolve()
+		playSong: (message) => {
+			played.push(message);
+			return Promise.resolve();
+		}
 	};
 	const client = new EventEmitter();
 	client.user = { id: 'bot' };
@@ -1446,12 +1641,17 @@ function realDirector(t, config = {}) {
 	return {
 		director,
 		work,
+		bot,
+		played,
+		conns,
 		control: (action, arg) => director.control(guild.id, listener, action, arg),
 		controlAs: (member, action, arg) => director.control(guild.id, member, action, arg),
 		joinRoom(id, name) {
 			guild.voiceStates.cache.set(id, { channelId: channel.id });
 			return { id, displayName: name, user: { id, username: name }, guild, voice: { channel, channelId: channel.id } };
 		},
+		// A !play while the book holds the voice: its track waits behind the book.
+		gateMusic: () => director.blocksMusic({ guild, member: listener, channel: textChannel, async reply() { return {}; } }),
 		play: () => director.play({ guild, member: listener, textChannel, workId: work.id }),
 		session: () => director.session(guild.id)
 	};
@@ -1576,5 +1776,38 @@ test('against a real book director, a pause someone else in the room asks for un
 	assert.deepStrictEqual(ended.map((e) => [e.id, e.how, e.line]), [[im.id, 'paused', 'someone paused the book, so it stays paused']]);
 	assert.strictEqual(real.controlAs(bob, 'resume').ok, true);
 	await untilReal(() => s.audible, 'audio once Bob resumes it');
+	assert.deepStrictEqual(warns, []);
+});
+
+test('against a real book director, a death stops the listener\'s book where it was and the bot leaves voice, and the music queued behind it does not start', async (t) => {
+	const real = realDirector(t);
+	const r = await real.play();
+	assert.strictEqual(r.ok, true, r.text);
+	const s = real.session();
+	await untilReal(() => s.audible, 'audio');
+	assert.strictEqual(real.control('fwd', 120).ok, true);
+	await untilReal(() => s.audible, 'audio after the jump');
+	real.bot.songQueue.push(plex('Queued'));
+	assert.strictEqual(real.gateMusic(), true, 'queued behind the book');
+
+	const warns = [];
+	const runner = createTrapRunner({
+		getBot: () => real.bot,
+		getBooks: () => real.director,
+		settings: () => ({}),
+		logger: quietLogger(warns),
+		timers: fakeTimers(),
+		now: () => T0,
+		voiceClaims: { holder: () => null }
+	});
+	t.after(() => runner.stop());
+	const at = real.director.position(s);
+	assert.deepStrictEqual(runner.death('u1'), DEATH_BOOK);
+	assert.strictEqual(s.state, 'ended');
+	assert.strictEqual(s.endReason, 'generic');
+	assert.strictEqual(Math.round(realBookmarks.get('u1', real.work).absoluteMs / SEC), Math.round(at / SEC), 'its place kept');
+	assert.strictEqual(real.conns.at(-1).state.status, 'destroyed', 'the bot left voice');
+	assert.deepStrictEqual(real.played, [], 'no queued music started');
+	assert.deepStrictEqual(real.bot.songQueue, []);
 	assert.deepStrictEqual(warns, []);
 });

@@ -22,6 +22,11 @@
 // onJump after the spans; a first sight only sets the baseline, so it never makes one.
 // The owner's session User.id may be their plex.tv id rather than local account 1, so an unknown id
 // is matched by User.title against the /accounts names.
+//
+// A movie or episode session is also a sitting, for DeathLink's walk-out: from its first poll to the
+// poll that no longer finds it, with what it reached and played on the way. A session that is gone
+// ends its sitting only when the last pass that read Plex was at most two polls (and a little slack)
+// earlier; after a longer gap, or across a stop(), nobody knows when it ended, so it just goes.
 
 const contracts = require('./apMediaContracts.js');
 const defaultLogger = require('./logger.js');
@@ -46,6 +51,9 @@ const REACH_MAX = 5000;
 // Node runs a timer set past 2^31 - 1 ms (about 24.8 days) after 1 ms instead, so a huge setting
 // would poll Plex back to back.
 const MAX_POLL_S = 86400;
+// A pass a little late (Plex or the PC busy) still knows a session ended between two of its polls.
+const END_FRESH_SLACK_MS = 5000;
+const SITTING_TYPES = new Set(['movie', 'episode']);
 
 const DEFAULT_TIMERS = {
 	setInterval: (fn, ms) => setInterval(fn, ms),
@@ -81,6 +89,44 @@ function readMark(raw) {
 	return { newestViewedAt: Number.isFinite(newest) && newest > 0 ? newest : 0, seen: new Set(seen) };
 }
 
+function textOrNull(value) {
+	return value === undefined || value === null || value === '' ? null : String(value);
+}
+
+/**
+ * One row of /status/sessions as the game reads a live session, whatever its type: the account it
+ * was matched to and the poll's time `at`. terminateId is the Session.id terminate needs, null when
+ * the row has none.
+ */
+function sessionSnapshot(row, accountId, at) {
+	const r = row && typeof row === 'object' ? row : {};
+	const p = r.Player && typeof r.Player === 'object' ? r.Player : null;
+	const offset = Number(r.viewOffset);
+	const duration = Number(r.duration);
+	return {
+		sessionId: String((r.Session && r.Session.id) || r.sessionKey || ''),
+		sessionKey: textOrNull(r.sessionKey),
+		accountId: Number(accountId),
+		ratingKey: ratingKeyOf(r.ratingKey),
+		type: String(r.type),
+		state: String((p && p.state) || ''),
+		viewOffset: Number.isFinite(offset) && offset >= 0 ? offset : null,
+		duration: Number.isFinite(duration) && duration > 0 ? duration : null,
+		at,
+		terminateId: r.Session && r.Session.id ? String(r.Session.id) : null,
+		showKey: ratingKeyOf(r.grandparentRatingKey),
+		player: {
+			machineIdentifier: p ? textOrNull(p.machineIdentifier) : null,
+			product: p ? textOrNull(p.product) : null,
+			platform: p ? textOrNull(p.platform) : null,
+			platformVersion: p ? textOrNull(p.platformVersion) : null,
+			version: p ? textOrNull(p.version) : null,
+			title: p ? textOrNull(p.title) : null,
+			local: !!(p && p.local === true) || !!(r.Session && r.Session.location === 'lan'),
+		},
+	};
+}
+
 function targetList(raw) {
 	const byAccount = new Map();
 	for (const t of Array.isArray(raw) ? raw : []) {
@@ -108,8 +154,13 @@ function targetList(raw) {
  * @param {object} [deps.logger]
  * @param {(jump: object) => any} [deps.onJump] an episode's rejected forward step between two seen
  *   positions: {accountId, ratingKey, fromMs, toMs, wallMs, padMs, at}; a returned promise is awaited
+ * @param {(start: object) => any} [deps.onSession] a movie or episode sitting begins: {accountId,
+ *   ratingKey, type, clientId, showKey, sessionId, offsetMs, at}; a returned promise is awaited
+ * @param {(end: object) => any} [deps.onEnd] a sitting's session is gone: the sitting plus endedAt,
+ *   stillMs and stillLive (another live sitting of the same account and title); a returned promise
+ *   is awaited
  */
-function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = DEFAULT_TIMERS, config, logger = defaultLogger, onJump = null } = {}) {
+function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = DEFAULT_TIMERS, config, logger = defaultLogger, onJump = null, onSession = null, onEnd = null } = {}) {
 	if (!pms || typeof pms.history !== 'function') throw new TypeError('createWatcher needs pms.');
 	if (typeof targets !== 'function') throw new TypeError('createWatcher needs targets().');
 	if (typeof onEvent !== 'function') throw new TypeError('createWatcher needs onEvent().');
@@ -131,6 +182,14 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 	// failing row a few more tries, and once given up it is in the persisted seen-set.
 	const rowFailures = new Map();
 	const baselines = new Map();
+	// Keyed as baselines: the sitting of each movie or episode session.
+	const sittings = new Map();
+	// The baseline key -> the time a pass first saw it, so the game can tell which session is newer.
+	const firstSeen = new Map();
+	// The last pass that read Plex: an end needs one at most two polls back.
+	let sessionsAt = null;
+	// accountId -> that pass's snapshots (sessionSnapshot) of the account's sessions.
+	let liveByAccount = new Map();
 	const reach = new Map();
 	const latest = new Map();
 	// accountId -> times forget() ran, so a pass that was reading the account when its last link went
@@ -293,9 +352,10 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 	/**
 	 * A one-off history read from floorS for an account the poll already follows, for a binding that
 	 * joins late. It ignores the seen-set, writes no mark, and hands events to `deliver` only.
+	 * @param {Set<string>} [skip] historyKeys to leave out: rows credited before a relink (7.6)
 	 * @returns {Promise<{rows: number, delivered: number}>}
 	 */
-	async function backfill({ accountId, floorS, deliver } = {}) {
+	async function backfill({ accountId, floorS, deliver, skip = null } = {}) {
 		const account = Number(accountId);
 		const floor = Number(floorS);
 		if (!Number.isInteger(account) || account <= 0) throw new TypeError('backfill needs an accountId.');
@@ -304,6 +364,7 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 		const rows = await readHistory(account, Math.max(floor, MIN_VALID_S));
 		let delivered = 0;
 		for (const row of rows) {
+			if (skip && skip.has(historyKeyOf(row))) continue;
 			const event = eventOf(row, account, floor);
 			if (!event) continue;
 			await deliver(event);
@@ -365,6 +426,10 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 		const wanted = new Set(list.map((t) => t.accountId));
 		if (!wanted.size) {
 			baselines.clear();
+			sittings.clear();
+			firstSeen.clear();
+			liveByAccount = new Map();
+			sessionsAt = null;
 			return;
 		}
 		const epochs = new Map(list.map((t) => [t.accountId, epochOf(t.accountId)]));
@@ -387,18 +452,27 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 		}
 		if (gen !== generation) return;
 		const at = now();
+		const pollMs = sessionMs || settings().sessionMs;
+		// Read before this pass moves it: only a pass right after the last good one can end a sitting.
+		const fresh = sessionsAt !== null && at - sessionsAt <= 2 * pollMs + END_FRESH_SLACK_MS;
 		const live = new Set();
 		const spans = [];
 		const jumps = [];
+		const starts = [];
+		const snapshots = new Map();
 		for (const { row, ratingKey, accountId } of mine) {
 			if (epochOf(accountId) !== epochs.get(accountId)) continue;
 			const session = (row.Session && row.Session.id) || row.sessionKey;
 			const key = `${session}|${ratingKey}`;
 			live.add(key);
+			if (!firstSeen.has(key)) firstSeen.set(key, at);
+			if (!snapshots.has(accountId)) snapshots.set(accountId, []);
+			snapshots.get(accountId).push({ ...sessionSnapshot(row, accountId, at), firstAt: firstSeen.get(key) });
 			const offset = Number(row.viewOffset);
 			if (!Number.isFinite(offset) || offset < 0) continue;
 			noteReach(accountId, ratingKey, offset, Number(row.duration), at);
 			const playing = !!(row.Player && row.Player.state === 'playing');
+			const sitting = SITTING_TYPES.has(String(row.type)) ? sit(key, row, accountId, ratingKey, offset, playing, at, starts) : null;
 			const prev = baselines.get(key);
 			if (!prev) {
 				baselines.set(key, { offset, wall: at, playing });
@@ -414,15 +488,31 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 			if ((playing || prev.playing) && dOffset > 0 && dOffset <= (at - prev.wall) * SPAN_FACTOR + SPAN_SLACK_MS) {
 				const wall = at - prev.wall;
 				const rate = wall > 0 ? dOffset / wall : 1;
-				const padMs = Math.min(PAD_MAX_MS, Math.round((sessionMs || settings().sessionMs) * Math.max(1, rate) + PAD_LAG_MS));
+				const padMs = Math.min(PAD_MAX_MS, Math.round(pollMs * Math.max(1, rate) + PAD_LAG_MS));
 				spans.push({ type: 'span', source: 'session', accountId, ratingKey, fromMs: prev.offset, toMs: offset, padMs, at });
+				if (sitting) sitting.playedMs += dOffset;
 			} else if ((playing || prev.playing) && dOffset > 0 && row.type === 'episode') {
-				const padMs = Math.min(PAD_MAX_MS, Math.round((sessionMs || settings().sessionMs) + PAD_LAG_MS));
+				const padMs = Math.min(PAD_MAX_MS, Math.round(pollMs + PAD_LAG_MS));
 				jumps.push({ accountId, ratingKey, fromMs: prev.offset, toMs: offset, wallMs: at - prev.wall, padMs, at });
 			}
 			baselines.set(key, { offset, wall: at, playing });
 		}
 		for (const key of [...baselines.keys()]) if (!live.has(key)) baselines.delete(key);
+		for (const key of [...firstSeen.keys()]) if (!live.has(key)) firstSeen.delete(key);
+		const gone = [];
+		for (const [key, s] of [...sittings]) {
+			if (live.has(key)) continue;
+			sittings.delete(key);
+			if (fresh && wanted.has(s.accountId)) gone.push(s);
+		}
+		const ends = gone.map((s) => ({
+			...s,
+			endedAt: at,
+			stillMs: s.stillSince === null ? 0 : s.seen - s.stillSince,
+			stillLive: [...sittings.values()].some((o) => o.accountId === s.accountId && o.ratingKey === s.ratingKey),
+		}));
+		liveByAccount = snapshots;
+		sessionsAt = at;
 		health.sessionFailures = 0;
 		health.lastSessionOkAt = at;
 		health.lastSessionError = null;
@@ -434,15 +524,70 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 				logger.warn(`Plex Media: a session credit for account ${event.accountId} failed:`, (err && err.message) || err);
 			}
 		}
-		if (typeof onJump !== 'function') return;
-		for (const jump of jumps) {
-			if (gen !== generation) return;
-			try {
-				await onJump(jump);
-			} catch (err) {
-				logger.warn(`Plex Media: a jump for account ${jump.accountId} failed:`, (err && err.message) || err);
+		if (typeof onJump === 'function') {
+			for (const jump of jumps) {
+				if (gen !== generation) return;
+				try {
+					await onJump(jump);
+				} catch (err) {
+					logger.warn(`Plex Media: a jump for account ${jump.accountId} failed:`, (err && err.message) || err);
+				}
 			}
 		}
+		if (typeof onSession === 'function') {
+			for (const start of starts) {
+				if (gen !== generation) return;
+				try {
+					await onSession(start);
+				} catch (err) {
+					logger.warn(`Plex Media: a session start for account ${start.accountId} failed:`, (err && err.message) || err);
+				}
+			}
+		}
+		if (typeof onEnd === 'function') {
+			for (const end of ends) {
+				if (gen !== generation) return;
+				try {
+					await onEnd(end);
+				} catch (err) {
+					logger.warn(`Plex Media: a session end for account ${end.accountId} failed:`, (err && err.message) || err);
+				}
+			}
+		}
+	}
+
+	/** The sitting of a movie or episode row, made at its first sight, which also makes its start. */
+	function sit(key, row, accountId, ratingKey, offset, playing, at, starts) {
+		const state = String((row.Player && row.Player.state) || '');
+		let s = sittings.get(key);
+		if (!s) {
+			const sessionId = String((row.Session && row.Session.id) || row.sessionKey || '');
+			s = {
+				accountId,
+				ratingKey,
+				type: String(row.type),
+				durationMs: Number(row.duration) || 0,
+				clientId: String((row.Player && row.Player.machineIdentifier) || ''),
+				showKey: ratingKeyOf(row.grandparentRatingKey),
+				sessionId,
+				firstAt: at,
+				seen: at,
+				offsetMs: offset,
+				reachMs: offset,
+				playedMs: 0,
+				state,
+				stillSince: playing ? null : at,
+			};
+			sittings.set(key, s);
+			starts.push({ accountId, ratingKey, type: s.type, clientId: s.clientId, showKey: s.showKey, sessionId, offsetMs: offset, at });
+			return s;
+		}
+		s.seen = at;
+		s.offsetMs = offset;
+		s.reachMs = Math.max(s.reachMs, offset);
+		s.state = state;
+		s.stillSince = playing ? null : (s.stillSince ?? at);
+		return s;
 	}
 
 	/** One sessions pass; never rejects, and a call while this run's pass is going returns that pass. */
@@ -492,6 +637,9 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 		generation += 1;
 		disarm();
 		baselines.clear();
+		sittings.clear();
+		firstSeen.clear();
+		sessionsAt = null;
 	}
 
 	/** Picks up changed poll intervals; does nothing when stopped or when they are unchanged. */
@@ -523,8 +671,19 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 		forgotten.set(id, epochOf(id) + 1);
 		latest.delete(id);
 		rowFailures.delete(id);
+		liveByAccount.delete(id);
+		for (const [key, s] of [...sittings]) if (s.accountId === id) sittings.delete(key);
 		const prefix = `${id}|`;
 		for (const key of [...reach.keys()]) if (key.startsWith(prefix)) reach.delete(key);
+	}
+
+	/**
+	 * The account's sessions as the last pass that read Plex found them, any type: copies of
+	 * sessionSnapshot plus firstAt, the pass that first saw each. A failed pass keeps the last lists,
+	 * which their `at` ages.
+	 */
+	function liveSessions(accountId) {
+		return (liveByAccount.get(Number(accountId)) || []).map((s) => ({ ...s, player: { ...s.player } }));
 	}
 
 	return {
@@ -536,6 +695,7 @@ function createWatcher({ pms, targets, onEvent, marks, now = Date.now, timers = 
 		backfill,
 		lastSeen,
 		lastSession,
+		liveSessions,
 		forget,
 		/**
 		 * `accounts` is how many linked accounts the last history pass read: 0 when none are linked,
@@ -562,6 +722,8 @@ function introStep({ fromMs, toMs, wallMs }, intro) {
 module.exports = {
 	createWatcher,
 	introStep,
+	sessionSnapshot,
+	END_FRESH_SLACK_MS,
 	WINDOW_S,
 	MIN_VALID_S,
 	MAX_ROW_TRIES,

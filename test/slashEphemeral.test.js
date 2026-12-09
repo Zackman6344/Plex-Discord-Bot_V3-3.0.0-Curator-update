@@ -170,7 +170,7 @@ test('the director is attached at module init', () => {
 });
 
 test('utils.stop shuts the books down before the music, and survives a throwing shutdown', () => {
-	// The saves are synchronous and process.exit follows straight after; the queue is music's.
+	// The saves are synchronous and on a quit process.exit follows within 3.5 s; the queue is music's.
 	const { stop } = require('../app/utils.js');
 	for (const throws of [false, true]) {
 		const order = [];

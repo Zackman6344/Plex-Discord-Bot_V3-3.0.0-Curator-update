@@ -35,6 +35,7 @@ const contracts = require('./apMediaContracts.js');
 const credit = require('./apMediaCredit.js');
 const autoskip = require('./apMediaAutoskip.js');
 const switchRegistry = require('./apMediaSwitches.js');
+const links = require('./apMediaLinks.js');
 
 const HOLD_MS = 5 * 60 * 1000;
 // 1900 keeps a chunk inside Discord's 2000-character message limit, as the relay does.
@@ -92,6 +93,7 @@ const ICON = Object.freeze({
 	open: '\u25B6\uFE0F',
 	key: '\u{1F511}',
 	leave: '\u{1F6AA}',
+	death: '\u{1F480}',
 });
 const ELLIPSIS = '\u2026';
 // What an unlink with keep hands to the slot's next link on the same seed. speedRestore is left
@@ -143,6 +145,45 @@ const TICK_MS = MINUTE_MS;
 const TRACK_START_MS = 3000;
 const SENDERS_SHOWN = 5;
 const BUY = Object.freeze({ fastForward: 'Fast Forward', remoteControl: 'Remote Control' });
+// DeathLink (wave 4). A walk-out: a list movie or episode whose Plex session ends before the title
+// does, after this much play in the sitting, and is not picked up again within the seed's grace.
+const WALKOUT_MIN_MS = 5 * MINUTE_MS;
+// An episode stopped this far in, with the show's next one starting on the same client soon after,
+// is Plex's autoplay moving on, never a walk-out.
+const AUTOPLAY_FROM = 0.75;
+const AUTOPLAY_MS = 60000;
+// A sitting paused at its last poll is no walk-out however short the pause, until the live
+// measurement of how soon Plex drops a paused session says otherwise (07-wave4.md 7.4).
+const STILL_MAX_MS = 0;
+// A session end this soon after a stop the bot made is that stop.
+const BOT_STOP_MS = 2 * MINUTE_MS;
+const BOT_STOPS_MAX = 50;
+// After a received death acted, the next ones pass the person's slots in that room by for this long.
+const DEATH_GAP_MS = 10 * MINUTE_MS;
+// One death sent per slot this often, a walk-out's or a voice cut's.
+const DEATH_SEND_GAP_MS = 5 * MINUTE_MS;
+const VOICE_DEATHS_MAX = 20;
+// The (source, time) pairs a person's slots in one room took last, deaths and linked playback traps.
+const LINK_SEEN_MAX = 50;
+// A DeathLink or TrapLink source is room text any client writes: it is cut to the store's cap on a
+// trap's sender, on one line, as it comes in.
+const SENDER_MAX = 100;
+// TrapLink (wave 4): one linked trap in per slot this often, of any kind; one out per minute; at most
+// LINKED_MAX linked playback traps waiting at once.
+const TRAPLINK_GAP_MS = 5 * MINUTE_MS;
+const TRAPLINK_OUT_GAP_MS = MINUTE_MS;
+const LINKED_MAX = 3;
+// The traps that reach a Plex player with `control` on (W4-C's PLEX_TRAPS).
+const PLEX_TRAPS = new Set(['commercial_break', 'intermission', 'rewind', 'shuffle_mode']);
+const PLEX_PAUSES = new Set(['commercial_break', 'intermission']);
+// The Plex control's codes for a stop or a death's pause that found nothing left to act on: a stream
+// gone before any stop reached it, or playing another title, also after a terminate went out (the
+// stop's answer then carries sent: true); a session not listed, not playing, or gone during the
+// pause's read-back.
+const PLEX_STOP_NOTHING = new Set(['GONE', 'MOVED']);
+const PLEX_PAUSE_NOTHING = new Set(['GONE', 'NOT_PLAYING']);
+// apMediaVoice's CUTS: a person's skip or stop, or the bot disconnected from the channel.
+const VOICE_CUTS = new Set(['skip', 'stop', 'kick']);
 // A polite exit (I31) sends one whole title this often, whatever the slot's list holds (D26).
 const LEAVE_EVERY_MS = 15 * MINUTE_MS;
 // The room's one chat line for it. ApMediaClient.say refuses a line MultiServer would run as a command.
@@ -501,6 +542,10 @@ function namesLocation(entry, name) {
  *   ends of holds and Slow Motion's restore
  * @param {(fn: Function) => void} [options.trapDefer] runs a book engine change's follow-up after
  *   the engine's own call has returned
+ * @param {object|Function} [options.plexControl] helpers/apMediaPlexControl.js createPlexControl():
+ *   canApply, apply, pauseNow, stopStream, end, stop; or a function that makes one from
+ *   createPlexControl's options; built on first use otherwise
+ * @param {object} [options.voiceClaims] helpers/voiceClaims.js: holder, for Hitster's hold on voice
  * @param {() => number} [options.now]
  * @param {object} [options.logger]
  * @param {object} [options.commandLog] recordEvent(kind, detail)
@@ -537,6 +582,7 @@ function createGame(options = {}) {
 	}));
 	const trapDefer = (fn) => (typeof deps.trapDefer === 'function' ? deps.trapDefer(fn) : setImmediate(fn));
 	const now = () => (typeof deps.now === 'function' ? deps.now() : Date.now());
+	const voiceClaims = () => dep('voiceClaims', () => require('./voiceClaims.js'));
 	// One per process, shared with /apmedia: its playlist cache is what the autocomplete reads.
 	const yamlBuilder = () => dep('builder', () => require('./apMediaYaml.js').createBuilder({
 		pms: pms(),
@@ -547,6 +593,9 @@ function createGame(options = {}) {
 
 	const kept = { discord: null, bot: null };
 	let running = false;
+	// Bumped by begin() and halt(), so a step that awaited across a /restart or an apMediaEnabled off
+	// and on finds `running` true again and still knows its run ended.
+	let runGeneration = 0;
 	let configBound = false;
 	let startError = null;
 	let watchOff = null;
@@ -582,6 +631,26 @@ function createGame(options = {}) {
 	// that speed is back. A restore it had to put off (the book's session still starting) dies with
 	// its stop() unsaid, and that record waits for the next start.
 	const offSpeeds = new Map();
+	// DeathLink (wave 4). `<binding key>|<entry key>` -> a walk-out waiting out its grace.
+	const walkouts = new Map();
+	// The stops and pauses the bot made on Plex players, so their session ends are never walk-outs.
+	let botStops = [];
+	// The sessions whose end the watcher handed over, newest last: a bot stop's title rule waits for the
+	// stopped session's own end, which matches its stop exactly.
+	let sessionEnds = [];
+	// Movie and episode starts of the last AUTOPLAY_MS and a poll: a walk-out picked up again, or
+	// Plex's autoplay of the next episode, in whatever order the poll and a markers read deliver them.
+	let recentStarts = [];
+	// `<userId>|<seedName>` -> the (source, time) pairs that person's slots in that room took.
+	const linkSeen = new Map();
+	// `<userId>|<seedName>` -> that person's received deaths in that room, whichever of their slots the
+	// room reached: {until: the end of the 10-minute window, chain: the queue that takes them one at a
+	// time}. It outlives a halt, as a slot's runtime does, and goes with their last slot there.
+	const deathsByPerson = new Map();
+	// The deaths a voice cut sent, so the bounce coming back to the game's other slots is dropped.
+	let voiceDeaths = [];
+	let plexControlMade = null;
+	let plexControlFailed = false;
 
 	function record(kind, detail) {
 		try {
@@ -764,8 +833,28 @@ function createGame(options = {}) {
 				listsRemoving: null,
 				// The trap the runner is playing for this slot's player, until it says the trap ended: a
 				// pause {kind, until, id}, or a commercial clip {kind, until: null, clip: true, id}; id is
-				// the runner's for the effect, null when it gave none.
+				// the runner's for the effect, null when it gave none. A pause on the Plex player carries
+				// plex: true, and an effect a Remote Control is ending remoteEnding: true until that Remote
+				// Control's step.
 				effect: null,
+				// {kind, id} of a Plex pause a Remote Control ended whose resume the player had not
+				// confirmed: the trap reads as ended, and the Plex control's retried end still gets its
+				// line. Dropped once that line posts, when a new effect starts, and by forgetTraps.
+				resumeRetry: null,
+				// DeathLink and TrapLink (wave 4): the end of the receive window and the chain that takes
+				// received deaths one at a time, both the person's in the slot's room (deathsByPerson);
+				// the last death sent; the end of the incoming TrapLink gap; the last TrapLink sent.
+				get deathUntil() {
+					const p = personDeathsOf(key);
+					return p ? p.until : 0;
+				},
+				get deathChain() {
+					const p = personDeathsOf(key);
+					return p ? p.chain : Promise.resolve();
+				},
+				deathSentAt: 0,
+				trapLinkUntil: 0,
+				trapLinkSentAt: 0,
 			};
 			runtimes.set(key, rt);
 		}
@@ -948,6 +1037,11 @@ function createGame(options = {}) {
 		if ((event.source === 'voice' || event.source === 'book') && Array.isArray(event.userIds)) {
 			const users = new Set(event.userIds.map(String));
 			nudgeArmed((b) => users.has(b.userId));
+		}
+		// Someone plays on Plex: a trap waiting for a slot whose Plex player it can reach can try again.
+		if (event.source === 'session') {
+			const accountId = Number(event.accountId);
+			nudgeArmed((b) => consentedAccount(b.userId) === accountId && plexOn(b, 'control'));
 		}
 		const plans = [];
 		let failure = null;
@@ -1897,6 +1991,9 @@ function createGame(options = {}) {
 				const current = store().bindings.get(b.key);
 				return current ? current.seedName : null;
 			},
+			// Read at each Connect and updateTags: the switches, and the seed's own values, can change.
+			linkTags: () => linkTagsFor(store().bindings.get(b.key)),
+			now,
 		});
 		rt.client = client;
 		rt.counts = null;
@@ -1916,6 +2013,8 @@ function createGame(options = {}) {
 		client.on('fatal', (info) => queue(() => onFatal(rt, client, info), `${b.slot}'s refusal`));
 		client.on('orphaned', () => queue(() => onOrphaned(rt, client), `${b.slot}'s lost watch`));
 		client.on('stale', (info) => queue(() => onAnotherSeed(rt, client, info), `${b.slot}'s new seed`));
+		client.on('death', (info) => queue(() => onDeath(rt, client, info), `${b.slot}'s DeathLink`));
+		client.on('traplink', (info) => queue(() => onTrapLink(rt, client, info), `${b.slot}'s TrapLink`));
 		store().bindings.patch(b.key, {
 			lastTarget: { target: watch.target || null, hasPassword: !!watch.password },
 			watchChannelId: watch.channelId ? String(watch.channelId) : null,
@@ -2053,6 +2152,9 @@ function createGame(options = {}) {
 		if (banked.length !== b.banked.length) fields.banked = banked;
 		if (held.length !== b.held.length) fields.held = held;
 		const next = Object.keys(fields).length ? store().bindings.patch(b.key, fields) : b;
+		// The first Connected of a seed learns its death_link and trap_link only from this slot_data,
+		// after the Connect went out with the tags of no seed.
+		if (typeof client.updateTags === 'function') client.updateTags();
 		const sentNow = pending.length && client.sendChecks(pending) ? pending.length : 0;
 		let toldRestore = false;
 		if (wasRefused || back) {
@@ -2420,7 +2522,7 @@ function createGame(options = {}) {
 		flying.delete(b.key);
 		const next = store().bindings.patch(b.key, {
 			seedName: null, pending: [], banked: [], redeemed: [], wildUsed: 0,
-			goalSent: false, welcomed: false, lastCredit: null, backfillSeed: null, gapFromS: null, heard: {},
+			goalSent: false, welcomed: false, lastCredit: null, backfillSeed: null, gapFromS: null, gapWindowS: null, gapSkip: null, heard: {},
 			itemsSeen: null, held: [], holdUntil: null, holdMs: 0, expired: {}, armed: [], speedRestore: null,
 			ffUsed: 0, rcUsed: 0, snackSpent: 0, bought: { fastForward: 0, remoteControl: 0 }, trades: 0,
 			told: { titles: {}, songsAt: null, episodesAt: null }, own: null, ownNoted: [], ownSeed: null, ownAt: null, leave: null,
@@ -2450,10 +2552,11 @@ function createGame(options = {}) {
 	 *
 	 * While it was unlinked the history poll may have read the player's account for another binding,
 	 * and the poll marks every row it reads seen. A record whose history had been credited through
-	 * some second sets gapFromS to the next one, which maybeBackfill reads from, once the account is
-	 * consented and marked, until a read of it ends (a binding whose whole-seed read never ran gets
-	 * that read instead), and a record no history had reached clears backfillSeed, so maybeBackfill
-	 * reads the seed's whole history as for a new link. Credited history is never read twice: under
+	 * some second sets gapFromS to the next one, and with the keys the poll had read by then also
+	 * gapWindowS and gapSkip (7.6), which maybeBackfill reads from, once the account is consented and
+	 * marked, until a read of it ends (a binding whose whole-seed read never ran gets that read
+	 * instead), and a record no history had reached clears backfillSeed, so maybeBackfill reads the
+	 * seed's whole history as for a new link. Credited history is never read twice: under
 	 * locked_watches ignore that would credit plays that earned nothing when they were made.
 	 * @returns {{binding: object, listsTwin: object|null}|null} the binding as patched, and the binding
 	 *   whose Plex playlists kept the restored playlists switch off; null when nothing was kept for it
@@ -2478,7 +2581,17 @@ function createGame(options = {}) {
 		if (listsTwinOf) fields.switches = { ...fields.switches, playlists: false };
 		if (b.announce === false || b.announceChosen === true) fields.announce = b.announce;
 		if (typeof rec.creditedToS !== 'number') fields.backfillSeed = null;
-		else if (fields.backfillSeed === seed) fields.gapFromS = rec.creditedToS + 1;
+		else if (fields.backfillSeed === seed) {
+			fields.gapFromS = rec.creditedToS + 1;
+			if (Array.isArray(rec.seenKeys)) {
+				// A row that reached Plex late with an older viewedAt (an offline Plexamp play), and that
+				// the poll read meanwhile for another binding, lies before creditedToS: the read starts a
+				// window back and skips what the poll had read by the unlink (7.6). The window's start has
+				// a field of its own, since code from before 7.6 (a rollback) reads gapFromS with no skip.
+				fields.gapWindowS = Math.max(1, rec.creditedToS - require('./apMediaWatch.js').WINDOW_S);
+				fields.gapSkip = rec.seenKeys;
+			}
+		}
 		const next = store().bindings.patch(b.key, fields);
 		// A copy loaded before this Connected holds none of the kept ranges, and its flush would
 		// write over them.
@@ -2721,6 +2834,9 @@ function createGame(options = {}) {
 		const fizzled = [];
 		const voiceOff = [];
 		const full = [];
+		// The holds that took hold, for TrapLink, and the titles a Rights Expired took, for Plex stops.
+		const fired = [];
+		const expiredTitles = [];
 		let live = 0;
 		let armedNew = false;
 		for (const item of items.slice(b.itemsSeen)) {
@@ -2780,12 +2896,18 @@ function createGame(options = {}) {
 			}
 			const hit = trapHits(b, w, kind, from, t, entry);
 			if (hit.armed) armedNew = true;
-			if (hit.line) said.push(hit.line);
+			if (hit.line) {
+				said.push(hit.line);
+				fired.push(kind);
+				if (kind === 'rights_expired') expiredTitles.push(entry);
+			}
 			record('apmedia-trap', { slot: b.slot, trap: kind, from, outcome: hit.armed ? 'armed' : 'hit' });
 		}
 		for (const x of [...fizzled, ...voiceOff, ...full]) record('apmedia-trap', { slot: b.slot, trap: x.kind, from: x.from, outcome: 'fizzled' });
 		for (const x of dodged) record('apmedia-trap', { slot: b.slot, trap: x.kind, from: x.from, outcome: 'dodged' });
 		const next = writeTrapState(b, w, { itemsSeen: total });
+		sendTrapLinks(next, rt, fired);
+		if (expiredTitles.length && plexOn(next, 'stops')) expiredStops(next, expiredTitles);
 		const done = finishRemotes(next, rt, index, uses);
 		for (const x of said) {
 			const line = typeof x === 'string' ? x : done.lines.get(x);
@@ -2817,8 +2939,8 @@ function createGame(options = {}) {
 	/**
 	 * What one Remote Control ends, on the working copy w: Buffering (running, or waiting for its
 	 * first check), else the Rights Expired that ends last, else the effect playing for the slot's
-	 * player, else the oldest trap waiting for a listen that the runner is not playing right now.
-	 * Null when no trap is on: it is kept.
+	 * player that no other Remote Control is ending, else the oldest trap waiting for a listen that the
+	 * runner is not playing right now. Null when no trap is on: it is kept.
 	 */
 	function remoteOn(b, rt, w, t) {
 		if (w.holdUntil > t || w.holdMs > 0) {
@@ -2831,7 +2953,7 @@ function createGame(options = {}) {
 			delete w.expired[titles[0][0]];
 			return { hold: 'title', key: titles[0][0] };
 		}
-		if (!w.ending && (b.speedRestore || effectOn(rt, t))) {
+		if (!w.ending && (b.speedRestore || (effectOn(rt, t) && !rt.effect.remoteEnding))) {
 			w.ending = true;
 			return { effect: true };
 		}
@@ -2857,7 +2979,7 @@ function createGame(options = {}) {
 		const head = `${ICON.remote} ${code(next.slot)}: Remote Control`;
 		for (const use of uses) {
 			if (use.blocked) {
-				lines.set(use, `${head} blocked ${TRAP_NAMES[use.blocked.kind]} from ${code(use.blocked.from)}.`);
+				lines.set(use, `${head} blocked ${TRAP_NAMES[use.blocked.kind]} from ${code(use.blocked.from)}${use.blocked.linked ? ' (TrapLink)' : ''}.`);
 				record('apmedia-trap', { slot: next.slot, trap: use.blocked.kind, from: use.blocked.from, outcome: 'blocked' });
 			} else if (use.hold === 'buffering') {
 				let n = released ? released.sent : 0;
@@ -2878,10 +3000,11 @@ function createGame(options = {}) {
 	 * One trap that hits, on the working copy w. Buffering and Rights Expired hold checks (entry: the
 	 * title Rights Expired takes); the voice and book traps are armed and tried at once, outside the
 	 * queue, and takeItems has fizzled one with no room left to arm it.
+	 * @param {string} [via] what the line adds after the sender: a linked Buffering's TrapLink clause
 	 * @returns {{line?: string, armed?: boolean}}
 	 */
-	function trapHits(b, w, kind, from, t, entry) {
-		const got = `${code(b.slot)} got ${TRAP_NAMES[kind]} from ${code(from)}`;
+	function trapHits(b, w, kind, from, t, entry, via = '') {
+		const got = `${code(b.slot)} got ${TRAP_NAMES[kind]} from ${code(from)}${via}`;
 		if (kind === 'buffering') {
 			if (w.holdUntil > t) {
 				w.holdUntil = Math.min(w.holdUntil + BUFFERING_MS, t + BUFFERING_MAX_MS);
@@ -3126,7 +3249,16 @@ function createGame(options = {}) {
 			try {
 				let result;
 				try {
-					result = await taken.runner.apply(taken.trap.kind, { userId: taken.userId, slot: taken.slot });
+					if (taken.where.where === 'plex') {
+						const ctl = plexControl();
+						const session = taken.where.session;
+						if (PLEX_PAUSES.has(taken.trap.kind)) noteBotPause(sessionMatch(session));
+						result = ctl ? await ctl.apply(taken.trap.kind, { session, userId: taken.userId, slot: taken.slot }) : { applied: false, reason: 'busy' };
+						const r = result && typeof result === 'object' ? result : {};
+						record('apmedia-plex', { slot: taken.slot, action: taken.trap.kind, product: session.player ? session.player.product : null, outcome: r.applied ? 'applied' : String(r.reason || 'refused'), code: r.code || null });
+					} else {
+						result = await taken.runner.apply(taken.trap.kind, { userId: taken.userId, slot: taken.slot });
+					}
 				} catch (err) {
 					log().warn(`Plex Media: ${TRAP_NAMES[taken.trap.kind]} on ${taken.slot} failed:`, errText(err));
 					result = { applied: false, reason: 'busy' };
@@ -3156,8 +3288,9 @@ function createGame(options = {}) {
 	}
 
 	/**
-	 * In the queue: the oldest armed trap when its player is listening now, marked in flight. It stays
-	 * on the binding, and afterApply takes it off once the runner has played it or called it off.
+	 * In the queue: the oldest armed trap when its player is listening now, marked in flight; when
+	 * that one has nowhere to hit, the oldest Plex trap a Plex play can take. It stays on the
+	 * binding, and afterApply takes it off once the runner has played it or called it off.
 	 */
 	function takeArmed(key) {
 		if (!running) return null;
@@ -3166,12 +3299,18 @@ function createGame(options = {}) {
 		b = fizzleArmed(b);
 		if (!b.armed.length) return null;
 		const r = runner();
-		const where = listeningOf(r, b.userId);
+		let trap = b.armed[0];
+		// With `control` on, the slot's own Plex player goes first when both it and voice play (D32).
+		let where = plexTarget(b, trap.kind) || listeningOf(r, b.userId);
+		// The oldest has nowhere to hit: a Plex trap behind it goes to the Plex play its line promised.
+		for (let i = 1; !where && i < b.armed.length; i++) {
+			where = plexTarget(b, b.armed[i].kind);
+			if (where) trap = b.armed[i];
+		}
 		if (!where) {
 			tellArmed(b);
 			return null;
 		}
-		const trap = b.armed[0];
 		flying.set(key, trap);
 		return { runner: r, trap, where, userId: b.userId, slot: b.slot, binding: b };
 	}
@@ -3192,7 +3331,8 @@ function createGame(options = {}) {
 		});
 		if (!gone.length) return b;
 		const next = store().bindings.patch(b.key, { armed: keep });
-		announce(next, `${ICON.trap} ${code(next.slot)}: ${trapList(gone)} fizzled: ${why || 'no listen through the bot in 12 hours'}.`);
+		const plex = gone.some((trap) => PLEX_TRAPS.has(trap.kind)) && plexOn(next, 'control');
+		announce(next, `${ICON.trap} ${code(next.slot)}: ${trapList(gone)} fizzled: ${why || `no listen through the bot${plex ? ' or Plex play' : ''} in 12 hours`}.`);
 		for (const trap of gone) record('apmedia-trap', { slot: next.slot, trap: trap.kind, from: trap.from, outcome: 'fizzled' });
 		return next;
 	}
@@ -3213,8 +3353,9 @@ function createGame(options = {}) {
 	 *   does the line.
 	 */
 	function waitLine(b, trap, busy = false) {
-		const when = busy ? 'it hits as soon as the bot can' : 'it hits during their next listen through the bot';
-		return `${ICON.trap} ${code(b.slot)} got ${TRAP_NAMES[trap.kind]} from ${code(trap.from)}: ${when}, within 12 hours.`;
+		const plex = PLEX_TRAPS.has(trap.kind) && plexOn(b, 'control');
+		const when = busy ? 'it hits as soon as the bot can' : `it hits during their next listen through the bot${plex ? ' or their next Plex play' : ''}`;
+		return `${ICON.trap} ${code(b.slot)} got ${TRAP_NAMES[trap.kind]} from ${code(trap.from)}${linkVia(trap)}: ${when}, within 12 hours.`;
 	}
 
 	/**
@@ -3231,7 +3372,7 @@ function createGame(options = {}) {
 		const at = b ? b.armed.findIndex((x) => sameTrap(x, taken.trap)) : -1;
 		if (r.applied) {
 			const what = typeof r.line === 'string' && r.line.trim() ? `: ${md(r.line.trim())}` : '';
-			const hit = (x) => `${ICON.trap} ${code(x.slot)} got ${name} from ${code(taken.trap.from)}${what}`;
+			const hit = (x) => `${ICON.trap} ${code(x.slot)} got ${name} from ${code(taken.trap.from)}${linkVia(taken.trap)}${what}`;
 			if (at < 0) dropKeptTrap(taken);
 			if (!b) {
 				announce(taken.binding, hit(taken.binding));
@@ -3252,6 +3393,8 @@ function createGame(options = {}) {
 			announce(next, hit(next));
 			startEffect(next, taken, r);
 			record('apmedia-trap', { slot: next.slot, trap: taken.trap.kind, from: taken.trap.from, outcome: 'hit' });
+			// A linked trap never goes back out: two TrapLink games would bounce it between them.
+			if (!taken.trap.linked) sendTrapLinks(next, runtimeOf(key), [taken.trap.kind]);
 			return true;
 		}
 		if (!b) return false;
@@ -3294,20 +3437,28 @@ function createGame(options = {}) {
 	 * until the runner's `until`, or a commercial clip (a Commercial Break on music with no `until`)
 	 * until it has played. The runner says when either ends, in effectEnded, with the effect's id when
 	 * it gave one. Rewind and Shuffle Mode are over when they hit, and a book's Slow Motion is the
-	 * binding's speedRestore.
+	 * binding's speedRestore. A trap that starts no effect leaves one a Remote Control is ending to
+	 * that Remote Control's step; a new effect takes its place and drops what a retried Plex resume
+	 * kept (rt.resumeRetry).
 	 */
 	function startEffect(b, taken, result) {
 		const rt = runtimeOf(b.key);
-		clearEffect(rt);
+		if (!rt.effect || !rt.effect.remoteEnding) clearEffect(rt);
 		if (result.restore) return;
 		const kind = taken.trap.kind;
 		const until = Number(result.until);
 		const id = typeof result.id === 'number' ? result.id : null;
-		if (Number.isFinite(until)) {
-			if (until > now()) rt.effect = { kind, until, id };
+		let effect = null;
+		if (taken.where && taken.where.where === 'plex') {
+			if (Number.isFinite(until) && until > now()) effect = { kind, until, id, plex: true };
+		} else if (Number.isFinite(until)) {
+			if (until > now()) effect = { kind, until, id };
 		} else if (kind === 'commercial_break' && taken.where && taken.where.where === 'music') {
-			rt.effect = { kind, until: null, clip: true, id };
+			effect = { kind, until: null, clip: true, id };
 		}
+		if (!effect) return;
+		rt.effect = effect;
+		rt.resumeRetry = null;
 	}
 
 	function clearEffect(rt) {
@@ -3318,13 +3469,19 @@ function createGame(options = {}) {
 		return !!rt && !!rt.effect && (rt.effect.until === null || rt.effect.until > t);
 	}
 
+	/** Whether an end notice is this effect's: the same kind, and the same id when both carry one. */
+	function sameEffect(effect, info) {
+		return !!effect && effect.kind === info.kind && !(typeof effect.id === 'number' && typeof info.id === 'number' && effect.id !== info.id);
+	}
+
 	/**
 	 * The runner's word that a trap ended by itself: its time ran out, someone resumed early, the
 	 * track or book went away, or the commercial played. Only a trap the game still holds as in force
 	 * gets a line, so a speed Slow Motion changed (`speed`: putSpeedBack has its line, and a speed
 	 * handed over at apMediaEnabled off goes to offSpeedBack) and a trap a Remote Control ended get
-	 * none here. A notice and an effect that both carry the runner's id must match by it: a Slow
-	 * Motion pause and a speed put back are the same kind.
+	 * none here, except a Plex pause whose resume the player had not confirmed: the Plex control's
+	 * retried end of it gets its line once (rt.resumeRetry). A notice and an effect that both carry
+	 * the runner's id must match by it: a Slow Motion pause and a speed put back are the same kind.
 	 * @param {{userId: string, slot: *, kind: string, line?: string, id?: number, speed?: boolean}} info
 	 */
 	function effectEnded(info) {
@@ -3340,12 +3497,13 @@ function createGame(options = {}) {
 			for (const b of bindings()) {
 				if (b.userId !== userId || (slot !== null && b.slot !== slot)) continue;
 				const rt = runtimes.get(b.key);
-				if (!rt || !rt.effect || rt.effect.kind !== info.kind) continue;
-				if (typeof rt.effect.id === 'number' && typeof info.id === 'number' && rt.effect.id !== info.id) continue;
-				const clip = !!rt.effect.clip;
-				clearEffect(rt);
+				if (!rt) continue;
+				const held = [rt.effect, rt.resumeRetry].find((effect) => sameEffect(effect, info));
+				if (!held) continue;
+				if (held === rt.effect) clearEffect(rt);
+				else rt.resumeRetry = null;
 				const line = typeof info.line === 'string' ? info.line.trim() : '';
-				announce(b, `${ICON.trap} ${code(b.slot)}: ${TRAP_NAMES[info.kind]} is over${line && !clip ? `, ${md(line)}` : ''}.`);
+				announce(b, `${ICON.trap} ${code(b.slot)}: ${TRAP_NAMES[info.kind]} is over${line && !held.clip ? `, ${md(line)}` : ''}.`);
 				return;
 			}
 		}, 'a trap end');
@@ -3353,10 +3511,13 @@ function createGame(options = {}) {
 
 	/**
 	 * A Remote Control on the effect playing for the slot's player: a speed goes back at once, a pause
-	 * ends, a commercial clip leaves the queue (or is skipped while it plays). When the runner finds
-	 * the effect over already (its end notice is still on the way) the Remote Control goes where
-	 * remoteOn would have sent it: to the oldest trap waiting for a listen that the runner is not
-	 * playing, else back on hand, with a line either way.
+	 * ends, a commercial clip leaves the queue (or is skipped while it plays). A Plex pause whose resume
+	 * the player has not confirmed ends here too, while the Plex control tries the play again: that
+	 * retried end posts its own line (effectEnded). Until this step the effect stays in force, marked
+	 * remoteEnding (remoteOn, startEffect). When the runner finds the effect over already (its end
+	 * notice is still on the way) the Remote Control goes where remoteOn would have sent it: to the
+	 * oldest trap waiting for a listen that the runner is not playing, else back on hand, with a line
+	 * either way.
 	 * @param {string|null} from its sender; null for one bought at the Snack Bar
 	 */
 	function endEffect(key, from = null) {
@@ -3368,11 +3529,21 @@ function createGame(options = {}) {
 				return;
 			}
 			const was = runtimeOf(key).effect;
+			// Before the awaits: a Remote Control that comes meanwhile goes past this effect, so this step
+			// still finds it in force and can keep what a retried Plex resume needs.
+			if (was) was.remoteEnding = true;
 			const kind = was ? was.kind : null;
 			const r = runner();
 			let ended = false;
+			let retry = false;
 			try {
 				ended = !!(r && typeof r.end === 'function' && await r.end(b.userId));
+				if (!ended && was && was.plex) {
+					const ctl = plexControl();
+					const answer = ctl && typeof ctl.end === 'function' ? await ctl.end(b.userId) : false;
+					retry = answer === 'retry';
+					ended = !!answer;
+				}
 			} catch (err) {
 				log().warn(`Plex Media: a Remote Control could not end the trap on ${b.slot}:`, errText(err));
 			}
@@ -3380,7 +3551,10 @@ function createGame(options = {}) {
 				const cur = store().bindings.get(key);
 				if (!cur) return;
 				const rt = runtimeOf(key);
-				if (rt.effect === was) clearEffect(rt);
+				if (rt.effect === was) {
+					clearEffect(rt);
+					if (retry) rt.resumeRetry = { kind: was.kind, id: was.id };
+				}
 				const head = `${ICON.remote} ${code(cur.slot)}`;
 				if (ended) {
 					announce(cur, `${head}: Remote Control ended ${kind ? TRAP_NAMES[kind] : 'the trap'}.`);
@@ -3390,7 +3564,7 @@ function createGame(options = {}) {
 				if (i >= 0) {
 					const waiting = cur.armed[i];
 					const next = store().bindings.patch(key, { armed: cur.armed.filter((_, j) => j !== i) });
-					announce(next, `${head}: Remote Control blocked ${TRAP_NAMES[waiting.kind]} from ${code(waiting.from)}.`);
+					announce(next, `${head}: Remote Control blocked ${TRAP_NAMES[waiting.kind]} from ${code(waiting.from)}${waiting.linked ? ' (TrapLink)' : ''}.`);
 					record('apmedia-trap', { slot: next.slot, trap: waiting.kind, from: waiting.from, outcome: 'blocked' });
 					return;
 				}
@@ -3521,6 +3695,7 @@ function createGame(options = {}) {
 			rt[name] = null;
 		}
 		clearEffect(rt);
+		rt.resumeRetry = null;
 	}
 
 	function armTick() {
@@ -3618,6 +3793,898 @@ function createGame(options = {}) {
 		};
 	}
 
+	// --- DeathLink, TrapLink and Plex control (wave 4) --------------------------------------------
+	//
+	// A slot with DeathLink on sends a death when its player walks out of a list movie or episode on
+	// Plex, or when a list song is cut short in the bot's voice channel (a person's skip or stop, or
+	// the bot disconnected), and takes the room's deaths: the bot leaves the voice channel the player
+	// listens in, and with Plex control the player's own Plex stream stops or pauses. TrapLink sends
+	// the slot's traps out by their common names and brings the room's in as Plex Media traps. The game
+	// client carries the tags and the Bounce packets (helpers/apMediaClient.js); this side decides.
+
+	/** The link tags a binding's client offers the room: DeathLink and TrapLink while their switches are on. */
+	function linkTagsFor(b) {
+		if (!b) return [];
+		const index = indexFor(b);
+		const out = [];
+		if (switchOn(b, 'deathlink', index)) out.push(links.DEATH_LINK_TAG);
+		if (switchOn(b, 'traplink', index)) out.push(links.TRAP_LINK_TAG);
+		return out;
+	}
+
+	/** The sessions poll in ms, as the watcher reads apMediaSessionSeconds. */
+	function sessionPollMs() {
+		const seconds = Number(cfg().apMediaSessionSeconds);
+		return (Number.isFinite(seconds) && seconds > 0 ? seconds : contracts.SETTINGS.apMediaSessionSeconds.default) * 1000;
+	}
+
+	/** A person in a room: the key of linkSeen and deathsByPerson. */
+	function personKey(b) {
+		return `${b.userId}|${b.seedName}`;
+	}
+
+	/** Whether one of this person's slots in this room took the (source, time) pair already. */
+	function linkSeenHas(b, source, time) {
+		return (linkSeen.get(personKey(b)) || []).some((p) => p.source === source && p.time === time);
+	}
+
+	function noteLinkSeen(b, source, time) {
+		const key = personKey(b);
+		const list = linkSeen.get(key) || [];
+		list.push({ source, time });
+		while (list.length > LINK_SEEN_MAX) list.shift();
+		linkSeen.set(key, list);
+	}
+
+	/**
+	 * Whether one of this person's slots in this room took the (source, time) pair already; adds it
+	 * when not. One bounce reaching two of a person's slots, through one watch or two, acts once.
+	 */
+	function seenBefore(b, source, time) {
+		if (linkSeenHas(b, source, time)) return true;
+		noteLinkSeen(b, source, time);
+		return false;
+	}
+
+	/** The person's received deaths in the binding's room, made on first use. */
+	function personDeaths(b) {
+		const key = personKey(b);
+		let p = deathsByPerson.get(key);
+		if (!p) {
+			p = { until: 0, chain: Promise.resolve() };
+			deathsByPerson.set(key, p);
+		}
+		return p;
+	}
+
+	/** A runtime's read of its person's received deaths: null before the first one, or with its binding gone. */
+	function personDeathsOf(bindingKey) {
+		const b = store().bindings.get(bindingKey);
+		return b ? deathsByPerson.get(personKey(b)) || null : null;
+	}
+
+	/** Unlinked: a person's last slot on a seed takes their pairs and their death window there with it. */
+	function forgetPerson(b) {
+		if (bindings().some((x) => x.userId === b.userId && x.seedName === b.seedName)) return;
+		linkSeen.delete(personKey(b));
+		deathsByPerson.delete(personKey(b));
+	}
+
+	function botNote(kind, info) {
+		const s = info && typeof info === 'object' ? info : {};
+		const note = {
+			kind,
+			accountId: Number(s.accountId) || null,
+			ratingKey: Number(s.ratingKey) || null,
+			sessionId: s.sessionId ? String(s.sessionId) : null,
+			clientId: s.clientId ? String(s.clientId) : null,
+			at: now(),
+		};
+		botStops.push(note);
+		if (botStops.length > BOT_STOPS_MAX) botStops = botStops.slice(-BOT_STOPS_MAX);
+		return note;
+	}
+
+	/**
+	 * Just before every Plex stop the bot makes: that session's end is the bot's, never a walk-out.
+	 * @returns {object} the note, for takeBackNote
+	 */
+	function noteBotStop(info) {
+		return botNote('stop', info);
+	}
+
+	/**
+	 * Just before every Plex pause the bot makes: a stream it paused and the person then stopped ends paused.
+	 * @returns {object} the note, for takeBackNote
+	 */
+	function noteBotPause(info) {
+		return botNote('pause', info);
+	}
+
+	/**
+	 * A Plex pause, or a stop that sent nothing, that found nothing to act on: its own note goes,
+	 * unless an end took it already.
+	 */
+	function takeBackNote(note) {
+		const i = botStops.indexOf(note);
+		if (i >= 0) botStops.splice(i, 1);
+	}
+
+	/**
+	 * The bot's note a session end matches. A stop, within BOT_STOP_MS of `at`: the same account and
+	 * session, else the same player and title, else the same account and title once the stopped
+	 * session's own end came (a note naming no session waits for none), newest first within each. A
+	 * pause: the same account and session only.
+	 * @param {number} [at] the end's time
+	 * @returns {{index: number, note: object}|null}
+	 */
+	function botStopped(match, kind = 'stop', at = now()) {
+		const m = match && typeof match === 'object' ? match : {};
+		const info = {
+			accountId: Number(m.accountId) || null,
+			ratingKey: Number(m.ratingKey) || null,
+			sessionId: m.sessionId ? String(m.sessionId) : null,
+			clientId: m.clientId ? String(m.clientId) : null,
+		};
+		const same = (note, k) => note[k] !== null && note[k] === info[k];
+		const rules = [(note) => same(note, 'accountId') && same(note, 'sessionId')];
+		if (kind === 'stop') {
+			rules.push(
+				(note) => same(note, 'clientId') && same(note, 'ratingKey'),
+				(note) => same(note, 'accountId') && same(note, 'ratingKey') && (note.sessionId === null || sessionEnds.includes(note.sessionId)),
+			);
+		}
+		for (const rule of rules) {
+			for (let i = botStops.length - 1; i >= 0; i--) {
+				const note = botStops[i];
+				if (note.kind !== kind || (kind === 'stop' && at - note.at > BOT_STOP_MS)) continue;
+				if (rule(note)) return { index: i, note };
+			}
+		}
+		return null;
+	}
+
+	/** The bot's note a session end matches (botStopped), taken out of the list; null for none. */
+	function takeBotNote(info, kind, at) {
+		const hit = botStopped(info, kind, at);
+		if (!hit) return null;
+		botStops.splice(hit.index, 1);
+		return hit.note;
+	}
+
+	/** A live session as a bot stop or pause is noted. */
+	function sessionMatch(s) {
+		return { accountId: s.accountId, ratingKey: s.ratingKey, sessionId: s.sessionId, clientId: s.player ? s.player.machineIdentifier : null };
+	}
+
+	/**
+	 * A list title's status as /apmedia list shows it (I24's classify), with the checks a trap holds
+	 * counted as checked: 'ready', 'locked' or 'done', or 'unknown' while the inventory is not known.
+	 */
+	function statusFor(b, rt, entry, index) {
+		if (!rt || !rt.counts) return 'unknown';
+		const sets = slotSets(b, rt);
+		return classify(b, entry, rt.counts, { ...sets, checked: union(sets.checked, b.held) }, index).status;
+	}
+
+	/**
+	 * One death out for the slot: its client must be ready, and the slot sends at most one every
+	 * DEATH_SEND_GAP_MS. A sent one posts its line and records apmedia-death.
+	 * @returns {{outcome: 'sent'|'offline'|'gap', time?: number}} time: what sendDeath sent
+	 */
+	function deathOut(b, { cause, line, what }) {
+		const rt = runtimeOf(b.key);
+		const client = rt.client;
+		if (!client || !client.isReady || typeof client.sendDeath !== 'function') return { outcome: 'offline' };
+		const t = now();
+		if (t - rt.deathSentAt < DEATH_SEND_GAP_MS) return { outcome: 'gap' };
+		const time = client.sendDeath(cause);
+		if (typeof time !== 'number') return { outcome: 'offline' };
+		rt.deathSentAt = t;
+		announce(b, line);
+		record('apmedia-death', { slot: b.slot, direction: 'out', from: null, outcome: 'sent', what });
+		return { outcome: 'sent', time };
+	}
+
+	// --- a walk-out on Plex (DeathLink out) ---
+
+	function walkoutRecord(b, entry, info, outcome, extra = {}) {
+		record('apmedia-walkout', {
+			slot: b.slot,
+			title: entryLabel(entry),
+			reachMs: Number(info.reachMs) || 0,
+			durationMs: Number(info.durationMs) || 0,
+			playedMs: Number(info.playedMs) || 0,
+			outcome,
+			...extra,
+		});
+	}
+
+	/**
+	 * Whether a movie or episode start ends a walk-out: `resumed` (the same title again), or `autoplay`
+	 * (the show's next episode on the same player, soon after an episode stopped near its end).
+	 * @param {{atOrAfterEnd?: boolean}} [opts] for starts the poll delivered before the end
+	 */
+	function startEnds(w, start, { atOrAfterEnd = false } = {}) {
+		const info = w.info;
+		if (start.accountId === Number(info.accountId) && start.ratingKey === Number(info.ratingKey)) {
+			return !atOrAfterEnd || start.at >= info.endedAt ? 'resumed' : null;
+		}
+		if (info.type === 'episode' && start.clientId && start.clientId === info.clientId && start.showKey !== null && start.showKey === info.showKey
+			&& w.durationMs > 0 && info.reachMs >= AUTOPLAY_FROM * w.durationMs && Math.abs(start.at - info.endedAt) <= AUTOPLAY_MS) return 'autoplay';
+		return null;
+	}
+
+	/** The watcher's onSession: a movie or episode session began. */
+	function sessionStarted(info) {
+		if (!info || typeof info !== 'object') return;
+		const start = {
+			accountId: Number(info.accountId),
+			ratingKey: Number(info.ratingKey),
+			clientId: String(info.clientId ?? ''),
+			showKey: info.showKey === undefined || info.showKey === null ? null : Number(info.showKey),
+			at: Number(info.at),
+		};
+		const t = now();
+		recentStarts = recentStarts.filter((s) => t - s.at <= AUTOPLAY_MS + sessionPollMs());
+		recentStarts.push(start);
+		for (const [key, w] of [...walkouts]) {
+			const why = startEnds(w, start);
+			if (why) dropWalkout(key, why);
+		}
+	}
+
+	/**
+	 * The watcher's onEnd: a movie or episode session is gone. Each slot with DeathLink on whose list
+	 * holds the title, open and not finished, may arm a walk-out for the seed's grace, one per room.
+	 */
+	async function sessionEnded(info) {
+		if (!running || !info || typeof info !== 'object') return;
+		const gen = runGeneration;
+		if (info.sessionId) {
+			sessionEnds.push(String(info.sessionId));
+			if (sessionEnds.length > BOT_STOPS_MAX) sessionEnds = sessionEnds.slice(-BOT_STOPS_MAX);
+		}
+		if ((info.type !== 'movie' && info.type !== 'episode') || info.stillLive) return;
+		const candidates = [];
+		for (const b of eventBindings({ source: 'session', accountId: info.accountId })) {
+			if (isDuplicate(b)) continue;
+			const index = indexFor(b);
+			if (!index || !switchOn(b, 'deathlink', index)) continue;
+			const hit = credit.hitsFor(index, { ratingKey: info.ratingKey }).find((h) => h.entry.k === 'movie' || h.entry.k === 'episode');
+			if (hit) candidates.push({ key: b.key, entry: hit.entry });
+		}
+		if (!candidates.length) return;
+		let creditsStartMs = null;
+		const plex = pms();
+		if (plex && typeof plex.markers === 'function') {
+			try {
+				const markers = await plex.markers(info.ratingKey);
+				const credits = (Array.isArray(markers) ? markers : []).find((m) => m && m.type === 'credits');
+				if (credits && Number.isFinite(Number(credits.startMs))) creditsStartMs = Number(credits.startMs);
+			} catch (err) {
+				log().debug('Plex Media could not read the markers of', String(info.ratingKey), errText(err));
+			}
+		}
+		if (gen !== runGeneration) return;
+		await serial(() => armWalkouts(info, candidates, creditsStartMs, gen));
+	}
+
+	/**
+	 * In the queue: each candidate's checks in order, and one walk-out armed per room, for an end of
+	 * this run only. The bot's stop is taken by an end that would arm, so a paused or short end of the
+	 * same title leaves it to the stopped session's own end; a paused end takes the bot's pause of its
+	 * own session for the record.
+	 */
+	function armWalkouts(info, candidates, creditsStartMs, gen) {
+		if (!running || gen !== runGeneration) return;
+		const armedIn = new Set();
+		const endAt = Number.isFinite(Number(info.endedAt)) ? Number(info.endedAt) : now();
+		let stop;
+		let pause;
+		for (const c of candidates) {
+			const b = store().bindings.get(c.key);
+			if (!b) continue;
+			const index = indexFor(b);
+			if (!CREDITED.has(b.state) || isDuplicate(b) || !index || !switchOn(b, 'deathlink', index)) {
+				walkoutRecord(b, c.entry, info, 'off');
+				continue;
+			}
+			const status = statusFor(b, runtimes.get(b.key), c.entry, index);
+			const durationMs = Number(info.durationMs) || Number(c.entry.d) || 0;
+			const endMs = Math.min(contracts.LIMITS.checkpointCut * durationMs, creditsStartMs ?? Infinity);
+			let outcome = status === 'ready' ? null : status;
+			if (!outcome && armedIn.has(b.seedName)) outcome = 'twin';
+			if (!outcome && !(Number(info.playedMs) >= WALKOUT_MIN_MS)) outcome = 'short';
+			if (!outcome && Number(info.reachMs) + sessionPollMs() >= endMs) outcome = 'finished';
+			if (!outcome && info.stillSince !== null && info.stillSince !== undefined && Number(info.stillMs) >= STILL_MAX_MS) outcome = 'still';
+			if (!outcome) outcome = recentStarts.map((s) => startEnds({ info, durationMs }, s, { atOrAfterEnd: true })).find(Boolean) || null;
+			if (!outcome) {
+				if (stop === undefined) stop = takeBotNote(info, 'stop', endAt);
+				if (stop) outcome = 'bot';
+			}
+			if (outcome) {
+				if (outcome === 'still' && pause === undefined) pause = takeBotNote(info, 'pause', endAt);
+				walkoutRecord(b, c.entry, info, outcome, outcome === 'still' && pause ? { bot: true } : {});
+				continue;
+			}
+			armWalkout(b, c.entry, info, durationMs, index);
+			armedIn.add(b.seedName);
+		}
+	}
+
+	function armWalkout(b, entry, info, durationMs, index) {
+		const key = `${b.key}|${contracts.entryKey(entry)}`;
+		dropWalkout(key, null);
+		const w = { key, bindingKey: b.key, seedName: b.seedName, entry, info, durationMs, timer: null };
+		const graceMs = index.links && index.links.graceMs > 0 ? index.links.graceMs : DEATH_GAP_MS;
+		const handle = trapTimers().setTimeout(() => {
+			if (walkouts.get(key) !== w) return;
+			queue(() => fireWalkout(key, w), `${b.slot}'s walk-out`);
+		}, graceMs);
+		if (handle && typeof handle.unref === 'function') handle.unref();
+		w.timer = handle;
+		walkouts.set(key, w);
+		walkoutRecord(b, entry, info, 'armed');
+	}
+
+	/** A walk-out that will not fire: picked up again, the game stopping, the slot unlinked, the account no longer the person's. */
+	function dropWalkout(key, why) {
+		const w = walkouts.get(key);
+		if (!w) return;
+		walkouts.delete(key);
+		if (w.timer) trapTimers().clearTimeout(w.timer);
+		if (!why) return;
+		const b = store().bindings.get(w.bindingKey);
+		if (b) walkoutRecord(b, w.entry, w.info, why);
+	}
+
+	/** A person's account link changed: their walk-outs of an account that is no longer theirs send nothing. */
+	function dropAccountWalkouts(userId) {
+		const user = discordIdOf(userId);
+		if (!user) return;
+		const accountId = consentedAccount(user);
+		for (const [key, w] of [...walkouts]) {
+			const b = store().bindings.get(w.bindingKey);
+			if (b && b.userId === user && Number(w.info.accountId) !== accountId) dropWalkout(key, 'off');
+		}
+	}
+
+	/** In the queue, at the grace's end: the death goes out if the title is still open, unfinished and not picked up again. */
+	function fireWalkout(key, w) {
+		if (walkouts.get(key) !== w) return;
+		walkouts.delete(key);
+		const b = store().bindings.get(w.bindingKey);
+		if (!b) return;
+		const index = indexFor(b);
+		if (!CREDITED.has(b.state) || isDuplicate(b) || b.seedName !== w.seedName || !index || !switchOn(b, 'deathlink', index)
+			|| consentedAccount(b.userId) !== Number(w.info.accountId)) {
+			walkoutRecord(b, w.entry, w.info, 'off');
+			return;
+		}
+		const status = statusFor(b, runtimes.get(b.key), w.entry, index);
+		if (status !== 'ready') {
+			walkoutRecord(b, w.entry, w.info, status);
+			return;
+		}
+		// Another copy of the title (another ratingKey with its guid) hits the entry with no start of
+		// this ratingKey; the walked-out session's own last poll came before its end.
+		const rt = runtimes.get(b.key);
+		if (rt && rt.seen.get(contracts.entryKey(w.entry)) > Number(w.info.endedAt)) {
+			walkoutRecord(b, w.entry, w.info, 'resumed');
+			return;
+		}
+		const title = entryLabel(w.entry);
+		const out = deathOut(b, {
+			cause: links.walkoutCause(b.slot, title, w.info.reachMs),
+			line: `${ICON.death} ${code(b.slot)} walked out of ${bold(title)} and sent a DeathLink.`,
+			what: 'walkout',
+		});
+		walkoutRecord(b, w.entry, w.info, out.outcome);
+	}
+
+	// --- a song cut short in voice (DeathLink out, D46) ---
+
+	function cutRecord(slot, cut, outcome) {
+		record('apmedia-voicecut', { slot, title: String(cut.title ?? ''), cut: cut.cut, heardMs: Number(cut.heardMs) || 0, outcome });
+	}
+
+	function cutLine(b, cut) {
+		const title = bold(cut.title);
+		if (cut.cut === 'skip') return `${ICON.death} ${code(b.slot)} lost ${title} to a skip in voice and sent a DeathLink.`;
+		if (cut.cut === 'stop') return `${ICON.death} ${code(b.slot)} lost ${title} to a stop in voice and sent a DeathLink.`;
+		return `${ICON.death} ${code(b.slot)} lost ${title} when the bot was disconnected from voice, and sent a DeathLink.`;
+	}
+
+	function hitsterHolds(guildId) {
+		try {
+			const claims = voiceClaims();
+			return !!(claims && typeof claims.holder === 'function' && claims.holder(guildId, { ignore: ['audiobook'] }));
+		} catch (_) {
+			return false;
+		}
+	}
+
+	/**
+	 * apMediaVoice's onCut: a list song cut short in the bot's voice channel by a person's skip or
+	 * stop, or by the bot being disconnected. Each slot with DeathLink on whose player was there when
+	 * it started and when it was cut, and whose list holds it in an album or playlist part that is open
+	 * and not finished, may send a death, one per room. A paused song, one 85% heard and one cut while
+	 * Hitster holds the voice send none. Outside the queue; the checks that read a binding run in it.
+	 */
+	function voiceCut(cut) {
+		if (!running || !cut || typeof cut !== 'object' || !VOICE_CUTS.has(cut.cut)) return;
+		const at = Number(cut.at);
+		const what = { ratingKey: cut.ratingKey, partId: cut.partId, artist: cut.artist, title: cut.title };
+		const candidates = [];
+		for (const b of eventBindings({ source: 'voice', userIds: cut.userIds })) {
+			if (isDuplicate(b)) continue;
+			const index = indexFor(b);
+			if (!index || !(at >= index.generatedAtMs) || !switchOn(b, 'deathlink', index)) continue;
+			const hits = credit.hitsFor(index, what).filter((hit) => hit.entry.k === 'album' || hit.entry.k === 'mix');
+			if (hits.length) candidates.push({ key: b.key, slot: b.slot, hits });
+		}
+		if (!candidates.length) return;
+		const skip = cut.paused ? 'paused' : (cut.whole ? 'finished' : (hitsterHolds(cut.guildId) ? 'hitster' : null));
+		if (skip) {
+			for (const c of candidates) cutRecord(c.slot, cut, skip);
+			return;
+		}
+		queue(() => voiceCutQueued(cut, candidates), 'a cut in voice');
+	}
+
+	function voiceCutQueued(cut, candidates) {
+		const sent = new Set();
+		for (const c of candidates) {
+			const b = store().bindings.get(c.key);
+			const index = b ? indexFor(b) : null;
+			if (!b || !CREDITED.has(b.state) || isDuplicate(b) || !index || !switchOn(b, 'deathlink', index)) {
+				cutRecord(b ? b.slot : c.slot, cut, 'off');
+				continue;
+			}
+			const rt = runtimes.get(b.key);
+			const statuses = c.hits.map((hit) => statusFor(b, rt, hit.entry, index));
+			const status = statuses.includes('ready') ? 'ready' : (statuses.includes('unknown') ? 'unknown' : (statuses.includes('locked') ? 'locked' : 'done'));
+			if (status !== 'ready') {
+				cutRecord(b.slot, cut, status);
+				continue;
+			}
+			if (sent.has(b.seedName)) {
+				cutRecord(b.slot, cut, 'twin');
+				continue;
+			}
+			const out = deathOut(b, { cause: links.voiceCause(b.slot, cut.title, cut.cut, cut.toMs), line: cutLine(b, cut), what: cut.cut });
+			if (out.outcome === 'sent') {
+				sent.add(b.seedName);
+				const client = runtimeOf(b.key).client;
+				noteVoiceDeath((client && client.slot) || b.slot, out.time);
+			}
+			cutRecord(b.slot, cut, out.outcome);
+		}
+	}
+
+	function noteVoiceDeath(source, time) {
+		const t = now();
+		voiceDeaths = voiceDeaths.filter((d) => t - d.at < DEATH_GAP_MS);
+		voiceDeaths.push({ source: String(source), time: Number(time), at: t });
+		if (voiceDeaths.length > VOICE_DEATHS_MAX) voiceDeaths = voiceDeaths.slice(-VOICE_DEATHS_MAX);
+	}
+
+	/** A death a voice cut of this game sent: back through the room, it never acts on the game's own slots. */
+	function isVoiceDeath(source, time) {
+		const t = now();
+		return voiceDeaths.some((d) => t - d.at < DEATH_GAP_MS && d.source === source && d.time === time);
+	}
+
+	// --- a death from the room (DeathLink in) ---
+
+	/**
+	 * In the queue: a death from the room reached this slot's client. It acts only with DeathLink on,
+	 * on a crediting binding that is no duplicate, and a death a voice cut of this game sent never
+	 * acts. Each copy of a bounce reaching the person's slots in the room waits on their one chain
+	 * (takeDeath), so a death that arrives while another waits for Plex waits for that one's outcome.
+	 * The death keeps the run it arrived in: one still queued when that run ends never acts.
+	 */
+	function onDeath(rt, client, info) {
+		if (rt.client !== client || !info || typeof info !== 'object') return;
+		const b = store().bindings.get(rt.key);
+		if (!b || !CREDITED.has(b.state) || isDuplicate(b)) return;
+		const index = indexFor(b);
+		if (!index || !switchOn(b, 'deathlink', index)) return;
+		const sent = String(info.source ?? '');
+		const source = links.plainText(sent, SENDER_MAX);
+		const time = Number(info.time);
+		const cause = typeof info.cause === 'string' ? info.cause : '';
+		// Matched as sent, since plainText folds runs of spaces a slot name may hold.
+		if (isVoiceDeath(sent, time)) return dropDeath(b, source, 'own');
+		const key = b.key;
+		const person = personDeaths(b);
+		const death = { source, time, cause, gen: runGeneration };
+		const step = person.chain.then(() => takeDeath(key, death));
+		person.chain = step.catch(() => {});
+	}
+
+	function dropDeath(b, source, outcome) {
+		record('apmedia-death', { slot: b.slot, direction: 'in', from: source, outcome });
+	}
+
+	/**
+	 * On the person's chain, one slot's copy of a received death: one that arrived before a /restart
+	 * or an apMediaEnabled off and on reads off; a pair one of their slots in the room took already
+	 * reads seen; DeathLink or traps off drop it and leave the pair to their other slot; inside their
+	 * window it is taken and dropped; else it acts. Only a death that acted takes the pair, so a slot
+	 * that found nothing to act on leaves the death to the person's other slot.
+	 */
+	function takeDeath(key, death) {
+		const b = running ? store().bindings.get(key) : null;
+		if (!b) return null;
+		if (death.gen !== runGeneration) return dropDeath(b, death.source, 'off');
+		if (linkSeenHas(b, death.source, death.time)) return dropDeath(b, death.source, 'seen');
+		const index = indexFor(b);
+		if (!index || !switchOn(b, 'deathlink', index)) return null;
+		if (!trapsOn()) return dropDeath(b, death.source, 'off');
+		if (now() < personDeaths(b).until) {
+			noteLinkSeen(b, death.source, death.time);
+			return dropDeath(b, death.source, 'cooldown');
+		}
+		return background(() => applyDeath(key, death));
+	}
+
+	/**
+	 * Outside the queue: a received death on the slot's own Plex stream (with `stops` or `control`)
+	 * and on the bot's voice where its player listens, then, in the queue, the line, the person's
+	 * window and the pair. A received death never touches strict heard progress (D24). gen is the run
+	 * the death arrived in: a halt while Plex answers ends it.
+	 */
+	async function applyDeath(key, { source, time, cause, gen }) {
+		const b = running ? store().bindings.get(key) : null;
+		if (!b) return;
+		const effects = [];
+		const what = [];
+		let acted = false;
+		const session = deathSession(b);
+		if (session && plexOn(b, 'stops')) {
+			const r = (await plexStop(b, session, links.deathReason(source, cause))) || { stopped: false, code: 'ERROR' };
+			if (r.stopped) {
+				effects.push(`the Plex stream of ${bold(session.title)} stopped`);
+				what.push('plex-stop');
+				acted = true;
+			} else if (!PLEX_STOP_NOTHING.has(r.code)) {
+				effects.push(`the Plex stream of ${bold(session.title)} could not be stopped (${r.code || 'ERROR'})`);
+			}
+		} else if (session && session.state === 'playing' && plexOn(b, 'control') && plexCanPause(session)) {
+			const r = await plexPause(b, session);
+			if (r.paused) {
+				effects.push(`the Plex player paused ${bold(session.title)}`);
+				what.push('plex-pause');
+				acted = true;
+			}
+		}
+		// A /restart or apMediaEnabled off while Plex answered ends the death here; the apmedia-plex
+		// record keeps what Plex did.
+		if (!running || gen !== runGeneration) return dropDeath(b, source, 'off');
+		if (voiceTrapsOn()) {
+			const r = runner();
+			let res = null;
+			if (r && typeof r.death === 'function') {
+				try {
+					res = await r.death(b.userId);
+				} catch (err) {
+					log().warn(`Plex Media: a DeathLink death could not reach the voice of ${b.slot}:`, errText(err));
+				}
+			}
+			if (res && res.applied) {
+				const book = res.where === 'book';
+				const line = typeof res.line === 'string' && res.line.trim() ? res.line.trim() : (book ? 'the audiobook stopped, its place kept, and the bot left voice' : 'the bot left voice, its queue cleared');
+				effects.push(md(line));
+				what.push(book ? 'book' : 'voice');
+				acted = true;
+			}
+		}
+		await serial(() => {
+			const cur = store().bindings.get(key) || b;
+			// A stop Plex refused acts on nothing: its words ride only on a line something else gave (a
+			// stream that had ended or moved on has none), and the apmedia-plex record keeps it.
+			if (!acted) {
+				dropDeath(cur, source, 'nothing');
+				return;
+			}
+			personDeaths(cur).until = now() + DEATH_GAP_MS;
+			noteLinkSeen(cur, source, time);
+			const why = links.plainText(cause, 150);
+			announce(cur, `${ICON.death} ${code(cur.slot)} got a DeathLink from ${code(source)}${why ? ` (${md(why)})` : ''}: ${andList(effects)}.`);
+			record('apmedia-death', { slot: cur.slot, direction: 'in', from: source, outcome: 'applied', what });
+		});
+	}
+
+	/** The slot's own Plex session a received death reaches: the one started most recently. */
+	function deathSession(b) {
+		const own = ownSessions(b);
+		if (!own.length) return null;
+		const keyOf = (s) => Number(s.sessionKey) || 0;
+		return own.reduce((best, s) => ((s.firstAt || 0) > (best.firstAt || 0) || ((s.firstAt || 0) === (best.firstAt || 0) && keyOf(s) > keyOf(best)) ? s : best));
+	}
+
+	// --- TrapLink ---
+
+	/** The clause a linked trap's lines add after its sender. */
+	function linkVia(trap) {
+		return trap && trap.linked ? ` through TrapLink (${md(trap.link)})` : '';
+	}
+
+	/**
+	 * The slot's own traps that fired go out to the room's TrapLink games: at most one per slot every
+	 * TRAPLINK_OUT_GAP_MS and the first of each call, the rest recorded as linkgap, so a reconnect over
+	 * many items bounces once. A linked trap never goes back out.
+	 */
+	function sendTrapLinks(b, rt, kinds) {
+		if (!kinds.length || !b || !rt || !switchOn(b, 'traplink')) return;
+		const client = rt.client;
+		const t = now();
+		kinds.forEach((kind, i) => {
+			const name = links.TRAP_LINK_OUT[kind];
+			let outcome = 'linkgap';
+			if (i === 0 && t - rt.trapLinkSentAt >= TRAPLINK_OUT_GAP_MS) {
+				const sent = !!(client && client.isReady && typeof client.sendTrapLink === 'function' && client.sendTrapLink(name));
+				if (sent) rt.trapLinkSentAt = t;
+				outcome = sent ? 'sent' : 'offline';
+			}
+			record('apmedia-traplink', { slot: b.slot, direction: 'out', trap: kind, name, from: null, outcome });
+		});
+	}
+
+	/**
+	 * In the queue: a trap from the room's TrapLink games. Buffering takes hold at arrival as an item
+	 * Buffering does; the playback traps are armed as item traps are, three linked ones waiting at
+	 * most. One comes in per slot every TRAPLINK_GAP_MS, counted from one armed, held or blocked, and a
+	 * Remote Control on hand blocks one that would arm or take hold. Dropped ones post nothing. The
+	 * source and the name are another game's text: each is cut once, between characters and on one
+	 * line, for the lines, linkSeen, the records and the armed trap alike.
+	 */
+	function onTrapLink(rt, client, info) {
+		if (rt.client !== client || !info || typeof info !== 'object') return;
+		const b = store().bindings.get(rt.key);
+		if (!b) return;
+		const source = links.plainText(info.source, SENDER_MAX);
+		const time = Number(info.time);
+		const name = links.plainText(info.trapName, links.TRAP_NAME_MAX);
+		const { kind } = links.trapLinkKind(name);
+		const drop = (outcome) => record('apmedia-traplink', { slot: b.slot, direction: 'in', trap: kind, name, from: source, outcome });
+		if (!switchOn(b, 'traplink')) return drop('switch');
+		if (!CREDITED.has(b.state)) return drop('uncredited');
+		if (isDuplicate(b)) return drop('duplicate');
+		if (undecided(b.key)) return drop('undecided');
+		const buffering = kind === 'buffering';
+		// Not for Buffering: each of a person's slots in the room takes its own hold.
+		if (!buffering && seenBefore(b, source, time)) return drop('seen');
+		if (!trapsOn()) return drop('off');
+		const t = now();
+		if (t < rt.trapLinkUntil) return drop('gap');
+		if (!buffering) {
+			if (!voiceTrapsOn()) return drop('voice');
+			if (b.armed.filter((x) => x.linked).length >= LINKED_MAX || b.armed.length >= ARMED_MAX) return drop('full');
+		}
+		rt.trapLinkUntil = t + TRAPLINK_GAP_MS;
+		if (usefulOf(b, rt.counts).remoteControl.available > 0) {
+			const next = store().bindings.patch(b.key, { rcUsed: b.rcUsed + 1 });
+			announce(next, `${ICON.remote} ${code(next.slot)}: Remote Control blocked ${TRAP_NAMES[kind]} from ${code(source)} (TrapLink).`);
+			return drop('blocked');
+		}
+		if (buffering) {
+			const w = trapState(b);
+			const hit = trapHits(b, w, 'buffering', source, t, null, linkVia({ linked: true, link: name }));
+			const next = writeTrapState(b, w);
+			armHolds(next);
+			announce(next, hit.line);
+			return drop('held');
+		}
+		store().bindings.patch(b.key, { armed: [...b.armed, { kind, at: t, from: source, told: false, linked: true, link: name }] });
+		drop('armed');
+		tryArmed(b.key);
+		return undefined;
+	}
+
+	// --- Plex control (PX) ---
+
+	/** The Plex control (helpers/apMediaPlexControl.js), made on first use; null while it cannot load. */
+	function plexControl() {
+		const given = deps.plexControl && typeof deps.plexControl === 'object' ? deps.plexControl : null;
+		if (given) return given;
+		if (plexControlMade) return plexControlMade;
+		if (plexControlFailed) return null;
+		try {
+			const make = typeof deps.plexControl === 'function' ? deps.plexControl : require('./apMediaPlexControl.js').createPlexControl;
+			plexControlMade = make({ pms: pms(), now, timers: trapTimers(), logger: log(), onEnd: effectEnded, random: Math.random });
+		} catch (err) {
+			plexControlFailed = true;
+			log().warn('Plex Media: Plex control is not available:', errText(err));
+			return null;
+		}
+		return plexControlMade;
+	}
+
+	/**
+	 * halt(): the Plex control lets go, resuming any player the bot paused.
+	 * @returns {Promise<void>} settles once the control's stop has (the plays that lift its pauses), at
+	 *   once with no control made; never rejects
+	 */
+	function stopPlexControl() {
+		const given = deps.plexControl && typeof deps.plexControl === 'object' ? deps.plexControl : null;
+		const c = given || plexControlMade;
+		plexControlMade = null;
+		plexControlFailed = false;
+		if (!c || typeof c.stop !== 'function') return Promise.resolve();
+		const failed = (err) => {
+			log().warn('Plex Media: the Plex control did not stop cleanly:', errText(err));
+		};
+		try {
+			return Promise.resolve(c.stop()).then(() => undefined, failed);
+		} catch (err) {
+			failed(err);
+			return Promise.resolve();
+		}
+	}
+
+	/** Whether a Plex switch acts now: traps on, the owner's kill switch not off, homeOwnerToken set, and the switch on. */
+	function plexOn(b, need) {
+		return trapsOn() && cfg().apMediaPlexControl !== false && ownerTokenSet() && switchOn(b, need);
+	}
+
+	function ownPlayers() {
+		const list = cfg().apMediaPlexOwnPlayers;
+		return new Set((Array.isArray(list) ? list : []).map((id) => String(id)));
+	}
+
+	/** The binding's account's live Plex sessions, a title on its list carrying entryKey and title. */
+	function plexRows(b) {
+		const accountId = consentedAccount(b.userId);
+		if (!accountId || !watcher || typeof watcher.liveSessions !== 'function') return [];
+		const index = indexFor(b);
+		let rows = [];
+		try {
+			rows = watcher.liveSessions(accountId) || [];
+		} catch (_) {
+			return [];
+		}
+		return rows.map((s) => {
+			const hit = index && s.ratingKey ? credit.hitsFor(index, { ratingKey: s.ratingKey })[0] : null;
+			return hit ? { ...s, entryKey: contracts.entryKey(hit.entry), title: entryLabel(hit.entry) } : { ...s, entryKey: null, title: null };
+		});
+	}
+
+	/** Game API: the live Plex sessions of the slot's account, a title on its list with entryKey and title (7.3). */
+	function plexSessions(key) {
+		const b = bindingByKey(key);
+		return b ? plexRows(b) : [];
+	}
+
+	/**
+	 * The live sessions that are the slot's own (7.3): of its consented account, fresh, of a title on
+	 * its list, and on account 1 only on the players apMediaPlexOwnPlayers names, since the household's
+	 * TVs share that account.
+	 */
+	function ownSessions(b) {
+		const accountId = consentedAccount(b.userId);
+		if (!accountId) return [];
+		const t = now();
+		const fresh = sessionFreshMs();
+		const players = accountId === OWNER_ACCOUNT ? ownPlayers() : null;
+		return plexRows(b).filter((s) => s.entryKey && t - Number(s.at) <= fresh
+			&& (!players || (!!s.player && !!s.player.machineIdentifier && players.has(s.player.machineIdentifier))));
+	}
+
+	function plexCanApply(kind, s) {
+		const ctl = plexControl();
+		if (!ctl || typeof ctl.canApply !== 'function') return false;
+		try {
+			return !!ctl.canApply(kind, s);
+		} catch (_) {
+			return false;
+		}
+	}
+
+	/** Companion-capable, as a pause trap needs it. */
+	function plexCanPause(s) {
+		return plexCanApply('intermission', s);
+	}
+
+	/**
+	 * Where an armed trap hits on Plex: the slot's own playing session that takes the trap (a movie or
+	 * episode first, then a track), with `control` on; null for any other trap or none.
+	 * @returns {{where: 'plex', guildId: string, session: object}|null}
+	 */
+	function plexTarget(b, kind) {
+		if (!PLEX_TRAPS.has(kind) || !plexOn(b, 'control')) return null;
+		const playing = ownSessions(b).filter((s) => s.state === 'playing');
+		const ordered = [...playing.filter((s) => s.type === 'movie' || s.type === 'episode'), ...playing.filter((s) => s.type === 'track')];
+		const s = ordered.find((x) => plexCanApply(kind, x));
+		return s ? { where: 'plex', guildId: `plex:${s.player.machineIdentifier}`, session: s } : null;
+	}
+
+	/**
+	 * Outside the queue: one of the slot's own Plex streams stopped, noted first as the bot's. A stream
+	 * the control found gone, or on another title, with no terminate or Companion stop sent (`sent`
+	 * not true) takes that note back, so its end is the person's; once one went out, the note stays.
+	 * @returns {Promise<{stopped: boolean, how: string|null, code: string|null, sent?: boolean}>} the
+	 *   control's answer
+	 */
+	function plexStop(b, session, reason) {
+		const note = noteBotStop(sessionMatch(session));
+		return background(async () => {
+			const ctl = plexControl();
+			let r = null;
+			if (ctl && typeof ctl.stopStream === 'function') {
+				try {
+					r = await ctl.stopStream(session, { reason });
+				} catch (err) {
+					log().warn(`Plex Media: a Plex stream of ${b.slot} could not be stopped:`, errText(err));
+				}
+			}
+			const out = r && typeof r === 'object' ? r : { stopped: false, how: null, code: 'ERROR' };
+			record('apmedia-plex', { slot: b.slot, action: 'stop', product: session.player ? session.player.product : null, outcome: out.stopped ? 'stopped' : 'failed', code: out.code || null });
+			if (!out.stopped && PLEX_STOP_NOTHING.has(out.code) && out.sent !== true) takeBackNote(note);
+			return out;
+		});
+	}
+
+	/**
+	 * A received death's pause of the slot's Plex player, noted first as the bot's; it stays paused. A
+	 * session the control found not listed, not playing, or gone during the pause's read-back takes
+	 * that note back.
+	 */
+	async function plexPause(b, session) {
+		const note = noteBotPause(sessionMatch(session));
+		const ctl = plexControl();
+		let r = null;
+		if (ctl && typeof ctl.pauseNow === 'function') {
+			try {
+				r = await ctl.pauseNow(session);
+			} catch (err) {
+				log().warn(`Plex Media: the Plex player of ${b.slot} could not be paused:`, errText(err));
+			}
+		}
+		const out = r && typeof r === 'object' ? r : { paused: false, code: 'ERROR' };
+		record('apmedia-plex', { slot: b.slot, action: 'pause', product: session.player ? session.player.product : null, outcome: out.paused ? 'paused' : 'failed', code: out.code || null });
+		if (!out.paused && PLEX_PAUSE_NOTHING.has(out.code)) takeBackNote(note);
+		return out;
+	}
+
+	/** `control` turned off: a Plex pause in force ends, quietly. */
+	function endPlexEffect(key) {
+		const rt = runtimes.get(key);
+		if (!rt || !rt.effect || !rt.effect.plex) return;
+		const b = store().bindings.get(key);
+		clearEffect(rt);
+		if (!b) return;
+		const userId = b.userId;
+		background(async () => {
+			const ctl = plexControl();
+			if (ctl && typeof ctl.end === 'function') await ctl.end(userId);
+		});
+	}
+
+	/**
+	 * Rights Expired with `stops` on: each of the slot's own Plex streams of the title it took stops,
+	 * with a line once Plex answers; a stream that had ended, or gone on to another title, gets none.
+	 */
+	function expiredStops(b, entries) {
+		for (const entry of entries) {
+			const k = contracts.entryKey(entry);
+			const label = entryLabel(entry);
+			for (const s of ownSessions(b).filter((x) => x.entryKey === k && (x.state === 'playing' || x.state === 'paused'))) {
+				plexStop(b, s, `Your rights to ${label} expired.`).then((r) => {
+					if (r && !r.stopped && PLEX_STOP_NOTHING.has(r.code)) return;
+					queue(() => {
+						const cur = store().bindings.get(b.key) || b;
+						announce(cur, r && r.stopped
+							? `${ICON.expired} ${code(cur.slot)}: the Plex stream of ${bold(label)} stopped: its rights expired.`
+							: `${ICON.expired} ${code(cur.slot)}: the Plex stream of ${bold(label)} could not be stopped (${(r && r.code) || 'ERROR'}).`);
+					}, 'a Plex stop');
+				});
+			}
+		}
+	}
+
 	// --- watches ---------------------------------------------------------------------------
 
 	function reconcile({ retry = false } = {}) {
@@ -3677,9 +4744,10 @@ function createGame(options = {}) {
 	// A binding that joins an account the history poll already follows misses the rows that poll
 	// has marked seen, and those older than its 7-day window: one read from the seed's start covers
 	// both, for this binding alone. An account never polled is read from the floor anyway. A binding
-	// restored from an unlink reads from its gapFromS instead (restoreKept), since the poll may have
-	// marked that stretch seen for another binding. Only a read's end is stored, so one that failed,
-	// or was still out when the process stopped, runs again at the next Connected, start or consent.
+	// restored from an unlink reads from its gapWindowS, or its gapFromS without one, instead
+	// (restoreKept), since the poll may have marked that stretch seen for another binding. Only a
+	// read's end is stored, so one that failed, or was still out when the process stopped, runs again
+	// at the next Connected, start or consent.
 	function maybeBackfill(b) {
 		if (!running || !watcher || !b || !CREDITED.has(b.state)) return;
 		const seed = b.seedName;
@@ -3690,18 +4758,21 @@ function createGame(options = {}) {
 		const gapFromS = Number.isFinite(b.gapFromS) && b.gapFromS > 0 ? b.gapFromS : null;
 		if (!whole && gapFromS === null) return;
 		if (!store().marks.get(accountId)) {
-			store().bindings.patch(b.key, whole ? { backfillSeed: seed } : { gapFromS: null });
+			store().bindings.patch(b.key, whole ? { backfillSeed: seed } : { gapFromS: null, gapWindowS: null, gapSkip: null });
 			return;
 		}
 		backfilling.add(b.key);
 		const key = b.key;
 		const seedFloorS = Math.floor(index.generatedAtMs / 1000);
+		// The rows the poll had read by the unlink, credited then: a restore's read starts before them.
+		const skip = !whole && Array.isArray(b.gapSkip) ? new Set(b.gapSkip.map(String)) : null;
+		const windowS = !whole && Number.isFinite(b.gapWindowS) && b.gapWindowS > 0 ? b.gapWindowS : null;
 		// A row whose Plex read fails holds back none of the rows after it; the whole read runs again.
 		let failed = null;
 		const deliver = (event) => handleEvent(event, key).catch((err) => {
 			failed = failed || err;
 		});
-		watcher.backfill({ accountId, floorS: whole ? seedFloorS : Math.max(seedFloorS, gapFromS), deliver })
+		watcher.backfill({ accountId, floorS: whole ? seedFloorS : Math.max(seedFloorS, windowS ?? gapFromS), deliver, skip })
 			.then(() => {
 				if (failed) throw failed;
 				// Released on the queue, where every caller of this runs, so none starts the read again
@@ -3711,7 +4782,7 @@ function createGame(options = {}) {
 					const current = store().bindings.get(key);
 					if (!current || current.seedName !== seed) return;
 					if (whole) store().bindings.patch(key, { backfillSeed: seed });
-					else if (current.gapFromS === gapFromS) store().bindings.patch(key, { gapFromS: null });
+					else if (current.gapFromS === gapFromS) store().bindings.patch(key, { gapFromS: null, gapWindowS: null, gapSkip: null });
 				}, 'a backfill');
 			})
 			.catch((err) => {
@@ -3968,6 +5039,8 @@ function createGame(options = {}) {
 				targets,
 				onEvent: (event) => handleEvent(event),
 				onJump: (jump) => introJump(jump),
+				onSession: (start) => sessionStarted(start),
+				onEnd: (end) => sessionEnded(end),
 				marks: store().marks,
 				config: cfg,
 				timers: deps.watcherTimers,
@@ -4038,6 +5111,7 @@ function createGame(options = {}) {
 				bot,
 				resolve: voice.createResolver(activeIndexes),
 				onEvent: (event) => handleEvent(event),
+				onCut: (cut) => voiceCut(cut),
 				getConfig: cfg,
 				defer: deps.voiceDefer,
 				now: deps.now,
@@ -4088,6 +5162,7 @@ function createGame(options = {}) {
 			return { running: true, reason: null };
 		}
 		running = true;
+		runGeneration += 1;
 		startError = null;
 		// A record the last off handed over and never heard back about is the start's sweep to put
 		// back, and a stale entry here would take the sweep's own notice and clear it before its line.
@@ -4095,7 +5170,7 @@ function createGame(options = {}) {
 		try {
 			watchOff = monitor().onWatchChange((e) => queue(() => applyWatchChange(e && e.watchId, e && e.change), 'a watch change'));
 			ensureWatcher().start();
-			if (typeof monitor().setGameDescriber === 'function') describerOff = monitor().setGameDescriber(contracts.GAME, { next: describeNext, hint: describeHint });
+			if (typeof monitor().setGameDescriber === 'function') describerOff = monitor().setGameDescriber(contracts.GAME, { next: describeNext, hint: describeHint, bound: describeBound });
 			attachPlayers();
 		} catch (err) {
 			startError = errText(err);
@@ -4129,9 +5204,11 @@ function createGame(options = {}) {
 		}
 	}
 
+	/** @returns {Promise<void>} stopPlexControl's promise; a settled one when the game was not running */
 	function halt() {
-		if (!running) return;
+		if (!running) return Promise.resolve();
 		running = false;
+		runGeneration += 1;
 		if (watchOff) {
 			try {
 				watchOff();
@@ -4164,8 +5241,16 @@ function createGame(options = {}) {
 				rt[name] = null;
 			}
 		}
+		// A restart never sends a death for a stop before it.
+		for (const key of [...walkouts.keys()]) dropWalkout(key, null);
+		botStops = [];
+		sessionEnds = [];
+		voiceDeaths = [];
+		linkSeen.clear();
 		stopRunner();
+		const lifted = stopPlexControl();
 		holdLines();
+		return lifted;
 	}
 
 	// Once per process, so turning the feature on in /config can start it after a boot that found
@@ -4212,11 +5297,16 @@ function createGame(options = {}) {
 		return begin();
 	}
 
-	/** Stop everything and let go of the Discord client and bot (app/utils.js stop). Safe to repeat. */
+	/**
+	 * Stop everything and let go of the Discord client and bot (app/utils.js stop). Safe to repeat.
+	 * @returns {Promise<void>} settles once the plays lifting the bot's Plex pauses have, for a quit to
+	 *   wait on; at once when the game was not running or made no Plex control; never rejects
+	 */
 	function stop() {
-		halt();
+		const lifted = halt();
 		kept.discord = null;
 		kept.bot = null;
+		return lifted;
 	}
 
 	// --- reading -----------------------------------------------------------------------------
@@ -4254,12 +5344,15 @@ function createGame(options = {}) {
 	}
 
 	/**
-	 * Whether the slot's armed traps have their player listening through the bot now, by takeArmed's
-	 * own check: a trap then waits for the bot, as its line said, not for a listen.
+	 * Per armed trap of the slot, whether it has somewhere to hit now, by takeArmed's own check: its
+	 * player listening through the bot, or a Plex play the trap can take. Such a trap waits for the
+	 * bot, as its line said, not for a listen.
+	 * @returns {boolean[]} in armed order
 	 */
-	function armedListening(b) {
-		if (!running || !b.armed.length) return false;
-		return !!listeningOf(runner(), b.userId);
+	function listeningByTrap(b) {
+		if (!running || !b.armed.length) return b.armed.map(() => false);
+		const voice = !!listeningOf(runner(), b.userId);
+		return b.armed.map((trap) => voice || !!plexTarget(b, trap.kind));
 	}
 
 	/**
@@ -4303,6 +5396,7 @@ function createGame(options = {}) {
 		const received = known ? counts.wild : null;
 		const detail = b.stateDetail && typeof b.stateDetail === 'object' ? { ...b.stateDetail } : null;
 		const useful = known ? usefulOf(b, counts) : null;
+		const listening = listeningByTrap(b);
 		return {
 			key: b.key,
 			watchId: b.watchId,
@@ -4345,7 +5439,8 @@ function createGame(options = {}) {
 			remoteControls: useful ? useful.remoteControl : null,
 			holds: holdsOf(b, index),
 			armed: b.armed.map((trap) => ({ kind: trap.kind, name: TRAP_NAMES[trap.kind], from: trap.from, at: trap.at, until: trap.at + ARMED_MAX_MS })),
-			armedListening: armedListening(b),
+			armedListening: listening.includes(true),
+			armedListeningByTrap: listening,
 			effect: effectOn(rt, now()) ? { kind: rt.effect.kind, name: TRAP_NAMES[rt.effect.kind], until: rt.effect.until } : null,
 			slowMotion: b.speedRestore ? { until: b.speedRestore.until } : null,
 			account: account ? { accountId: account.accountId, name: account.name, consent: account.consent, implicit: account.implicit } : null,
@@ -4581,6 +5676,20 @@ function createGame(options = {}) {
 	 * @returns {string|null} null without a crediting binding, a known inventory, or a location of
 	 *   its list the room has not counted
 	 */
+	/**
+	 * The monitor's question for a relayed DeathLink (7.4): whether a binding on that watch holds the
+	 * slot that sent it, on the room's seed, and posts its own death line: its announcements and the
+	 * server's are on. A muted slot's death is left to the relay.
+	 * @param {{watchId: number, seedName: string|null, slot: string}} q
+	 */
+	function describeBound(q) {
+		if (!q || typeof q !== 'object' || announceMode() === 'off') return false;
+		const watchId = Number(q.watchId);
+		const slot = String(q.slot ?? '').toLowerCase();
+		return !!slot && bindings().some((b) => b.watchId === watchId && b.slot.toLowerCase() === slot
+			&& (!q.seedName || !b.seedName || b.seedName === q.seedName) && b.announce !== false);
+	}
+
 	function describeHint(q) {
 		try {
 			const b = q && typeof q === 'object' ? describedBinding(q.watchId, q.seedName, q.slot) : null;
@@ -5198,6 +6307,19 @@ function createGame(options = {}) {
 	}
 
 	/**
+	 * The history rows the poll had read by an unlink with keep, for the restore's read to skip (7.6):
+	 * the account's history mark's seen keys, its 7-day window. Null for a slot outside CREDITED,
+	 * whose rows read since it stopped counting were never credited to it, and for a window over the
+	 * archive's cap: the restore then reads from the mark on, as before.
+	 */
+	function keptSeen(b) {
+		if (!CREDITED.has(b.state)) return null;
+		const mark = markOf(b.userId);
+		const seen = mark && Array.isArray(mark.seen) ? mark.seen : null;
+		return seen && seen.length <= store().archive.seenMax ? seen.slice() : null;
+	}
+
+	/**
 	 * Who picks kept progress up: a record is the slot's player's, so an asker who is someone else
 	 * (the owner unlinking a friend's slot) is told whose next link it is.
 	 */
@@ -5278,6 +6400,7 @@ function createGame(options = {}) {
 				try {
 					saved = store().archive.put({
 						seedName: cur.seedName, slot: cur.slot, userId: cur.userId, watchId: cur.watchId, archivedAt: at, creditedToS: creditedThrough(cur), binding: cur,
+						seenKeys: keptSeen(cur),
 					});
 				} catch (err) {
 					failure = err;
@@ -5305,8 +6428,10 @@ function createGame(options = {}) {
 				runtimes.delete(b.key);
 			}
 			flying.delete(b.key);
+			for (const [k, w] of [...walkouts]) if (w.bindingKey === b.key) dropWalkout(k, null);
 			speedBackNow(cur);
 			store().bindings.remove(b.key);
+			forgetPerson(cur);
 			const lists = cur.plexLists;
 			removeLists({ key: cur.key, slot: cur.slot, boundAt: cur.boundAt, plexLists: lists }, rt || null);
 			const unsent = cur.pending.length + cur.banked.length + cur.held.length;
@@ -5605,7 +6730,17 @@ function createGame(options = {}) {
 	/** A switch's value for the slot: its own setting, else the seed's value, else off. */
 	function switchOn(b, name, index = indexFor(b)) {
 		const sw = switchRegistry.switchNamed(name);
-		return !!sw && switchRegistry.effective(sw, b && b.switches, index).on;
+		return !!sw && switchRegistry.effective(sw, b && b.switches, index, switchBinding(b)).on;
+	}
+
+	/**
+	 * The binding as the switch registry reads a seed's value: `owner` is true for the bot owner's
+	 * own, the only binding a seed's Plex control reaches (2.10).
+	 */
+	function switchBinding(b) {
+		if (!b) return null;
+		const owner = discordIdOf(cfg().ownerId);
+		return { ...b, owner: !!owner && discordIdOf(b.userId) === owner };
 	}
 
 	/**
@@ -5618,10 +6753,25 @@ function createGame(options = {}) {
 	}
 
 	function switchRows(b, index) {
+		const ctx = switchBinding(b);
 		return switchRegistry.SWITCHES.map((sw) => {
-			const { on, from } = switchRegistry.effective(sw, b.switches, index);
-			return { name: sw.name, label: sw.label, short: sw.short, help: sw.help, on, from };
+			const { on, from } = switchRegistry.effective(sw, b.switches, index, ctx);
+			return { name: sw.name, label: sw.label, short: sw.short, help: viewHelp(sw, b, index, ctx, from), on, from };
 		});
+	}
+
+	/**
+	 * The help the one-switch view prints as it is (commands/apmedia.js/switch.js). A switch a seed can
+	 * set (the link switches) adds its warnings there, and a Plex switch the seed asks for on a
+	 * friend's slot, which only the friend can turn on, says so; the other switches keep their help.
+	 */
+	function viewHelp(sw, b, index, ctx, from) {
+		if (typeof sw.seed !== 'function') return sw.help;
+		const extra = [];
+		const warn = typeof sw.warn === 'function' ? sw.warn(index, cfg(), b.slot) : null;
+		if (warn) extra.push(warn);
+		if (from === 'default' && index && sw.seed(index, { ...ctx, owner: true }) === true) extra.push('The seed asks for it; turn it on with /apmedia switch.');
+		return extra.length ? `${sw.help} ${extra.join(' ')}` : sw.help;
 	}
 
 	function switches(key) {
@@ -5657,6 +6807,11 @@ function createGame(options = {}) {
 			if (rt && rt.listsTimer && rt.listsTimer.retry) forgetLists(rt);
 			if (holdsList(next.plexLists)) removeLists(store().bindings.patch(next.key, { plexLists: { ...next.plexLists, removing: true } }));
 			else if (next.plexLists) store().bindings.patch(next.key, { plexLists: null });
+		} else if (name === 'deathlink' || name === 'traplink') {
+			// The room routes a bounce by the tags the client last told it.
+			if (rt && rt.client && typeof rt.client.updateTags === 'function') rt.client.updateTags();
+		} else if (name === 'control' && !on) {
+			endPlexEffect(next.key);
 		}
 	}
 
@@ -5680,7 +6835,7 @@ function createGame(options = {}) {
 				if (twin) return { ok: false, message: `${twinClause(twin)}: ${switchOn(twin, 'playlists') ? 'turn them off there first' : '`/apmedia switch playlists off` there tries again'}.` };
 			}
 			const index = indexFor(b);
-			if (switchRegistry.effective(sw, b.switches, index).on === value) {
+			if (switchRegistry.effective(sw, b.switches, index, switchBinding(b)).on === value) {
 				// A link with no seed yet has no index to judge the default by, and the record of an
 				// unlink that its first Connected may pick up keeps the switch unless this one is stored.
 				if (!b.seedName && b.switches[sw.name] !== value) store().bindings.patch(b.key, { switches: { ...b.switches, [sw.name]: value } });
@@ -6487,6 +7642,7 @@ function createGame(options = {}) {
 				consentAt: same ? prev.consentAt : undefined,
 			});
 			if (before && Number(before.accountId) !== id) forgetAccount(before.accountId);
+			dropAccountWalkouts(user);
 			if (consent === 'granted') for (const b of bindings()) if (b.userId === user) maybeBackfill(b);
 			const account = accountOf(user);
 			const also = holders.length ? `, shared with ${who}` : '';
@@ -6552,6 +7708,7 @@ function createGame(options = {}) {
 					: { ok: false, message: 'No Plex account is linked for them.', account };
 			}
 			forgetAccount(was.accountId);
+			dropAccountWalkouts(user);
 			// Linked elsewhere, the owner left account 1 free to link to somebody without `shared`.
 			const sharedWith = account && account.implicit ? holdersOf(OWNER_ACCOUNT, user).map((h) => h.userId) : [];
 			let after = '';
@@ -6597,9 +7754,23 @@ function createGame(options = {}) {
 		linkAccount,
 		grantConsent,
 		unlinkAccount,
+		plexSessions,
 		_internal: {
 			handleEvent,
 			introJump,
+			sessionStarted,
+			sessionEnded,
+			walkouts: () => [...walkouts.values()].map((w) => ({ key: w.key, bindingKey: w.bindingKey, entryKey: contracts.entryKey(w.entry), info: { ...w.info } })),
+			botStopped: (match, kind = 'stop') => !!botStopped(match, kind),
+			noteBotStop,
+			noteBotPause,
+			voiceCut,
+			voiceDeaths: () => voiceDeaths.map(({ source, time }) => ({ source, time })),
+			linkSeen: (key) => (linkSeen.get(key) || []).map((p) => ({ ...p })),
+			plexTarget: (key, kind) => {
+				const b = bindingByKey(key);
+				return b ? plexTarget(b, kind) : null;
+			},
 			standing: (key, entryKey, options) => {
 				const b = bindingByKey(key);
 				const index = b ? indexFor(b) : null;

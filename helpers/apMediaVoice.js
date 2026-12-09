@@ -20,12 +20,17 @@
 //
 // 'track-heard' is emitted inside the AudioPlayer's state setter, where a store write, a Discord
 // send or a throw lands in voice's audio cycle, so all of the work waits for setImmediate.
+//
+// A listen the Bot says a person cut short (`cut`: a !skip, a !stop or the bot disconnected from
+// the channel in Discord) also goes to onCut, which the game turns into DeathLink deaths. Only a
+// listen that passes every gate of the credit reaches it.
 
 const contracts = require('./apMediaContracts.js');
 const bookCatalog = require('./bookCatalog.js');
 const defaultLogger = require('./logger.js');
 
 const EVENT = 'track-heard';
+const CUTS = Object.freeze(['skip', 'stop', 'kick']);
 
 /** A positive safe integer id, or null. ratingKey arrives from PMS as a string, partIdOf returns one. */
 function idOf(value) {
@@ -102,11 +107,14 @@ function createResolver(indexes) {
  *   active slot holds the track (a song on no list): nothing is credited then. A queue entry marked
  *   secret (a Hitster clip) is never looked up.
  * @param {(event: object) => (void|Promise)} opts.onEvent receives a CreditEvent (apMediaContracts)
+ * @param {(cut: object) => (void|Promise)} [opts.onCut] called just before onEvent for a listen whose
+ *   `cut` is one of CUTS: {cut, paused, whole, userIds, ratingKey, partId, artist, title, fromMs, toMs,
+ *   heardMs, guildId, channelId, at}, `whole` true when 85% went out
  * @param {() => object} [opts.getConfig] read on every listen; apMediaVoiceCredit false turns it off
  * @param {() => number} [opts.now] @param {(fn: Function) => void} [opts.defer] @param {object} [opts.logger]
  * @returns {() => void} detach; a listen still waiting for its turn is dropped
  */
-function attach({ bot, resolve, onEvent, getConfig, now = Date.now, defer = setImmediate, logger = defaultLogger } = {}) {
+function attach({ bot, resolve, onEvent, onCut, getConfig, now = Date.now, defer = setImmediate, logger = defaultLogger } = {}) {
 	if (!bot || typeof bot.on !== 'function') throw new TypeError('apMediaVoice.attach needs the Bot.');
 	if (typeof onEvent !== 'function') throw new TypeError('apMediaVoice.attach needs onEvent().');
 	const lookup = typeof resolve === 'function' ? resolve : () => null;
@@ -131,6 +139,18 @@ function attach({ bot, resolve, onEvent, getConfig, now = Date.now, defer = setI
 		let result;
 		try {
 			result = onEvent(event);
+		} catch (err) {
+			failed(err);
+			return;
+		}
+		if (result && typeof result.then === 'function') result.then(null, failed);
+	}
+
+	function tellCut(cut) {
+		const failed = (err) => logger.warn('Plex Media: a cut in voice could not be handled:', (err && err.message) || err);
+		let result;
+		try {
+			result = onCut(cut);
 		} catch (err) {
 			failed(err);
 			return;
@@ -171,6 +191,24 @@ function attach({ bot, resolve, onEvent, getConfig, now = Date.now, defer = setI
 			toMs: fromMs + heardMs,
 			at,
 		};
+		if (typeof onCut === 'function' && CUTS.includes(heard.cut)) {
+			tellCut({
+				cut: heard.cut,
+				paused: heard.paused === true,
+				whole,
+				userIds: [...userIds],
+				ratingKey: ident.ratingKey,
+				partId: ident.partId,
+				artist: ident.artist,
+				title: ident.title,
+				fromMs,
+				toMs: fromMs + heardMs,
+				heardMs,
+				guildId: heard.guildId ?? null,
+				channelId: heard.channelId ?? null,
+				at,
+			});
+		}
 		deliver(event);
 	}
 
@@ -195,4 +233,4 @@ function attach({ bot, resolve, onEvent, getConfig, now = Date.now, defer = setI
 	};
 }
 
-module.exports = { attach, createResolver, identify, isHeard, EVENT };
+module.exports = { attach, createResolver, identify, isHeard, EVENT, CUTS };

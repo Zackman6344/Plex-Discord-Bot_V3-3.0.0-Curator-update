@@ -22,6 +22,7 @@ const { ApMediaClient } = require('../helpers/apMediaClient.js');
 const { ArchipelagoClient, CLIENT_VERSION } = require('../helpers/archipelagoClient.js');
 const dataCache = require('../helpers/archipelagoData.js');
 const contracts = require('../helpers/apMediaContracts.js');
+const links = require('../helpers/apMediaLinks.js');
 const logger = require('../helpers/logger.js');
 const { startApMediaServer, connectRaw } = require('./helpers/apMediaServer.js');
 const { waitFor } = require('./helpers/apServer.js');
@@ -784,4 +785,352 @@ test('a seed reader that throws is logged, and the client connects as it did bef
 	assert.deepStrictEqual(sent.map(packet => packet.cmd), ['Connect']);
 	assert.deepStrictEqual(named(events, 'stale'), []);
 	assert.ok(warnings.some(line => line.includes('store unreadable')), warnings.join('\n'));
+});
+
+// --- DeathLink and TrapLink (wave 4) -------------------------------------------------------
+
+const BOT_TAGS = ['AP', 'PlexMediaBot', 'NoText'];
+const NOW = Date.UTC(2026, 11, 8, 20, 0, 0) + 123;
+
+// A socket that is open and records what goes out, on a client that has connected.
+function live(client) {
+	const frames = [];
+	client.connected = true;
+	client.socket = { readyState: WebSocket.OPEN, send: (data) => frames.push(JSON.parse(data)) };
+	return frames;
+}
+
+const bounced = (tags, data) => (data === undefined ? { cmd: 'Bounced', tags } : { cmd: 'Bounced', tags, data });
+
+const WHOLE = {
+	DeathLink: { time: 1765224000.5, source: 'Alice', cause: 'Alice fell in a pit' },
+	TrapLink: { time: 1765224000.5, source: 'Alice', trap_name: 'Stun Trap' },
+};
+const without = (data, key) => Object.fromEntries(Object.entries(data).filter(([name]) => name !== key));
+// Each breaks a whole link packet in one way. A null and a numeric string get past a check that
+// converts with Number(), which reads null as the time 0. The white space outside ASCII gets past
+// one that strips less than trim(): ASCII alone, or \p{White_Space}, which keeps U+FEFF. Control
+// characters alone, which the game shows as nothing, get past trim(), and the mix of C0, DEL and
+// C1 gets past a fold that misses any one of the three. Controls with white space between them get
+// past a guard that trims first and then checks the rest for controls, or for controls and a
+// narrower white space than trim() strips: Unicode separators (\p{Z}) leave out U+FEFF, and space
+// separators (\p{Zs}) leave out U+2028 and U+2029 as well.
+const BROKEN = [
+	['no time', (data) => without(data, 'time')],
+	['a time in words', (data) => ({ ...data, time: 'soon' })],
+	['a time of null', (data) => ({ ...data, time: null })],
+	['a time as a numeric string', (data) => ({ ...data, time: String(data.time) })],
+	['an infinite time', (data) => ({ ...data, time: Infinity })],
+	['no source', (data) => without(data, 'source')],
+	['a source that is a number', (data) => ({ ...data, source: 7 })],
+	['an empty source', (data) => ({ ...data, source: '' })],
+	['a source of only whitespace', (data) => ({ ...data, source: ' \t\n ' })],
+	['a source of white space outside ASCII', (data) => ({ ...data, source: String.fromCodePoint(0xa0, 0x3000, 0x2028, 0xfeff) })],
+	['a source of control characters padded with spaces', (data) => ({ ...data, source: ' \x00\x01 ' })],
+	['a source of a lone C1 control', (data) => ({ ...data, source: '\u0085' })],
+	['a source of C0, DEL and C1 controls', (data) => ({ ...data, source: '\x1b\x7f\x9f' })],
+	['a source of controls with white space between them', (data) => ({ ...data, source: String.fromCharCode(0x01, 0x20, 0x85, 0x3000, 0xfeff, 0x2028, 0x2029, 0x02) })],
+];
+
+test('the Connect carries the client\'s own tags and each link tag asked for once, and no other tag', async (t) => {
+	const server = await serve(t);
+	const { client } = connect(t, server, { linkTags: () => ['TrapLink', 'Tracker', 'DeathLink', 'TrapLink', 'NoText', 'deathlink', 7, null] });
+	await waitFor(() => client.isReady, 'the connection');
+	const both = [...BOT_TAGS, 'DeathLink', 'TrapLink'];
+	assert.deepStrictEqual(server.received.find((packet) => packet.cmd === 'Connect').tags, both);
+	assert.deepStrictEqual(client.tags, both);
+	assert.deepStrictEqual(server.tagsOf(PLEX), [both], 'what the room holds for the slot\'s one client');
+
+	const plain = offline();
+	await feed(plain.client, [roomInfo('Seed_PLEX')]);
+	assert.deepStrictEqual(plain.sent[0].tags, BOT_TAGS, 'no linkTags: the client\'s own tags');
+	const odd = offline({ linkTags: () => 'DeathLink' });
+	assert.deepStrictEqual(odd.client.tags, BOT_TAGS, 'only a list counts');
+});
+
+test('a link-tag reader that throws is logged once and reads as no link tags', async (t) => {
+	const warnings = [];
+	t.mock.method(logger, 'warn', (...args) => { warnings.push(args.join(' ')); });
+	const { client, sent } = offline({ linkTags: () => { throw new Error('binding unreadable'); } });
+	await feed(client, [roomInfo('Seed_PLEX'), roomInfo('Seed_PLEX')]);
+	assert.deepStrictEqual(sent.map((packet) => packet.tags), [BOT_TAGS, BOT_TAGS]);
+	assert.deepStrictEqual(client.tags, BOT_TAGS);
+	assert.strictEqual(warnings.filter((line) => line.includes('binding unreadable')).length, 1, warnings.join('\n'));
+});
+
+test('updateTags sends one ConnectUpdate when the tags changed on a live connection, none otherwise, and the next Connect carries them', async (t) => {
+	const server = await serve(t, { slots: [{ name: SLOT, game: contracts.GAME, alias: 'Zack' }, { name: 'Watcher', game: 'ChecksFinder' }] });
+	let wanted = [];
+	const { client } = connect(t, server, { linkTags: () => wanted });
+	assert.strictEqual(client.updateTags(), false, 'not connected yet');
+	await waitFor(() => client.isReady, 'the connection');
+	const watcher = await connectRaw(server.port, { name: 'Watcher', game: 'ChecksFinder' });
+	t.after(() => watcher.close());
+
+	assert.strictEqual(client.updateTags(), false, 'nothing changed');
+	wanted = ['DeathLink'];
+	assert.strictEqual(client.updateTags(), true);
+	assert.strictEqual(client.updateTags(), false, 'the room has them already');
+	await waitFor(() => watcher.packets.some((packet) => packet.type === 'TagsChanged'), 'the TagsChanged print');
+	const withDeath = [...BOT_TAGS, 'DeathLink'];
+	assert.deepStrictEqual(server.received.filter((packet) => packet.cmd === 'ConnectUpdate'), [{ cmd: 'ConnectUpdate', tags: withDeath }]);
+	assert.deepStrictEqual(server.tagsOf(PLEX), [withDeath]);
+	const print = watcher.packets.find((packet) => packet.type === 'TagsChanged');
+	assert.deepStrictEqual(print, {
+		cmd: 'PrintJSON',
+		data: [{ text: "Zack (ZackPlex) (Team #1) has changed tags from ['AP', 'PlexMediaBot', 'NoText'] to ['AP', 'PlexMediaBot', 'NoText', 'DeathLink']." }],
+		type: 'TagsChanged', team: 0, slot: PLEX, tags: withDeath,
+	});
+	const own = server.clientsOn(PLEX)[0].id;
+	assert.ok(!server.frames.some((frame) => frame.to === own && frame.packets.some((packet) => packet.cmd === 'PrintJSON')), 'nothing back to the NoText client');
+	assert.strictEqual(new ArchipelagoClient({ target: server.target, slot: 'Watcher' }).isSelfDirected(print), true, 'a watch on the room takes it for the bot\'s own line');
+
+	client.stop();
+	wanted = ['TrapLink', 'DeathLink'];
+	assert.strictEqual(client.updateTags(), false, 'not connected');
+	await waitFor(() => watcher.packets.some((packet) => packet.type === 'Part'), 'the Part line');
+	assert.match(watcher.packets.find((packet) => packet.type === 'Part').data[0].text, / \['AP', 'PlexMediaBot', 'NoText', 'DeathLink'\]\.$/, 'the room held the updated set at leave time');
+
+	client.start();
+	const connects = () => server.received.filter((packet) => packet.cmd === 'Connect' && packet.name === SLOT);
+	await waitFor(() => client.isReady && connects().length === 2, 'the next connection');
+	assert.deepStrictEqual(connects()[1].tags, [...BOT_TAGS, 'DeathLink', 'TrapLink']);
+	assert.strictEqual(client.updateTags(), false, 'the Connect carried them');
+	assert.strictEqual(server.received.filter((packet) => packet.cmd === 'ConnectUpdate').length, 1);
+});
+
+test('a DeathLink from another slot comes out as a death; the room\'s echo of the client\'s own, its slot\'s own and one without data do not, and none is a line', async (t) => {
+	const server = await serve(t);
+	const { client } = connect(t, server, { linkTags: () => ['DeathLink'], now: () => NOW });
+	const deaths = [];
+	const lines = [];
+	client.on('death', (death) => deaths.push(death));
+	client.on('line', (line) => lines.push(line));
+	await waitFor(() => client.isReady, 'the connection');
+
+	assert.strictEqual(server.bounce({ tags: ['DeathLink'], data: { time: 1765224000.25, source: 'Alice', cause: 'Alice fell in a pit' } }), 1);
+	await waitFor(() => deaths.length === 1, 'the death');
+	assert.deepStrictEqual(deaths, [{ time: 1765224000.25, source: 'Alice', cause: 'Alice fell in a pit' }]);
+
+	const time = client.sendDeath('ZackPlex lost Hey Jude to a skip at 1:12.');
+	assert.strictEqual(time, NOW / 1000);
+	const own = server.clientsOn(PLEX)[0].id;
+	await waitFor(() => server.frames.some((frame) => frame.to === own && frame.packets.some((packet) => packet.cmd === 'Bounced' && packet.data && packet.data.time === time && packet.data.source === SLOT)),
+		'the room sending the client its own death back');
+	server.bounce({ tags: ['DeathLink'], data: { time: 1765224100, source: SLOT, cause: 'the slot\'s other client' } });
+	server.bounce({ tags: ['DeathLink'], data: { time, source: 'Mallory', cause: 'a time this client sent' } });
+	server.bounce({ tags: ['DeathLink'] });
+	server.bounce({ tags: ['DeathLink'], data: null });
+	server.bounce({ slots: [PLEX] });
+	server.bounce({ tags: ['DeathLink'], data: { time: 1765224200, source: 'Bob' } });
+	await waitFor(() => deaths.some((death) => death.source === 'Bob'), 'the next death');
+	assert.deepStrictEqual(deaths, [
+		{ time: 1765224000.25, source: 'Alice', cause: 'Alice fell in a pit' },
+		{ time: 1765224200, source: 'Bob', cause: '' },
+	]);
+	assert.deepStrictEqual(lines, [], 'a Bounced is never a relay line');
+});
+
+test('sendDeath sends DeathLink\'s Bounce as the slot and returns the time it sent; without the tag or a connection it sends nothing', async () => {
+	let wanted = ['DeathLink'];
+	const { client } = offline({ linkTags: () => wanted, now: () => NOW });
+	assert.strictEqual(client.sendDeath('too early'), false, 'not connected');
+	const frames = live(client);
+	assert.strictEqual(client.sendDeath('ZackPlex walked out of The Matrix at 48:10.'), NOW / 1000);
+	assert.deepStrictEqual(frames, [[{ cmd: 'Bounce', tags: ['DeathLink'], data: { time: NOW / 1000, source: SLOT, cause: 'ZackPlex walked out of The Matrix at 48:10.' } }]]);
+	wanted = ['TrapLink'];
+	assert.strictEqual(client.sendDeath('DeathLink off'), false);
+	assert.strictEqual(frames.length, 1);
+	client.socket = null;
+});
+
+test('the times of the last 20 deaths sent are known as the client\'s own, and no older one', async () => {
+	let clock = NOW;
+	const { client } = offline({ linkTags: () => ['DeathLink'], now: () => clock });
+	live(client);
+	const deaths = [];
+	client.on('death', (death) => deaths.push(death));
+	const times = [];
+	for (let i = 0; i < 21; i++) {
+		times.push(client.sendDeath(`death ${i}`));
+		clock += 1000;
+	}
+	await feed(client, times.map((time) => bounced(['DeathLink'], { time, source: 'Mallory', cause: 'replayed' })));
+	assert.deepStrictEqual(deaths.map((death) => death.time), [times[0]], 'only the first fell out of the 20');
+	client.socket = null;
+});
+
+test('a TrapLink from another slot comes out as traplink while the client carries the tag; its own, one without a name, or either side without the tag does not', async () => {
+	let wanted = ['TrapLink'];
+	const { client } = offline({ linkTags: () => wanted });
+	const traps = [];
+	client.on('traplink', (trap) => traps.push(trap));
+	await feed(client, [
+		bounced(['TrapLink'], { time: 1765224000.5, source: 'Alice', trap_name: 'Stun Trap' }),
+		bounced(['TrapLink'], { time: 1765224001, source: SLOT, trap_name: 'Freeze Trap' }),
+		bounced(['TrapLink'], { time: 1765224002, source: 'Alice', trap_name: '' }),
+		bounced(['TrapLink'], { time: 1765224003, source: 'Alice' }),
+		bounced(['TrapLink']),
+		bounced(['DeathLink'], { time: 1765224004, source: 'Alice', trap_name: 'Stun Trap' }),
+		bounced(['TrapLink'], { time: 1765224005, source: 'Bob', trap_name: 'x'.repeat(80) }),
+	]);
+	assert.deepStrictEqual(traps, [
+		{ time: 1765224000.5, source: 'Alice', trapName: 'Stun Trap' },
+		{ time: 1765224005, source: 'Bob', trapName: 'x'.repeat(60) },
+	]);
+	wanted = ['DeathLink'];
+	await feed(client, [bounced(['TrapLink'], { time: 1765224006, source: 'Alice', trap_name: 'Stun Trap' })]);
+	assert.strictEqual(traps.length, 2, 'TrapLink is off for the slot');
+});
+
+test('a DeathLink or TrapLink whose time is not a finite number, or whose source is missing, not a string, empty, or only white space and control characters, comes out as nothing; the same packet whole comes out', async () => {
+	const { client } = offline({ linkTags: () => ['DeathLink', 'TrapLink'] });
+	const out = [];
+	client.on('death', (death) => out.push(['death', death]));
+	client.on('traplink', (trap) => out.push(['traplink', trap]));
+	for (const [tag, data] of Object.entries(WHOLE)) {
+		for (const [form, broken] of BROKEN) {
+			await feed(client, [bounced([tag], broken(data))]);
+			assert.deepStrictEqual(out, [], `a ${tag} with ${form}`);
+		}
+	}
+	await feed(client, [bounced(['DeathLink'], WHOLE.DeathLink), bounced(['TrapLink'], WHOLE.TrapLink)]);
+	assert.deepStrictEqual(out, [
+		['death', { time: 1765224000.5, source: 'Alice', cause: 'Alice fell in a pit' }],
+		['traplink', { time: 1765224000.5, source: 'Alice', trapName: 'Stun Trap' }],
+	]);
+});
+
+test('a DeathLink or TrapLink whose source has spaces or control characters around its words comes out with the source as sent', async () => {
+	const { client } = offline({ linkTags: () => ['DeathLink', 'TrapLink'] });
+	const out = [];
+	client.on('death', (death) => out.push(['death', death]));
+	client.on('traplink', (trap) => out.push(['traplink', trap]));
+	// The third's blank run is longer than the game's cut to 100 characters, which a guard that cuts
+	// before it folds would read as nothing.
+	const sources = ['  Alice \t B ', '\x07Alice\x00 B\u0085 ', `${' '.repeat(60)}${String.fromCharCode(0x00, 0x85).repeat(30)}Alice`];
+	for (const source of sources) {
+		await feed(client, [bounced(['DeathLink'], { ...WHOLE.DeathLink, source }), bounced(['TrapLink'], { ...WHOLE.TrapLink, source })]);
+	}
+	assert.deepStrictEqual(out, sources.flatMap((source) => [
+		['death', { time: 1765224000.5, source, cause: 'Alice fell in a pit' }],
+		['traplink', { time: 1765224000.5, source, trapName: 'Stun Trap' }],
+	]));
+});
+
+// links.plainText(source, 100) is how the game shows a sender. A zero width space shows as itself,
+// so a sender of only those acts (owner, 2026-12-09). Each white space character trim() strips
+// goes between two controls, which catches the trim-first guards named above BROKEN.
+test('a DeathLink or TrapLink comes out as nothing exactly when the game would show its source as nothing: every C0 and C1 control alone, doubled with or without white space between, or padded with white space, and no zero width space', async () => {
+	const { client } = offline({ linkTags: () => ['DeathLink', 'TrapLink'] });
+	const out = [];
+	client.on('death', (death) => out.push(['death', death.source]));
+	client.on('traplink', (trap) => out.push(['traplink', trap.source]));
+	const controls = [];
+	for (let n = 0; n <= 0x9f; n++) if (n <= 0x1f || n >= 0x7f) controls.push(String.fromCharCode(n));
+	const zeroWidth = [String.fromCharCode(0x200b), String.fromCharCode(0x2060)];
+	const spaces = [];
+	for (let n = 0; n <= 0xffff; n++) if (/\s/.test(String.fromCharCode(n))) spaces.push(String.fromCharCode(n));
+	const forms = (c) => [
+		c, c + c, ` ${c} `, `\t${c}${String.fromCharCode(0x3000)}`,
+		...spaces.map((w) => `${c}${w}${c}`),
+	];
+	const sources = [...controls, ...zeroWidth].flatMap(forms);
+	const shownEmpty = (source) => links.plainText(source, 100) === '';
+	const codes = (source) => [...source].map((c) => c.codePointAt(0).toString(16).padStart(4, '0')).join(' ');
+	assert.deepStrictEqual(sources.filter(shownEmpty), controls.flatMap(forms), 'the game shows every control form as nothing, and no zero width one');
+	const wrong = [];
+	for (const source of sources) {
+		out.length = 0;
+		await feed(client, [bounced(['DeathLink'], { ...WHOLE.DeathLink, source }), bounced(['TrapLink'], { ...WHOLE.TrapLink, source })]);
+		const expected = shownEmpty(source) ? [] : [['death', source], ['traplink', source]];
+		if (JSON.stringify(out) !== JSON.stringify(expected)) wrong.push(codes(source));
+	}
+	assert.deepStrictEqual(wrong, [], 'the code points of each source the client and the game read differently');
+});
+
+test('a broken link packet the room routes to two of a person\'s slots comes out of neither, and a whole one after it comes out of both', async (t) => {
+	const server = await serve(t, { slots: [{ name: SLOT, game: contracts.GAME }, { name: 'Watcher', game: 'ChecksFinder' }, { name: 'ZackTwo', game: contracts.GAME }] });
+	const out = { [SLOT]: [], ZackTwo: [] };
+	const clients = Object.keys(out).map((slot) => {
+		const client = new ApMediaClient({ target: server.target, slot, label: slot, linkTags: () => ['DeathLink', 'TrapLink'] });
+		t.after(() => client.stop());
+		client.on('death', (death) => out[slot].push(['death', death]));
+		client.on('traplink', (trap) => out[slot].push(['traplink', trap]));
+		client.start();
+		return client;
+	});
+	await waitFor(() => clients.every((client) => client.isReady), 'both connections');
+	for (const [tag, data] of Object.entries(WHOLE)) {
+		for (const [form, broken] of BROKEN) assert.strictEqual(server.bounce({ tags: [tag], data: broken(data) }), 2, `a ${tag} with ${form}`);
+	}
+	server.bounce({ tags: ['DeathLink'], data: { ...WHOLE.DeathLink, source: 'Bob', cause: 'Bob fell in a pit' } });
+	server.bounce({ tags: ['TrapLink'], data: { ...WHOLE.TrapLink, source: 'Bob' } });
+	const fromBob = (slot) => out[slot].filter(([, event]) => event.source === 'Bob').length;
+	await waitFor(() => fromBob(SLOT) === 2 && fromBob('ZackTwo') === 2, 'the whole ones at both slots');
+	for (const slot of Object.keys(out)) {
+		assert.deepStrictEqual(out[slot], [
+			['death', { time: 1765224000.5, source: 'Bob', cause: 'Bob fell in a pit' }],
+			['traplink', { time: 1765224000.5, source: 'Bob', trapName: 'Stun Trap' }],
+		], slot);
+	}
+});
+
+test('sendTrapLink sends TrapLink\'s Bounce as the slot; without the tag or a connection it sends nothing', async () => {
+	let wanted = ['TrapLink'];
+	const { client } = offline({ linkTags: () => wanted, now: () => NOW });
+	assert.strictEqual(client.sendTrapLink('Freeze Trap'), false, 'not connected');
+	const frames = live(client);
+	assert.strictEqual(client.sendTrapLink('Freeze Trap'), true);
+	assert.deepStrictEqual(frames, [[{ cmd: 'Bounce', tags: ['TrapLink'], data: { time: NOW / 1000, source: SLOT, trap_name: 'Freeze Trap' } }]]);
+	wanted = ['DeathLink'];
+	assert.strictEqual(client.sendTrapLink('Paralyze Trap'), false);
+	assert.strictEqual(frames.length, 1);
+	client.socket = null;
+});
+
+test('the stand-in room routes a Bounce as MultiServer does: by team, then any of games, tags and slots, the sender and NoText clients included', async (t) => {
+	const server = await serve(t, { slots: [{ name: SLOT, game: contracts.GAME }, { name: 'Watcher', game: 'ChecksFinder' }, { name: 'Linker', game: 'Super Mario World' }] });
+	const { client } = connect(t, server, { linkTags: () => ['DeathLink'] });
+	const deaths = [];
+	client.on('death', (death) => deaths.push(death));
+	await waitFor(() => client.isReady, 'the connection');
+	const watcher = await connectRaw(server.port, { name: 'Watcher', game: 'ChecksFinder' });
+	t.after(() => watcher.close());
+	const linker = await connectRaw(server.port, { name: 'Linker', game: 'Super Mario World', tags: ['AP', 'DeathLink', 'TrapLink'] });
+	t.after(() => linker.close());
+	const got = (raw) => raw.packets.filter((packet) => packet.cmd === 'Bounced');
+
+	const death = { time: 1765224000.75, source: 'Linker', cause: 'Linker fell in a pit', extra: { kept: [1, 'two'] } };
+	linker.socket.send(JSON.stringify([{ cmd: 'Bounce', tags: ['DeathLink'], data: death }]));
+	await waitFor(() => deaths.length === 1 && got(linker).length === 1, 'the bounce at both DeathLink clients');
+	assert.deepStrictEqual(got(linker), [{ cmd: 'Bounced', tags: ['DeathLink'], data: death }], 'the sender too, its data as it came');
+	assert.deepStrictEqual(deaths, [{ time: death.time, source: 'Linker', cause: 'Linker fell in a pit' }], 'the NoText game client too');
+
+	assert.strictEqual(server.bounce({ tags: ['TrapLink'], data: { trap_name: 'Stun Trap' } }), 1, 'the one client carrying TrapLink');
+	assert.strictEqual(server.bounce({ games: ['ChecksFinder'], data: { n: 2 } }), 1, 'the one client of that game');
+	assert.strictEqual(server.bounce({ slots: [PLEX] }), 1, 'the one client of that slot, as a stock client\'s keep-alive');
+	assert.strictEqual(server.bounce({ games: ['Nothing'], tags: ['DeathLink'], data: { n: 4 } }), 2, 'any condition met is enough');
+	assert.strictEqual(server.bounce({ data: { n: 5 } }), 0, 'no condition: nobody');
+	await waitFor(() => got(watcher).length === 1 && got(linker).length === 3, 'the bounces');
+	assert.deepStrictEqual(got(watcher), [{ cmd: 'Bounced', games: ['ChecksFinder'], data: { n: 2 } }]);
+	assert.deepStrictEqual(got(linker).slice(1).map((packet) => packet.data), [{ trap_name: 'Stun Trap' }, { n: 4 }]);
+	const own = server.clientsOn(PLEX)[0].id;
+	assert.deepStrictEqual(server.frames.filter((frame) => frame.to === own).flatMap((frame) => frame.packets).filter((packet) => packet.cmd === 'Bounced').map((packet) => packet.data || packet.slots),
+		[death, [PLEX], { n: 4 }]);
+});
+
+test('the stand-in room\'s ConnectUpdate recomputes NoText and the tracker rule, and prints nothing for the same set', async (t) => {
+	const server = await serve(t, { locations: { 2: [loc(7)] } });
+	const raw = await connectRaw(server.port, { name: 'Watcher', game: 'ChecksFinder', tags: ['AP', 'NoText'] });
+	t.after(() => raw.close());
+	raw.socket.send(JSON.stringify([{ cmd: 'ConnectUpdate', tags: ['NoText', 'AP'] }]));
+	raw.socket.send(JSON.stringify([{ cmd: 'ConnectUpdate', tags: ['AP', 'Tracker'] }]));
+	raw.socket.send(JSON.stringify([{ cmd: 'ConnectUpdate', tags: ['Tracker', 'AP'] }]));
+	raw.socket.send(JSON.stringify([{ cmd: 'LocationChecks', locations: [loc(7)] }]));
+	await waitFor(() => raw.packets.some((packet) => packet.cmd === 'InvalidPacket'), 'the refusal');
+	assert.deepStrictEqual(raw.packets.filter((packet) => packet.type === 'TagsChanged').map((packet) => packet.data[0].text),
+		["Watcher (Team #1) has changed tags from ['NoText', 'AP'] to ['AP', 'Tracker']."], 'one print, for the change of set, which its NoText no longer kept from it');
+	assert.strictEqual(raw.packets.find((packet) => packet.cmd === 'InvalidPacket').text, "Trackers can't register new Location Checks");
+	assert.strictEqual(server.checkedOf(2).size, 0);
 });

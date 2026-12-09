@@ -3,6 +3,11 @@
 // Data only: the game keeps each slot's setting, checks a switch's needs before an on and starts its
 // side effect, and the command reads the names here. A typed name is compared through switchWord,
 // so `skip-intro` names `intro`.
+//
+// The four link switches (wave 4) take a seed's own value from world 0.5.0's YAML options, through
+// index.links; an older seed has none, so they read their default until the player sets them. The
+// seed counts for Plex control and Plex stops only on the bot owner's own binding: the host builds
+// the seed, and a YAML must never reach a friend's Plex player.
 
 const ON_OFF = new Map([
 	['on', true], ['true', true], ['yes', true], ['1', true],
@@ -28,6 +33,16 @@ function onOffOf(value) {
 	if (typeof value !== 'string') return null;
 	const on = ON_OFF.get(value.trim().toLowerCase());
 	return on === undefined ? null : on;
+}
+
+/** index.links when the seed set any link option, else null (an older seed, or no index). */
+function seedLinks(index) {
+	return index && typeof index === 'object' && index.links && index.links.present === true ? index.links : null;
+}
+
+function sentences(list) {
+	const out = list.filter(Boolean);
+	return out.length ? out.join(' ') : null;
 }
 
 function spec(fields) {
@@ -83,6 +98,83 @@ const SWITCHES = Object.freeze([
 			ownerToken: 'Plex playlists need `homeOwnerToken` in config/plex.js.',
 		},
 	}),
+	spec({
+		name: 'deathlink',
+		aliases: ['death', 'dl'],
+		label: 'DeathLink',
+		short: 'Stopping a movie, episode or song of your list early sends a death; a death from the room makes the bot leave voice and stops what you play.',
+		help: 'Stopping a movie or episode before its end, and not picking it up again within the grace (10 minutes unless the YAML set another), sends a death to the room\'s DeathLink games. So does a song of an album or playlist part you have open and not finished that someone skips or stops in the bot\'s voice channel while you listen there, or the bot being disconnected from that channel, unless the song was paused at the time or 85% of it had played. The bot\'s own skips, a song that fails, the end of the queue and audiobooks never send one, nor does a title paused when it ends, and you send at most one every 5 minutes. A death from the room makes the bot leave the voice channel you listen in, its queue cleared (an audiobook there stops with its place kept), and reaches your Plex stream of a title on your list: with `stops` on it stops, with only `control` on it pauses and stays paused. After one does, the deaths of the next 10 minutes pass you by.',
+		onText: (slot) => `DeathLink is on for ${code(slot)}.`,
+		offText: (slot) => `DeathLink is off for ${code(slot)}.`,
+		warn: (index, cfg) => {
+			const c = cfg || {};
+			return sentences([
+				c.apMediaTraps === false ? 'Traps are off on this server, so a death from the room stops nothing for now.' : null,
+				c.apMediaTraps !== false && c.apMediaVoiceTraps === false ? 'Voice traps are off on this server, so a death from the room leaves the bot\'s voice alone for now.' : null,
+				c.apMediaVoiceCredit === false ? 'The bot\'s voice counts for nothing on this server, so a song skipped there sends no death.' : null,
+			]);
+		},
+		seed: (index) => {
+			const links = seedLinks(index);
+			return links ? links.deathLink === true : undefined;
+		},
+	}),
+	spec({
+		name: 'traplink',
+		aliases: ['tl'],
+		label: 'TrapLink',
+		short: 'Your traps go out to TrapLink games, and theirs come in as Plex Media traps.',
+		help: 'Your traps also go out to the room\'s TrapLink games, and theirs come in as Plex Media traps, at most one every 5 minutes: a freeze trap comes in as Buffering, which holds the checks of your next credit for 15 minutes (up to an hour as more arrive), and the others as traps that act on what you play, three waiting at once. Rights Expired never comes in.',
+		onText: (slot) => `TrapLink is on for ${code(slot)}.`,
+		offText: (slot) => `TrapLink is off for ${code(slot)}.`,
+		warn: (index, cfg) => {
+			const c = cfg || {};
+			if (c.apMediaTraps === false) return 'Traps are off on this server, so no trap goes out or comes in for now.';
+			if (c.apMediaVoiceTraps === false) return 'Voice traps are off on this server, so only Buffering and Rights Expired go out, and only a freeze trap comes in, as Buffering, for now.';
+			return null;
+		},
+		seed: (index) => {
+			const links = seedLinks(index);
+			return links ? links.trapLink === true : undefined;
+		},
+	}),
+	spec({
+		name: 'control',
+		aliases: ['plexcontrol'],
+		label: 'Plex control',
+		short: 'Traps may pause your Plex player or move it back.',
+		help: 'On Plex HTPC, Plex for Roku, Plex for Xbox and the LG and Samsung TV apps on the server\'s network, Commercial Break and Intermission pause your Plex player while it plays a title on your list, Rewind goes back 5 minutes and Shuffle Mode jumps back to a random earlier point. Other Plex apps take no remote control, so those traps act on the bot\'s voice and audiobooks instead. A title on your list playing on your Plex account counts as yours.',
+		onText: (slot) => `Plex control is on for ${code(slot)}.`,
+		offText: (slot) => `Plex control is off for ${code(slot)}.`,
+		warn: (index, cfg) => {
+			const c = cfg || {};
+			return sentences([
+				c.apMediaPlexControl === false ? 'The owner has it off for this server (`apMediaPlexControl`), so nothing reaches your Plex player for now.' : null,
+				c.apMediaVoiceTraps === false ? 'Voice traps are off on this server, so no trap reaches your Plex player for now.' : null,
+			]);
+		},
+		seed: (index, binding) => {
+			const links = seedLinks(index);
+			return links && binding && binding.owner === true ? links.plexControl !== 'off' : undefined;
+		},
+		needs: { ownerToken: true },
+		gate: { ownerToken: 'Plex control needs `homeOwnerToken` in config/plex.js.' },
+	}),
+	spec({
+		name: 'stops',
+		aliases: ['plexstops'],
+		label: 'Plex stops',
+		short: 'Rights Expired and DeathLink deaths may stop your Plex stream.',
+		help: 'Rights Expired stops your Plex stream of the title it takes, and a DeathLink death stops your Plex stream of a title on your list, on most Plex apps (Plexamp and the Android apps may not take it); the reason shows on the screen. A title on your list playing on your Plex account counts as yours.',
+		onText: (slot) => `Plex stops are on for ${code(slot)}.`,
+		offText: (slot) => `Plex stops are off for ${code(slot)}.`,
+		seed: (index, binding) => {
+			const links = seedLinks(index);
+			return links && binding && binding.owner === true ? links.plexControl === 'also_stop' : undefined;
+		},
+		needs: { ownerToken: true },
+		gate: { ownerToken: 'Plex control needs `homeOwnerToken` in config/plex.js.' },
+	}),
 ]);
 
 /** The switch a typed name or alias names, or null. */
@@ -101,13 +193,15 @@ function names() {
  * A switch's value for one slot. stored is the slot's switches ({name: boolean}) or the stored
  * boolean itself: an explicit setting wins, then the seed's own value when the index is known and
  * gives one, then off.
+ * @param {object} [binding] the slot's binding as the game hands it, with `owner` true for the bot
+ *   owner's own: Plex control and Plex stops take the seed's value only then
  */
-function effective(spec, stored, index) {
+function effective(spec, stored, index, binding = null) {
 	const set = typeof stored === 'boolean' ? stored
 		: stored && typeof stored === 'object' ? stored[spec.name] : undefined;
 	if (typeof set === 'boolean') return { on: set, from: 'switch' };
 	if (index && typeof index === 'object' && typeof spec.seed === 'function') {
-		const seeded = spec.seed(index);
+		const seeded = spec.seed(index, binding);
 		if (typeof seeded === 'boolean') return { on: seeded, from: 'seed' };
 	}
 	return { on: false, from: 'default' };

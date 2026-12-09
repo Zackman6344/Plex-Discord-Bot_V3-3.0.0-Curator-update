@@ -24,7 +24,8 @@ module.exports = {
         return;
       }
       bot.songQueue = []; // removes all songs from queue
-      bot.stop(); // stop dispatcher from playing audio
+      // A person's stop: the Plex Media game may send a DeathLink death for the song it cut short.
+      bot.stop('stop');
 
       var embedObj = {
           color: 10813448,

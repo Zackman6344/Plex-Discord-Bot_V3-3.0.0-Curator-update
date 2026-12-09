@@ -4,7 +4,9 @@
 //
 // helpers/apMediaGame.js owns everything about a trap except its effect: arming, the 12 h fizzle,
 // persistence and the announcements. It asks listening(userId) whether the slot's person hears the
-// bot right now and apply() runs the effect. Nothing here reads or writes the game's store.
+// bot right now and apply() runs the effect. For a DeathLink death the slot received, death(userId)
+// makes the bot leave the voice channel that person hears it in. Nothing here reads or writes the
+// game's store.
 //
 // Rules every effect keeps:
 // - One effect at a time per guild, and none on music while Hitster holds the guild's voice or the
@@ -70,7 +72,12 @@ const LINE = Object.freeze({
 	bookShuffleStart: 'a book has nothing to shuffle, so it goes back to the start',
 	slow: '0.75x for 10 minutes',
 	alreadySlow: 'already at 0.75x, so the book pauses for 30 seconds',
+	deathSong: 'the bot left voice, its queue cleared',
+	deathBook: 'the audiobook stopped, its place kept, and the bot left voice',
 });
+
+// A received death stops a book in any of these, as !stop does.
+const DEATH_BOOK_STATES = new Set(['starting', 'playing', 'paused']);
 
 const END_LINE = Object.freeze({
 	musicDone: 'the music plays again',
@@ -295,6 +302,13 @@ function createTrapRunner(opts = {}) {
 		}
 		if (!ids.map(String).includes(uid)) return null;
 		return { where: 'music', guildId: String(guild.id), channelId: String(channel.id) };
+	}
+
+	// As Bot.voiceListeners reads the guild's voice cache: in that channel and not deafened.
+	function hearsIn(guild, channelId, uid) {
+		const cache = guild && guild.voiceStates && guild.voiceStates.cache;
+		const vs = channelId && cache && typeof cache.get === 'function' ? cache.get(uid) : null;
+		return !!vs && vs.channelId === channelId && !(vs.deaf || vs.selfDeaf || vs.serverDeaf);
 	}
 
 	// --- the guild lock -----------------------------------------------------------------------
@@ -612,9 +626,11 @@ function createTrapRunner(opts = {}) {
 		return s.member && memberIdOf(s.member) === String(s.userId) ? s.member : { id: String(s.userId) };
 	}
 
-	function control(d, s, action, arg) {
+	// opts reaches the engine's handlers: a stop without a reason is 'explicit', which starts the
+	// music queued behind the book.
+	function control(d, s, action, arg, opts) {
 		try {
-			return d.controlSession(s, actorOf(s), action, arg) || { ok: false, code: 'error' };
+			return d.controlSession(s, actorOf(s), action, arg, opts) || { ok: false, code: 'error' };
 		} catch (err) {
 			log().warn(`Plex Media: a trap could not ${action} the book:`, why(err));
 			return { ok: false, code: 'error' };
@@ -839,6 +855,51 @@ function createTrapRunner(opts = {}) {
 	}
 
 	/**
+	 * A DeathLink death received for this person: the bot leaves the voice channel they hear it in,
+	 * playing, paused or still loading, the way !stop leaves it. An audiobook there, whoever's, stops
+	 * with its place kept; music loses its queue and its player is stopped. No guild lock holds it
+	 * back: a trap's pause in force there ends as stopped, and a waiting clip goes with the queue.
+	 * @returns {{applied: true, where: 'music'|'book', line: string}|{applied: false, reason: 'off'|'absent'|'busy'}}
+	 *   busy: Hitster holds the voice, or the book refused the stop
+	 */
+	function death(userId) {
+		if (!enabled()) return refused('off');
+		const uid = String(userId ?? '');
+		if (!uid) return refused('absent');
+		const d = books();
+		const s = d && typeof d.sessions === 'function' && typeof d.controlSession === 'function'
+			? d.sessions().find((x) => x && DEATH_BOOK_STATES.has(x.state) && hearsIn(x.guild, x.voiceChannelId, uid)) || null
+			: null;
+		const b = bot();
+		if (s) {
+			// generic, as !stop ends a book: the music queued behind it must not start.
+			const r = control(d, s, 'stop', undefined, { reason: 'generic' });
+			if (!r.ok) return controlRefused(r);
+			if (b) b.songQueue = [];
+			log().info(`Plex Media: a DeathLink death stopped the audiobook ${uid} hears.`);
+			return { applied: true, where: 'book', line: LINE.deathBook };
+		}
+		const channel = b && b.voiceChannel;
+		const guild = channel && channel.guild;
+		if (!guild || typeof b.voiceListeners !== 'function') return refused('absent');
+		// !stop's gate: a first track still joining or downloading has its channel but not isPlaying.
+		if (!b.isPlaying && !(Array.isArray(b.songQueue) && b.songQueue.length > 0)) return refused('absent');
+		let ids = [];
+		try {
+			ids = b.voiceListeners(guild, channel.id) || [];
+		} catch (_) {
+			return refused('absent');
+		}
+		if (!ids.map(String).includes(uid)) return refused('absent');
+		if (claimed(String(guild.id), [])) return refused('busy');
+		b.songQueue = [];
+		// No cause, so the stopped song's Idle sends no death back out.
+		b.stop();
+		log().info(`Plex Media: a DeathLink death made the bot leave the voice channel ${uid} listens in.`);
+		return { applied: true, where: 'music', line: LINE.deathSong };
+	}
+
+	/**
 	 * End this person's running effect at once (Remote Control): lift a trap's pause, take a clip
 	 * that has not played off the queue (skip one that is playing), put a Slow Motion speed back.
 	 * @returns {Promise<boolean>} whether anything was still in force
@@ -904,7 +965,7 @@ function createTrapRunner(opts = {}) {
 		restores.clear();
 	}
 
-	return { listening, apply, end, restore, stop };
+	return { listening, apply, death, end, restore, stop };
 }
 
 module.exports = { createTrapRunner, VOICE_TRAPS, CLIP_TITLE, CLIP_ARTIST };
