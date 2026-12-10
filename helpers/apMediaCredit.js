@@ -17,6 +17,10 @@
 // One ratingKey can sit in several entries (a playlist track that is also on a listed album), and an
 // album position can have twin copies on other drives (`alt`), so lookups return arrays and one play
 // credits every entry that holds it.
+//
+// World 0.4.1's Book Progress opens an audiobook in stages. Each checkpoint's stage is read from its
+// slot_data row and never worked out from the book's length, so the bot opens exactly what the
+// world's rules put in logic.
 
 const contracts = require('./apMediaContracts.js');
 
@@ -130,7 +134,9 @@ function buildDerived(entry) {
 		const minute = Number(pair[0]);
 		const id = idOf(pair[1]);
 		if (!Number.isFinite(minute) || minute <= 0 || id === null) continue;
-		checkpoints.push({ minute, atMs: minute * MS_PER_MINUTE, id });
+		const cp = { minute, atMs: minute * MS_PER_MINUTE, id };
+		if (Number.isSafeInteger(pair[2]) && pair[2] >= 1) cp.stage = pair[2];
+		checkpoints.push(cp);
 	}
 	checkpoints.sort((a, b) => a.atMs - b.atMs);
 	const role = SUB_ROLE[kind] || null;
@@ -275,6 +281,39 @@ function snackBarOf(value) {
 	return trades === null || price === null ? null : { trades, price };
 }
 
+// book_progress_stages' range in world 0.4.1, kept here so this reader works before the contracts list it.
+const STAGES_MIN = 2;
+const STAGES_MAX = 20;
+
+/**
+ * slot_data's book_progress (world 0.4.1) as `{stages, item, known, why}`, or null for a seed without
+ * one. known is true only for a stage count in the option's range and an item id the seed uses for
+ * nothing else: a block read wrong would open stages the seed has not, so one that fails keeps every
+ * audiobook check past the first stage banked, and why names the first part that failed.
+ * @param {*} value slot_data's book_progress
+ * @param {object} items itemIds()
+ * @param {Set<number>} unitIds every unit id the seed names
+ * @param {(value: *) => string} quote the value as a refusal quotes it
+ */
+function bookProgressOf(value, items, unitIds, quote) {
+	if (value === undefined || value === null) return null;
+	const block = objectOf(value) || {};
+	const { stages, item } = block;
+	const goodStages = Number.isSafeInteger(stages) && stages >= STAGES_MIN && stages <= STAGES_MAX;
+	const otherId = (id) => id === items.wildTicket || items.snacks.has(id) || id === items.fastForward
+		|| id === items.remoteControl || items.traps.has(id) || unitIds.has(id);
+	const goodItem = Number.isSafeInteger(item) && item > 0 && !otherId(item);
+	let why = null;
+	if (!goodStages) why = `stages ${quote(stages)}`;
+	else if (!goodItem) why = `item ${quote(item)}`;
+	return {
+		stages: Number.isSafeInteger(stages) ? stages : null,
+		item: Number.isSafeInteger(item) && item > 0 ? item : null,
+		known: why === null,
+		why,
+	};
+}
+
 /** slot_data's pool (what the slot's own items are), or null for a seed without one. */
 function poolOf(value) {
 	const pool = objectOf(value);
@@ -382,7 +421,8 @@ function indexSlot(slotData) {
 		});
 	}
 
-	const items = slotData.items || {};
+	const items = itemIds(slotData.items || {});
+	const unitIds = new Set([...units.keys(), ...byUnit.keys()]);
 	const timer = slotData.timesanity || {};
 	const goalPercent = Number(slotData.goal_percent) || contracts.OPTIONS.goal_percent.default;
 	const statedGoal = Number(slotData.goal_count);
@@ -404,7 +444,7 @@ function indexSlot(slotData) {
 		byLocation,
 		byUnit,
 		units,
-		items: itemIds(items),
+		items,
 		snackBar: snackBarOf(slotData.snack_bar),
 		pool: poolOf(slotData.pool),
 		goalCount,
@@ -425,6 +465,7 @@ function indexSlot(slotData) {
 		createdAtMs: secondsToMs(slotData.created_at),
 		label: String(slotData.label ?? ''),
 		links: linksOf(slotData),
+		bookProgress: bookProgressOf(slotData.book_progress, items, unitIds, quote),
 	};
 }
 
@@ -779,6 +820,44 @@ function redeemKeys(index, entry, counts, redeemed) {
 		.map((e) => contracts.entryKey(e));
 }
 
+/**
+ * The stage one location of an entry is in (world 0.4.1's Book Progress): 1 in a seed without a
+ * block and for anything but a book; for a book its checkpoint's stage as slot_data gives it, and the
+ * finish, or a checkpoint whose stage is missing or past the last, in the last. While the block is
+ * not known only a checkpoint slot_data puts in stage 1 is in a stage this bot can open.
+ * @param {object} index indexSlot()
+ * @param {object} entry
+ * @param {number|string} id one of the entry's location ids
+ * @returns {number} a stage from 1, or Infinity
+ */
+function stageOf(index, entry, id) {
+	const bp = index && index.bookProgress;
+	if (!bp || !entry || typeof entry !== 'object' || entry.k !== 'book') return 1;
+	const n = Number(id);
+	const cp = derive(entry).checkpoints.find((c) => c.id === n);
+	if (!bp.known) return cp && cp.stage === 1 ? 1 : Infinity;
+	return cp && cp.stage <= bp.stages ? cp.stage : bp.stages;
+}
+
+/**
+ * The last stage open now: one more than the Book Progress received, up to the last; 1 while the
+ * block is not known, and in a seed without one.
+ * @param {object} index indexSlot()
+ * @param {Map<number, number>|{units: Map<number, number>}|null} counts unitCounts() or its `units`
+ */
+function openStage(index, counts) {
+	const bp = index && index.bookProgress;
+	if (!bp || !bp.known) return 1;
+	const map = countsMap(counts);
+	const have = map ? Number(map.get(bp.item)) || 0 : 0;
+	return Math.min(bp.stages, 1 + have);
+}
+
+/** Whether one location of an entry can be sent now: the entry is open and the location's stage is too. */
+function idOpen(index, entry, id, counts, redeemed) {
+	return isUnlocked(entry, counts, redeemed) && stageOf(index, entry, id) <= openStage(index, counts);
+}
+
 function idSet(checked) {
 	if (checked instanceof Set) return checked;
 	const set = new Set();
@@ -930,6 +1009,9 @@ module.exports = {
 	unitCounts,
 	isUnlocked,
 	redeemKeys,
+	stageOf,
+	openStage,
+	idOpen,
 	entryDone,
 	progress,
 	entryStatus,

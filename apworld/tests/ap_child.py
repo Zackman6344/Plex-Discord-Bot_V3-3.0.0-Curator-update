@@ -3,8 +3,11 @@
 #
 #   regen  <root> <players> <out> <result> <seed>   generate the folder's YAMLs again (test_generate.py
 #                                                  sets another PYTHONHASHSEED) and record the digest
-#   worker <root> <players> <zip> <result>          rebuild the seed with scripts/ap-logic-worker.py,
-#                                                  put generation's placements back and self-check
+#   worker <root> <players> <zip> <result> [<received>]
+#                                                  rebuild the seed with scripts/ap-logic-worker.py,
+#                                                  put generation's placements back and self-check;
+#                                                  with a received JSON file ({slot: [[item, location,
+#                                                  flags]]}) answer every slot against it too
 #   select <root> <players> <zip> <result>          let the worker's select_players pick the seed's
 #                                                  yamls out of <players> as if it were the Players
 #                                                  folder (!ap next without --players-dir); no rebuild
@@ -67,7 +70,7 @@ def select(root, players, zip_path, result):
 	write(result, {"kept": sorted(os.listdir(chosen)) if chosen else None})
 
 
-def worker(root, players, zip_path, result):
+def worker(root, players, zip_path, result, received=None):
 	module = load_worker(root)
 	multidata = module.read_multidata(zip_path)
 	seed = module.seed_from_spoiler(zip_path)
@@ -75,15 +78,23 @@ def worker(root, players, zip_path, result):
 	injected = module.inject_placements(multiworld, multidata)
 	logic = module.Logic(multiworld, multidata)
 	logic.self_check(multidata)
-	answers = logic.answer_all({"slots": [{"slot": p, "checked": []} for p in multiworld.player_ids], "received": {}},
-	                           "not checked")
-	write(result, {
+	slots = [{"slot": p, "checked": []} for p in multiworld.player_ids]
+
+	def answered(items):
+		return [{"slot": a.get("slot"), "verified": a.get("verified"), "open": a.get("open"),
+		         "now": len(a.get("locations") or []), "ids": [entry[0] for entry in a.get("locations") or []],
+		         "error": a.get("error")} for a in logic.answer_all({"slots": slots, "received": items}, "not checked")]
+
+	out = {
 		"games": {str(p): multiworld.game[p] for p in multiworld.player_ids},
 		"verified": {str(p): list(logic.verified.get(p, (False, "not checked"))) for p in multiworld.player_ids},
 		"injected": injected,
-		"answers": [{"slot": a.get("slot"), "verified": a.get("verified"), "open": a.get("open"),
-		             "now": len(a.get("locations") or []), "error": a.get("error")} for a in answers],
-	})
+		"answers": answered({}),
+	}
+	if received:
+		with open(received, encoding="utf-8") as handle:
+			out["received"] = answered(json.load(handle))
+	write(result, out)
 
 
 def main(argv):
@@ -92,7 +103,7 @@ def main(argv):
 	if mode == "regen":
 		regen(*argv[1:6])
 	elif mode == "worker":
-		worker(*argv[1:5])
+		worker(*argv[1:6])
 	elif mode == "select":
 		select(*argv[1:5])
 	else:

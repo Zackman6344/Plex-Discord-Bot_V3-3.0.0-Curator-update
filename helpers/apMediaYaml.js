@@ -27,12 +27,13 @@ const contracts = require('./apMediaContracts.js');
 const { planSlot, resolveOptions } = require('./apMediaPlan.js');
 
 const PARAMS = new Set([
-	'name', 'label', 'preset', 'movies', 'shows', 'albums', 'books', 'maxEpisodes', 'unwatched',
+	'name', 'label', 'preset', 'movies', 'shows', 'albums', 'books', 'maxEpisodes', 'booksPerSeries', 'unwatched',
 	'genre', 'years', 'collection', 'playlist', 'titles', 'timeMovies', 'timeEpisodes', 'timeAlbums',
 	'timeBooks', 'goalPercent', 'episodesPerUnlock', 'tvUnlock', 'startingUnlocks', 'wildTickets',
 	'strict', 'lockedWatches', 'checkpointItems', 'snackVariety', 'fastForwards', 'remoteControls', 'snackBarTrades',
 	'snackBarPrice', 'trapPercentage', 'bufferingWeight', 'rightsExpiredWeight', 'commercialBreakWeight',
-	'shuffleModeWeight', 'rewindWeight', 'intermissionWeight', 'slowMotionWeight', 'songsPerUnlock', 'accountId', 'discordUserId',
+	'shuffleModeWeight', 'rewindWeight', 'intermissionWeight', 'slowMotionWeight', 'songsPerUnlock', 'bookSeriesOrder', 'bookProgress', 'bookStages',
+	'accountId', 'discordUserId',
 	'passthrough', 'asWritten', 'plando',
 ]);
 const NO_PRESET = 'none';
@@ -55,6 +56,7 @@ const LIST_PARAMS = Object.freeze({
 	list_unwatched: 'unwatched',
 	list_max_episodes: 'maxEpisodes',
 	list_label: 'label',
+	list_books_per_series: 'booksPerSeries',
 });
 // Keys under "Plex Media:" that the bot always writes itself, so a copied setting never replaces them.
 const BOT_WRITTEN = new Set([...Object.keys(contracts.LIST_OPTIONS), 'entries', 'list_info']);
@@ -85,6 +87,9 @@ const OPTION_PARAMS = Object.freeze({
 	intermissionWeight: 'intermission_weight',
 	slowMotionWeight: 'slow_motion_weight',
 	songsPerUnlock: 'songs_per_unlock',
+	bookSeriesOrder: 'book_series_order',
+	bookProgress: 'book_progress',
+	bookStages: 'book_progress_stages',
 });
 const OPTION_KEYS = Object.freeze(Object.fromEntries(Object.entries(OPTION_PARAMS).map(([param, key]) => [key, param])));
 // The world's NamedRanges whose 0 is named off (OffRange in apworld/plex_media/options.py); the
@@ -103,7 +108,7 @@ const ENTRY_ORDER = Object.freeze({
 	episode: ['k', 'id', 'rk', 'g', 'sh', 'sid', 'srk', 'sn', 'en', 't', 'd'],
 	album: ['k', 'id', 'rk', 'g', 'ar', 't', 'y', 'd', 'tr', 'alt'],
 	mix: ['k', 'id', 'pl', 'part', 't', 'd', 'tr'],
-	book: ['k', 'id', 'w', 't', 'au', 'd', 'pa'],
+	book: ['k', 'id', 'w', 't', 'au', 'se', 'sq', 'd', 'pa'],
 });
 const KIND_WORDS = Object.freeze({
 	movie: ['movie', 'movies'],
@@ -112,6 +117,7 @@ const KIND_WORDS = Object.freeze({
 	mix: ['playlist part', 'playlist parts'],
 	book: ['book', 'books'],
 });
+const PROGRESS_WORDS = Object.freeze(['Book Progress', 'Book Progress']);
 const PLEX_TYPE = Object.freeze({ movie: 1, show: 2, album: 9 });
 const MAX_TITLES = 50;
 const MAX_TEXT = 200;
@@ -223,7 +229,7 @@ function yearsParam(raw, name = 'years') {
 	return { from, to };
 }
 
-const TITLE_PREFIX = /^(movie|show|album|book)\s*:\s*/i;
+const TITLE_PREFIX = /^(movie|show|album|book|series)\s*:\s*/i;
 const SEASON_RANGE = /\s+s(\d{1,3})(?:\s*-\s*s?(\d{1,3}))?\s*$/i;
 const TITLE_YEAR = /\s*\((\d{4})\)\s*$/;
 
@@ -247,7 +253,7 @@ function parseTitle(raw, name = 'titles') {
 			text = text.slice(0, s.index).trim();
 		}
 	}
-	if (kind !== 'show' && kind !== 'book') {
+	if (kind !== 'show' && kind !== 'book' && kind !== 'series') {
 		const y = TITLE_YEAR.exec(text);
 		if (y) {
 			year = Number(y[1]);
@@ -786,6 +792,8 @@ function validateParams(params) {
 
 	const ep = contracts.COUNT_RANGES.maxEpisodes;
 	p.maxEpisodes = given(params.maxEpisodes) ? intParam('maxEpisodes', params.maxEpisodes, ep.min, ep.max) : ep.default;
+	const series = contracts.COUNT_RANGES.booksPerSeries;
+	p.booksPerSeries = given(params.booksPerSeries) ? intParam('booksPerSeries', params.booksPerSeries, series.min, series.max) : series.default;
 	p.unwatched = given(params.unwatched) ? boolParam('unwatched', params.unwatched) : true;
 	p.genre = given(params.genre) ? textParam('genre', params.genre, 60) : null;
 	p.years = given(params.years) ? yearsParam(params.years) : null;
@@ -812,6 +820,7 @@ function validateParams(params) {
 		list_max_episodes: p.maxEpisodes,
 		// Empty means "<name>'s list", so a copy of the file under another name gets its own label.
 		list_label: given(params.label) ? p.label : '',
+		list_books_per_series: p.booksPerSeries,
 	};
 	// A count the preset gives is written as preset, so the file follows another preset given with it later.
 	for (const key of COUNT_KEYS) p.list[`list_${key}`] = p.counts[key] === (base[key] || 0) ? 'preset' : p.counts[key];
@@ -894,6 +903,11 @@ function shuffle(list, random) {
 	return out;
 }
 
+// One order for catalog ids and titles on every machine, where localeCompare follows the ICU data.
+function textOrder(a, b) {
+	return a < b ? -1 : (a > b ? 1 : 0);
+}
+
 function ms(value) {
 	const n = Math.round(Number(value));
 	return Number.isFinite(n) && n > 0 ? n : 0;
@@ -902,6 +916,17 @@ function ms(value) {
 function yearOf(value) {
 	const n = Number(value);
 	return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * A catalog work's number in its series as the world reads it, or null for none. JSON.stringify writes
+ * a number below 0.000001 in exponent form (5e-7), which PyYAML reads as text, and entries.py then
+ * refuses the entry and with it the whole multiworld.
+ */
+function seriesNumber(value) {
+	if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+	if (value !== 0 && value < 0.000001) return null;
+	return value <= contracts.LIMITS.seriesNumberMax ? value : null;
 }
 
 function plexGuid(guid) {
@@ -967,6 +992,20 @@ function hoursText(hours) {
  */
 function sizeText(n, counts, locations, hours) {
 	return `${plural(n, ['entry', 'entries'])}${n ? ` (${kindPhrase(counts)})` : ''}, ${plural(locations, ['location', 'locations'])}, about ${hoursText(hours)} h`;
+}
+
+/**
+ * What the list starts with, after "starts with" in the file's second line and the reply: "3 open";
+ * with Book Progress "2 open, and 3 audiobooks to stage 1 of 4", or "3 audiobooks open to stage 1
+ * of 4" when nothing else starts open.
+ * @param {number} open the titles open at the start, the audiobooks left out while there are stages
+ * @param {number} [books] the audiobooks open at the start
+ * @param {number} [stages] the stages every audiobook opens in, 0 without Book Progress
+ */
+function startPart(open, books, stages) {
+	if (!(stages > 0)) return `${open} open`;
+	const opened = plural(books, ['audiobook', 'audiobooks']);
+	return open > 0 ? `${open} open, and ${opened} to stage 1 of ${stages}` : `${opened} open to stage 1 of ${stages}`;
 }
 
 function andList(items) {
@@ -1088,7 +1127,7 @@ function renderYaml(doc) {
 	const one = random.length === 1;
 	const lines = [
 		`# ${label}: Plex Media list built ${date} for ${name}`,
-		`# ${sizeText(n, plan.counts, plan.locations, plan.hours)}; starts with ${plan.startOpen} open; goal: finish ${plan.goal_count} of ${n}`,
+		`# ${sizeText(n, plan.counts, plan.locations, plan.hours)}; starts with ${startPart(plan.startOpen, plan.startBooks, plan.stages)}; goal: finish ${plan.goal_count} of ${n}`,
 		...(random.length ? [`# ${andList(random)} ${one ? 'stays' : 'stay'} random until Archipelago rolls ${one ? 'it' : 'them'}: `
 			+ `the line above plans ${one ? 'it' : 'them'} at ${andList(random.map((key) => String(options[key])))}`] : []),
 		`name: ${JSON.stringify(name)}`,
@@ -1163,12 +1202,42 @@ function itemsText(summary) {
 	const traps = Object.entries(contracts.TRAPS).filter(([key]) => summary.traps && summary.traps[key] > 0);
 	const trapCount = traps.reduce((total, [key]) => total + summary.traps[key], 0);
 	const held = [
+		[summary.bookProgress, PROGRESS_WORDS],
 		[summary.fastForwards, ['Fast Forward', 'Fast Forwards']],
 		[summary.remoteControls, ['Remote Control', 'Remote Controls']],
 	].filter(([n]) => n > 0).map(([n, words]) => plural(n, words));
 	if (trapCount) held.push(`${plural(trapCount, ['trap', 'traps'])} (${traps.map(([key, trap]) => `${summary.traps[key]} ${trap.name}`).join(', ')})`);
 	if (summary.snacks > 0) held.push(plural(summary.snacks, ['snack', 'snacks']));
 	return held.length ? `Items: ${held.join(', ')}.` : 'Items: no Fast Forwards, Remote Controls, traps or snacks.';
+}
+
+/** The list holds fewer Book Progress than book_progress_stages asks for, or none. */
+function roomWarning(progress, stages) {
+	if (progress > 0) {
+		return `The list has room for ${plural(progress, PROGRESS_WORDS)}, so its audiobooks open in ${progress + 1} stages, fewer than the ${stages} asked for.`;
+	}
+	return 'The list has no room for a Book Progress, so its audiobooks open whole as they unlock, as with Book Progress off.';
+}
+
+/** n: how many fewer Wild Tickets, Fast Forwards and Remote Controls the list gets than with Book Progress off. */
+function displacedWarning(n) {
+	return `Book Progress takes the place of ${n} of the Wild Tickets, Fast Forwards and Remote Controls the file asks for.`;
+}
+
+function startsOpenWarning(progress) {
+	return `Almost everything starts open: fewer than 2 unlocks${progress > 0 ? ' and Book Progress items' : ''} are left for the multiworld to find.`;
+}
+
+/** The list's own places cannot hold its Book Progress before they open its audiobooks (the plan's progressShort). */
+function ownPlacesWarning(progress) {
+	const one = progress === 1;
+	return `This list cannot hold its own ${plural(progress, PROGRESS_WORDS)} before ${one ? 'it opens' : 'they open'} its audiobooks: `
+		+ `Generate places ${one ? 'it' : 'them'} in other games' worlds, and a seed of this list alone fails to generate.`;
+}
+
+/** After a Book Progress warning judged on the plan at the worst the file's rolls and triggers give. */
+function rollSentence(stages) {
+	return `That is at ${stages} stages with Book Progress on, which a roll or a trigger in your file can give.`;
 }
 
 /**
@@ -1183,21 +1252,59 @@ function playlistText({ title, parts, songs, tracks }) {
 }
 
 /**
- * The reply's first lines, which the command shows as they are: the counts, how each music playlist
- * went on (PLAYLIST_LINES of them, the rest counted), the start and the goal, and what the pool holds.
+ * "`The Expanse`: 4 books in series order from Book 2, one per unlock.", the series in a code span: it
+ * is catalog text. A number is written as the list rows write it, Book 2.5 for a fraction.
+ * @param {{title: string, books: number, from: number, loose: number}} row loose: the list's books of
+ *   the series with no number, each with an unlock of its own
+ */
+function seriesText({ title, books, from, loose }) {
+	const own = loose === 1 ? '; 1 more with no number opens on its own' : (loose > 1 ? `; ${loose} more with no number open on their own` : '');
+	return `${codeSpan(title)}: ${plural(books, ['book', 'books'])} in series order from Book ${from}, one per unlock${own}.`;
+}
+
+/**
+ * The reply's first lines, which the command shows as they are: the counts, how each music playlist and
+ * then each audiobook series went on (PLAYLIST_LINES of them between the two, the rest counted), the
+ * start and the goal, and what the pool holds.
  * @param {object} summary build().summary
  * @returns {string[]}
  */
 function summaryHead(summary) {
 	const cuts = Array.isArray(summary.playlists) ? summary.playlists : [];
-	const rest = cuts.length - PLAYLIST_LINES;
+	const series = Array.isArray(summary.series) ? summary.series : [];
+	const shownCuts = cuts.slice(0, PLAYLIST_LINES);
+	const shownSeries = series.slice(0, PLAYLIST_LINES - shownCuts.length);
+	const rest = [];
+	if (cuts.length > shownCuts.length) rest.push(plural(cuts.length - shownCuts.length, ['more playlist', 'more playlists']));
+	if (series.length > shownSeries.length) rest.push(`${series.length - shownSeries.length} more series`);
 	return [
 		`${sizeText(summary.entries, summary.counts, summary.locations, summary.hours)}.`,
-		...cuts.slice(0, PLAYLIST_LINES).map(playlistText),
-		...(rest > 0 ? [`And ${plural(rest, ['more playlist', 'more playlists'])}.`] : []),
-		`Starts with ${summary.startOpen} open; goal: finish ${summary.goalCount} of ${summary.entries} (about ${hoursText(summary.hoursToGoal)} h).`,
+		...shownCuts.map(playlistText),
+		...shownSeries.map(seriesText),
+		...(rest.length ? [`And ${rest.join(' and ')}.`] : []),
+		`Starts with ${startPart(summary.startOpen, summary.startBooks, summary.stages)}; goal: finish ${summary.goalCount} of ${summary.entries} (about ${hoursText(summary.hoursToGoal)} h).`,
 		itemsText(summary),
 	];
+}
+
+const SERIES_UNIT = 'book-series|';
+
+/**
+ * A row for the reply for each series unit of the plan, which only book_series_order makes: its title
+ * from its first listed book, as the world names the unit, its books, the number of the one it opens
+ * first, and the list's other books of that series, the ones with no number.
+ * @param {object[]} entries the list the plan was made from
+ */
+function seriesRows(entries, plan) {
+	return plan.units.filter((u) => u.key.startsWith(SERIES_UNIT)).map((u) => {
+		const of = (i) => plan.entries[i].unit === u.key;
+		const first = entries.find((_, i) => of(i));
+		const opener = entries.find((_, i) => of(i) && plan.entries[i].step === 1);
+		const key = u.key.slice(SERIES_UNIT.length);
+		const loose = entries.filter((e) => e.k === 'book' && typeof e.se === 'string' && e.se !== '' && !Number.isFinite(e.sq)
+			&& contracts.seriesKey(e.au, e.se) === key).length;
+		return { title: first.se, books: u.steps, from: opener.sq, loose };
+	});
 }
 
 /**
@@ -2498,6 +2605,42 @@ function randomTrapProblem(plan, p) {
 		+ `${plan.F} filler items with no trap to pick, and that stops the whole multiworld from generating. ${fix}`;
 }
 
+/** Whether a Toggle kept random, or set by a trigger, can roll on: random can, and so can a choice that reads as on. */
+function canRollOn(key, value) {
+	const choices = value instanceof Map
+		? [...value].filter(([, weight]) => pyIntWeight(weight) > 0).map(([choice]) => choice)
+		: (Array.isArray(value) ? value : [value]);
+	return choices.some((choice) => {
+		if (choice === 'random') return true;
+		try {
+			return toggleValue(key, choice);
+		} catch (_) {
+			return false;
+		}
+	});
+}
+
+/**
+ * Book Progress at its worst for the room, displaced and own-places warnings, while book_progress or
+ * book_progress_stages is left random in the file or set by a trigger in it: on when any choice can
+ * roll on, and at the most stages any roll or trigger gives, as randomTrapProblem reads a weight. More
+ * stages only ask for more room. Null while both are the file's own.
+ * @returns {{book_progress: boolean, book_progress_stages: number}|null}
+ */
+function progressAtWorst(p) {
+	const kept = new Map(p.passthrough.filter(([key]) => key === 'book_progress' || key === 'book_progress_stages'));
+	const setOn = triggerValues(p.passthrough, 'book_progress');
+	const setStages = triggerValues(p.passthrough, 'book_progress_stages');
+	if (!kept.size && !setOn.length && !setStages.length) return null;
+	const on = p.options.book_progress
+		|| (kept.has('book_progress') && canRollOn('book_progress', kept.get('book_progress')))
+		|| setOn.some((value) => canRollOn('book_progress', value));
+	const highs = setStages.map((value) => highestRoll('book_progress_stages', value));
+	highs.push(kept.has('book_progress_stages') ? highestRoll('book_progress_stages', kept.get('book_progress_stages')) : p.options.book_progress_stages);
+	const read = highs.filter((n) => typeof n === 'number');
+	return { book_progress: on, book_progress_stages: read.length ? Math.max(...read) : p.options.book_progress_stages };
+}
+
 class EntryList {
 	constructor() {
 		this.map = new Map();
@@ -2764,10 +2907,49 @@ function createBuilder(deps = {}) {
 			return out;
 		}
 
+		/** The works the reader has a bookmark in and has not finished, read as finishedWorks reads the finished ones. */
+		function startedWorks() {
+			const out = new Set();
+			if (!p.discordUserId || !bookmarks || typeof bookmarks.forUser !== 'function') return out;
+			for (const mark of bookmarks.forUser(p.discordUserId) || []) {
+				if (!mark || mark.finished) continue;
+				const work = typeof catalogStore.work === 'function' ? catalogStore.work(mark.workId) : null;
+				out.add(work ? work.id : mark.workId);
+			}
+			return out;
+		}
+
+		/**
+		 * The catalog's audiobook series, each under the key the world computes from an entry's au and se:
+		 * {key, name, author, numbers: [{number, works}] lowest first, loose: [the works with no number]}.
+		 * A podcast's series is its host, so only books count.
+		 */
+		const series = () => once('series', () => {
+			const groups = new Map();
+			for (const work of works()) {
+				const name = clean(work.series);
+				if ((work.kind || 'book') !== 'book' || !name) continue;
+				const author = clean(work.author) || 'Unknown author';
+				const key = contracts.seriesKey(author, name);
+				if (!groups.has(key)) groups.set(key, { key, name, author, numbers: [], loose: [] });
+				const group = groups.get(key);
+				const number = seriesNumber(work.sequence);
+				if (number === null) {
+					group.loose.push(work);
+					continue;
+				}
+				let at = group.numbers.find((x) => x.number === number);
+				if (!at) group.numbers.push(at = { number, works: [] });
+				at.works.push(work);
+			}
+			for (const group of groups.values()) group.numbers.sort((a, b) => a.number - b.number);
+			return [...groups.values()];
+		});
+
 		return {
 			movieRows, movieCandidates, showRows, showCandidates, albumRows, albumsByGuid, showInfo, showFor,
 			episodesOf, episodeOf, watched, watchedIfKnown, tracksOf, trackOf, splitBooks, works, finishedWorks,
-			sectionsOf, genreKey,
+			startedWorks, series, sectionsOf, genreKey,
 		};
 	}
 
@@ -2810,21 +2992,31 @@ function createBuilder(deps = {}) {
 			partIdOf({ key: part.partKey }),
 			ms(part.durationMs),
 		]);
-		return {
+		const entry = {
 			k: 'book',
 			id: `book:${work.id}`,
 			w: work.id,
 			t: clean(work.title) || work.id,
 			au: clean(work.author) || 'Unknown author',
-			d: pa.reduce((n, x) => n + x[2], 0),
-			pa,
 		};
+		// On every list, whatever book_series_order says, so a list whose option a hand edit, a roll or a
+		// trigger turns on still plans its series. A podcast's series is its host.
+		const series = (work.kind || 'book') === 'book' ? clean(work.series) : '';
+		if (series) {
+			entry.se = series;
+			const number = seriesNumber(work.sequence);
+			if (number !== null) entry.sq = number;
+		}
+		entry.d = pa.reduce((n, x) => n + x[2], 0);
+		entry.pa = pa;
+		return entry;
 	}
 
 	function displayOf(kind, item) {
 		if (kind === 'movie') return `${clean(item.title)}${yearOf(item.year) ? ` (${yearOf(item.year)})` : ''}`;
 		if (kind === 'album') return `${clean(item.parentTitle)} - ${clean(item.title)}`;
 		if (kind === 'book') return `${clean(item.title)} by ${clean(item.author) || 'unknown'}`;
+		if (kind === 'series') return `the series ${item.name} by ${item.author}`;
 		return clean(item.title);
 	}
 
@@ -2862,6 +3054,47 @@ function createBuilder(deps = {}) {
 			return regular.slice(first).filter((e) => !watchedSet.has(e.rk)).slice(0, max);
 		}
 
+		// One narration of a series number: the one the reader has in progress when exactly one is, as the
+		// book engine settles a title, else the first by work id. One with no running time is passed over,
+		// as a random pick passes one over.
+		function narrationOf(works, started) {
+			const entries = works.map(bookEntry).filter((e) => e.d > 0).sort((a, b) => textOrder(a.w, b.w));
+			const mine = entries.filter((e) => started.has(e.w));
+			return mine.length === 1 ? mine[0] : (entries[0] || null);
+		}
+
+		/**
+		 * A series' numbers in order, one narration each. A number is left out once the reader finished any
+		 * narration of it (finished is empty with unwatched off), or held by the list in any narration;
+		 * keep filters the narrations.
+		 */
+		function seriesRun(group, finished, { keep = () => true, held = () => false } = {}) {
+			const started = lib.startedWorks();
+			const out = [];
+			for (const { works } of group.numbers) {
+				if (works.some((w) => finished.has(w.id) || held(w))) continue;
+				const entry = narrationOf(works.filter(keep), started);
+				if (entry) out.push(entry);
+			}
+			return out;
+		}
+
+		const listedWork = (work) => list.has({ k: 'book', id: `book:${work.id}` });
+
+		// A named series whole: its numbers, then its books with no number by title, with no cap. One that
+		// adds nothing returns null and says nothing, since an empty answer reads as a title not found.
+		function seriesEntries(group) {
+			const finished = p.unwatched ? lib.finishedWorks() : new Set();
+			const loose = group.loose.filter((w) => !finished.has(w.id));
+			if (!loose.length && group.numbers.every(({ works }) => works.some((w) => finished.has(w.id)))) {
+				warnings.push(`${group.name}: every book of it is finished, so it was left out. To keep it, turn unwatched off.`);
+				return null;
+			}
+			const out = seriesRun(group, finished, { held: listedWork });
+			out.push(...loose.map(bookEntry).filter((e) => e.d > 0 && !list.has(e)).sort((a, b) => textOrder(a.t, b.t) || textOrder(a.w, b.w)));
+			return out.length ? out : null;
+		}
+
 		async function candidatesFor(kind, parsed) {
 			if (kind === 'movie') {
 				const rows = await lib.movieRows();
@@ -2874,12 +3107,14 @@ function createBuilder(deps = {}) {
 					.filter((r) => parsed.year === null || yearOf(r.year) === parsed.year)
 					.map((r) => ({ kind, item: r, names: [r.title, `${clean(r.parentTitle)} ${clean(r.title)}`] }));
 			}
+			if (kind === 'series') return lib.series().map((g) => ({ kind, item: g, names: [g.name, `${g.author} ${g.name}`] }));
 			return lib.works().map((w) => ({ kind, item: w, names: [w.title, `${clean(w.author)} ${clean(w.title)}`] }));
 		}
 
 		async function entriesForPick(hit, parsed) {
 			if (hit.kind === 'movie') return [movieEntry(hit.item)];
 			if (hit.kind === 'book') return [bookEntry(hit.item)];
+			if (hit.kind === 'series') return seriesEntries(hit.item);
 			if (hit.kind === 'show') {
 				const show = lib.showInfo(hit.item);
 				const eps = await lib.episodesOf(show.rk);
@@ -2934,7 +3169,7 @@ function createBuilder(deps = {}) {
 					}
 				}
 			}
-			if (!best && min === MATCH_MIN && parsed.kind !== 'movie' && parsed.kind !== 'show' && parsed.kind !== 'album' && typeof catalogStore.findWorks === 'function') {
+			if (!best && min === MATCH_MIN && (parsed.kind === null || parsed.kind === 'book') && typeof catalogStore.findWorks === 'function') {
 				let found = [];
 				try { found = catalogStore.findWorks(parsed.text) || []; } catch (_) { found = []; }
 				const work = found.find((w) => w && Array.isArray(w.parts) && w.parts.length);
@@ -3232,22 +3467,55 @@ function createBuilder(deps = {}) {
 			return groups;
 		}
 
+		// The series keys of the listed books with a number: with book_series_order each is one unlock.
+		function listedSeries() {
+			return new Set(list.values().filter((e) => e.k === 'book' && e.sq !== undefined).map((e) => contracts.seriesKey(e.au, e.se)));
+		}
+
+		// List: Audiobooks' count of what the list holds: with book_series_order a series' numbered books
+		// count as one, and every other book as one.
+		function booksHave() {
+			const books = list.values().filter((e) => e.k === 'book');
+			if (!p.options.book_series_order) return books.length;
+			return listedSeries().size + books.filter((e) => e.sq === undefined).length;
+		}
+
 		function pickBooks(total, have) {
 			const n = total - have;
 			if (n <= 0) return [];
 			if (p.years) warnings.push('The years filter does not apply to books.');
 			const finished = p.unwatched ? lib.finishedWorks() : new Set();
-			const pool = lib.works().filter((w) => (w.kind || 'book') === 'book'
-				&& !finished.has(w.id)
-				&& (!p.genre || (Array.isArray(w.genres) && w.genres.some((g) => norm(g) === norm(p.genre)))));
+			const inGenre = (w) => !p.genre || (Array.isArray(w.genres) && w.genres.some((g) => norm(g) === norm(p.genre)));
+			const pool = lib.works().filter((w) => (w.kind || 'book') === 'book' && !finished.has(w.id) && inGenre(w));
+			// With book_series_order a series with a numbered book in the pool is one draw, which brings a run
+			// of it; a series the list holds a numbered book of is not drawn again.
+			const chained = new Map();
+			if (p.options.book_series_order) {
+				for (const group of lib.series()) for (const { works } of group.numbers) for (const w of works) chained.set(w.id, group);
+			}
+			const skip = p.options.book_series_order ? listedSeries() : new Set();
+			const candidates = [];
+			for (const work of pool) {
+				const group = chained.get(work.id);
+				if (!group) candidates.push(work);
+				else if (!skip.has(group.key)) {
+					skip.add(group.key);
+					candidates.push(group);
+				}
+			}
 			const groups = [];
-			for (const work of shuffle(pool, random)) {
+			for (const c of shuffle(candidates, random)) {
 				if (groups.length >= n) break;
-				const entry = bookEntry(work);
+				if (Array.isArray(c.numbers)) {
+					const run = seriesRun(c, finished, { keep: inGenre }).slice(0, p.booksPerSeries);
+					if (run.length) groups.push(run);
+					continue;
+				}
+				const entry = bookEntry(c);
 				if (entry.d <= 0 || list.has(entry)) continue;
 				groups.push([entry]);
 			}
-			short('books', total, have, groups.length);
+			short(p.options.book_series_order ? 'audiobooks or series' : 'books', total, have, groups.length);
 			return groups;
 		}
 
@@ -3269,7 +3537,7 @@ function createBuilder(deps = {}) {
 			await pickMovies(p.counts.movies, listed('movie')),
 			await pickShows(p.counts.shows, list.shows.size),
 			await pickAlbums(p.counts.albums, listed('album')),
-			pickBooks(p.counts.books, listed('book')),
+			pickBooks(p.counts.books, booksHave()),
 		];
 		for (const group of interleave(random4)) for (const entry of group) list.add(entry);
 		if (loose.length) {
@@ -3313,7 +3581,22 @@ function createBuilder(deps = {}) {
 		if (plan.C > L.warnCopies) warnings.push(`${plan.C} unlock copies: above ${L.warnCopies}, generating the seed gets slow.`);
 		if (plan.locations > L.warnLocations) warnings.push(`${plan.locations} locations: above ${L.warnLocations}, that is a very long list.`);
 		if (plan.hoursToGoal > L.warnHoursToGoal) warnings.push(`About ${Math.round(plan.hoursToGoal)} h to the goal (more than ${L.warnHoursToGoal} h).`);
-		if (plan.C - plan.S < 2) warnings.push('Almost everything starts open: fewer than 2 unlocks are left for the multiworld to find.');
+		if (plan.C - plan.S + plan.BP < 2) warnings.push(startsOpenWarning(plan.BP));
+		// The Book Progress warnings are judged on the worst plan alone, the rest of the reply on the file's values.
+		const worst = progressAtWorst(p);
+		let judged = plan;
+		let rolled = '';
+		if (worst) {
+			await new Promise((resolve) => setImmediate(resolve));
+			judged = planSlot(entries, { ...plannedOptions(p.options, p.passthrough), ...worst });
+			rolled = ` ${rollSentence(worst.book_progress_stages)}`;
+		}
+		const asked = judged.options;
+		if (asked.book_progress && judged.counts.book > 0 && judged.BP < asked.book_progress_stages - 1) {
+			warnings.push(`${roomWarning(judged.BP, asked.book_progress_stages)}${rolled}`);
+		}
+		if (judged.displaced > 0) warnings.push(`${displacedWarning(judged.displaced)}${rolled}`);
+		if (judged.progressShort) warnings.push(`${ownPlacesWarning(judged.BP)}${rolled}`);
 		if (p.options.tv_unlock === 'season') {
 			const single = plan.units.filter((u) => u.key.startsWith('show-season|') && u.steps === 1).length;
 			if (single) warnings.push(`Season mode: ${plural(single, ['show is', 'shows are'])} one season on this list, so one unlock opens all of it.`);
@@ -3333,10 +3616,16 @@ function createBuilder(deps = {}) {
 			traps: plan.traps,
 			snacks: Object.values(plan.snacks).reduce((total, n) => total + n, 0),
 			startOpen: plan.startOpen,
+			startBooks: plan.startBooks,
+			stages: plan.stages,
+			bookProgress: plan.BP,
 			goalCount: plan.goal_count,
 			hours: plan.hours,
 			hoursToGoal: plan.hoursToGoal,
 			playlists: playlistCuts,
+			series: seriesRows(entries, plan),
+			// The list's own option values, which the command compares with what was typed.
+			options: p.options,
 			warnings: [...new Set(warnings)],
 			misses,
 		};
@@ -3362,5 +3651,6 @@ module.exports = {
 		parsePlayerFile, lowestRoll, highestRoll, randomTrapProblem, COPY_MAX_BYTES, SETTINGS_MAX, PyFloat, LOOSE_CHARS, MISSES_SHOWN, sizeText,
 		playlistsParam, commaPieces, playlistsText, MAX_PLAYLISTS, PLAYLISTS_SUGGESTED, PLAYLIST_LINES, MISSING_CHARS,
 		MAX_PLAYLIST_PIECES, CHOICE_MAX, findPlaylist, cutPlaylists, wholePlaylist, playlistLabel, playlistChoices,
+		startPart, roomWarning, displacedWarning, startsOpenWarning,
 	},
 };

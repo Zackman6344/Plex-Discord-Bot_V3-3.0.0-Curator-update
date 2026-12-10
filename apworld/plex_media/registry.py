@@ -11,19 +11,23 @@
 
 import hashlib
 
-from .constants import (COUNTER, FIXED_GROUPS, GOAL_LOCATION, ITEM_GROUPS, LOCATION_GROUPS, MAX_CHECKS, MAX_UNLOCKS,
-                        VICTORY, check_id, fixed_items, unlock_id)
+from .constants import (BOOK_PROGRESS, COUNTER, FIXED_GROUPS, GOAL_LOCATION, ITEM_GROUPS, LOCATION_GROUPS, MAX_CHECKS,
+                        MAX_UNLOCKS, VICTORY, check_id, fixed_items, unlock_id)
 from .naming import checkpoint_name, main_location_name, make_unique, sanitize_text, unit_name
 from .plan import LOCATION_PREFIX
 
+# Names wave 5's later releases add: an item, the state counter of a goal by running time and four
+# location groups. World 0.4.1 reserves them beside Book Progress, so a yearless movie that takes one
+# is renamed once, in 0.4.1, and not again release by release.
+SET_ASIDE = ("Film Reel", "Plex Media Unlocked Time", "Easter Eggs", "Reviews", "Box Sets", "Listening")
 # Group names are resolved before item and location names by the server, so a title may not take one.
 # World 0.3.0 added the snacks, Fast Forward, Remote Control, the traps and their three groups. Of a
 # list's names only a movie without a year can be spelled like one of them, and in a seed made from
 # then on it takes a tag ("Rewind [<rating key>]"). The rename is display only, so it ships under
 # builder 1: it moves no id or key, the bot reads every id from slot_data, and a seed already
 # generated keeps the data package it shipped with.
-RESERVED = frozenset(name.casefold() for name in (*fixed_items(), VICTORY, COUNTER, GOAL_LOCATION, *ITEM_GROUPS,
-                                                  *LOCATION_GROUPS))
+RESERVED = frozenset(name.casefold() for name in (*fixed_items(progress=True), VICTORY, COUNTER, GOAL_LOCATION,
+                                                  *ITEM_GROUPS, *LOCATION_GROUPS, *SET_ASIDE))
 UNIT_GROUP = {"movie": "Movies", "show": "Shows", "album": "Albums", "mix": "Playlists", "book": "Books"}
 MAIN_GROUP = {"movie": "Movies", "episode": "Episodes", "album": "Albums", "mix": "Playlists", "book": "Books"}
 CHECKPOINT_GROUP = "Checkpoints"
@@ -72,6 +76,16 @@ class Registry:
 		"""plans: [(player, plan.Plan)] in player order."""
 		self._build_units(plans)
 		self._build_locations(plans)
+		self.count_progress(plans)
+
+	def count_progress(self, plans):
+		"""Book Progress in the seed's items, Everything and Books only while some list holds one.
+
+		Generation builds the registry before make_room_for_exclusions, which can take a list's Book
+		Progress to none, so stage_generate_early counts again once every list's exclusions are dealt;
+		item_groups and the data package read the count only at stage_modify_multidata."""
+		self.has_progress = any(plan.progress > 0 for _player, plan in plans)
+		self.fixed = fixed_items(progress=self.has_progress)
 
 	def _build_units(self, plans):
 		source = {}
@@ -141,7 +155,9 @@ class Registry:
 		groups = {name: [] for name in ITEM_GROUPS}
 		for name, members in FIXED_GROUPS.items():
 			groups[name] += members
-		groups["Everything"] += list(fixed_items())
+		groups["Everything"] += list(self.fixed)
+		if self.has_progress:
+			groups["Books"].append(BOOK_PROGRESS)
 		for key in self.unit_keys:
 			name = self.unit_name[key]
 			groups[UNIT_GROUP[self.unit_kind[key]]].append(name)

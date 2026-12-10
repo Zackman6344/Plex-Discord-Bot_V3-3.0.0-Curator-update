@@ -2212,7 +2212,7 @@ Built on 2026-12-08, also with no world change: DeathLink, sent when a slot's pl
 list movie or episode on Plex or loses a list song in the bot's voice channel, and received from the
 room; TrapLink both ways; and Plex control, which lets a slot's traps and the room's deaths reach
 the slot's own Plex player, the bot's first commands to Plex players ("DeathLink and TrapLink",
-"Plex control"). Four switches per slot turn them on, off on every seed made so far; world 0.5.0
+"Plex control"). Four switches per slot turn them on, off on every seed made so far; world 0.4.2
 adds the YAML options that set where they start. They were tested offline in the same way: the real
 `app/bot.js` over a FakePlayer and a stand-in voice connection that changes state as
 `@discordjs/voice`'s does, the game client against the stand-in room's `ConnectUpdate` and `Bounce`,
@@ -2225,28 +2225,42 @@ trap name was read from the frozen install's own code.
 **None of it has met a live room, Plex player, voice channel or another DeathLink or TrapLink game
 yet.** Phase 22 of `BUGTESTING.md` is their checklist.
 
+World 0.4.1, of 2026-12-09, is the first world release of wave 5, which ships in patches on the
+0.4 line (0.4.2, then 0.5.0). It added two audiobook options, both off by default ("Audiobook
+series order and stages" below): `book_series_order` gives the numbered books of one series one
+unlock, opened in series order, and `book_progress` starts every audiobook open and opens it in
+stages, one more with each Book Progress item. A list that sets neither plans, names and numbers
+exactly as world 0.4.0 did, which `test_pure.py` holds against the plans 0.4.0's own modules made
+before any 0.4.1 edit ("The version bump" under "Lists from the Options Creator"). Both were tested
+offline in the same way, the world with the frozen Archipelago 0.6.8 and the bot against the
+stand-in room. **None of it has met a live room yet.** Phase 23 of `BUGTESTING.md` is its
+checklist, and its first steps install 0.4.1 beside the running 0.4.0 seeds and check the logic
+worker's rebuild of each one it can rebuild. The worker has never rebuilt the 599-slot async within
+its 5 minutes, under world 0.4.0 too, and that seed's Plex Media list was compared with 0.4.1
+offline before the release.
+
 ### Module map
 
 | File | Role |
 | ---- | ---- |
 | `apworld/plex_media/__init__.py` | `PlexMediaWorld`: builds the seed's registry in `stage_generate_early`, puts the real names on the Item and Location objects, keeps the goal counter in `collect` and `remove`, takes `Unlock i` in `create_item`, writes slot_data, and swaps the seed's data package into the multidata in `stage_modify_multidata`. |
-| `apworld/plex_media/options.py` | The 26 game options (twelve, the thirteen of world 0.3.0's items and traps, and world 0.4.0's `songs_per_unlock`), the thirteen list settings the bot reads (`list_*`), the four option groups the Options Creator shows, and `entries` and `list_info`, which the bot writes and the options page hides. |
-| `apworld/plex_media/entries.py`, `plan.py` | Each entry validated (an `EntryError` names its index), then one slot's plan: units, steps, starting copies dealt round-robin, checkpoint minutes, the goal count, the caps, and the pool (`_pool`: Wild Tickets, Fast Forwards, Remote Controls, traps and snacks; `exclude_main` deals it again for excluded main locations). |
+| `apworld/plex_media/options.py` | The 29 game options (twelve, the thirteen of world 0.3.0's items and traps, world 0.4.0's `songs_per_unlock`, and world 0.4.1's `book_series_order`, `book_progress` and `book_progress_stages`), the fourteen list settings the bot reads (`list_*`), the four option groups the Options Creator shows, and `entries` and `list_info`, which the bot writes and the options page hides. |
+| `apworld/plex_media/entries.py`, `plan.py` | Each entry validated (an `EntryError` names its index), then one slot's plan: units, steps (an audiobook series' in number order, `_series`), starting copies dealt round-robin (an audiobook's own with Book Progress), checkpoint minutes and a book checkpoint's stage (`stage_of`), the goal count, the caps, and the pool (`_pool`: Book Progress, Wild Tickets, Fast Forwards, Remote Controls, traps and snacks; `exclude_main` deals it again for excluded main locations, through `_deal`). |
 | `apworld/plex_media/registry.py`, `naming.py` | The seed's one table of units and locations across every Plex slot, with ids and unique names; display names and the text sanitiser. |
-| `apworld/plex_media/slotdata.py`, `datapackage.py`, `rules.py`, `constants.py` | slot_data schema 1; the seed's data package and its checksum; access rules; the ids, names and limits that `helpers/apMediaContracts.js` mirrors. |
+| `apworld/plex_media/slotdata.py`, `datapackage.py`, `rules.py`, `constants.py` | slot_data schema 1; the seed's data package and its checksum; access rules (`has`, and `has_steps` for an audiobook's later stages) and the goal counter's step (`counter_change`); the ids, names and limits that `helpers/apMediaContracts.js` mirrors. |
 | `apworld/tests/` | `run.py` (`npm run test:apworld`), `test_pure.py`, `test_generate.py`, `test_e2e.py` with its Node half `e2e_bot.test.js`, `test_creator.py` with its Node half `fill_creator.js`, `ap_harness.py`, `ap_child.py`, `purelib.py`, `make_plan_cases.py` and `fixtures/`. See "Testing it" below. |
 | `helpers/apMediaGame.js` | The orchestrator: one game client per binding, the queue, notices and announcements, what the items and traps do, `health()`, and the data API `/apmedia` calls. |
 | `helpers/apMediaTraps.js` | The trap runner (`createTrapRunner`): the five voice and book traps on the bot's music or the listener's own audiobook, and their undoing, and a received death's leave of the voice channel (`death`). The game reaches what the bot plays only through it. |
 | `helpers/apMediaAutoskip.js` | Which queue entries the autoskip may offer to the game's check (`skippable`), and the line and the `track-locked` event for a stretch of skipped songs (`lineFor`, `eventFor`). Whether a song is locked is the game's to say (`apMediaGame.js` `lockedFor`). |
 | `helpers/apMediaClient.js` | `ApMediaClient`, the game client. |
-| `helpers/apMediaCredit.js` | Pure credit logic over a slot's index. |
+| `helpers/apMediaCredit.js` | Pure credit logic over a slot's index, an audiobook location's stage among it (`stageOf`, `openStage`, `idOpen`). |
 | `helpers/apMediaWatch.js`, `apMediaVoice.js`, `apMediaBooks.js` | The automatic credit sources: Plex history and sessions, the bot's music in voice, the bot's audiobooks. |
 | `helpers/apMediaStore.js` | Bindings, account links, the progress an unlink kept, history marks and the slot_data cache. |
 | `helpers/apMediaPlex.js` | The Plex client: its reads, and the Plex playlists' writes and Plex control's player commands (`companion`, `terminate`), made with `homeOwnerToken` alone. |
 | `helpers/apMediaPlexLists.js` | The Plex playlists' sync: makes, adopts, fills and deletes `<slot> Watch` and `<slot> Listen` after an ownership check. |
 | `helpers/apMediaPlexControl.js` | Plex control (`createPlexControl`): a trap's pause or seek and a death's pause or stop on the Plex session the game hands it, each read back from the session list. |
 | `helpers/apMediaLinks.js` | DeathLink's and TrapLink's shared words: the tags, the trap names out and in, and the causes and reasons a death carries. |
-| `helpers/apMediaYaml.js`, `apMediaPlan.js` | The YAML builder and the reader of a player's own YAML (`readPlayerYaml`), and the JavaScript twin of `plan.py`. |
+| `helpers/apMediaYaml.js`, `apMediaPlan.js` | The YAML builder and the reader of a player's own YAML (`readPlayerYaml`), and the JavaScript twin of `plan.py`, with world 0.4.1's `progressShort` for the own-places warning, which only the twin computes. |
 | `helpers/apMediaButtons.js` | The page buttons, the Accept and Decline buttons, an unlink's keep-or-drop question, Send to the owner, and the owner's question before giving up a slot (Give it up and Cancel, or Stop leaving). |
 | `helpers/apMediaContracts.js` | Names, ids, limits and data shapes shared by all of the above. |
 | `helpers/apworldBuild.js`, `scripts/build-apworld.js` | The `.apworld` zip, and `npm run build:apworld`. |
@@ -2279,7 +2293,8 @@ Plex playlists of 2026-11-26 changed `helpers/archipelagoMonitor.js` (`slotFinis
 `closedPaused` and `closeWatch`, the `voice-close` event), `commands/skip.js` and `commands/stop.js`
 (the cause each hands `stop`), `helpers/archipelagoMonitor.js` (`sentByBoundSlot`, which asks the
 game's `bound` describer before it relays a death) and `config/config.js` (`apMediaPlexControl` and
-`apMediaPlexOwnPlayers`, with no `configStore` row).
+`apMediaPlexOwnPlayers`, with no `configStore` row). World 0.4.1 changed nothing outside the Plex
+Media files: the book engine, the catalog, voice and the `!ap next` worker read it as they were.
 
 `/playlist play`'s `earning:True` (`-e`) asks `earningFilter(userId)`, which is synchronous and
 never throws. It answers `{ok: false, reason, slots}` with `off` (Plex Media off or not running, or
@@ -2377,7 +2392,9 @@ title's ids are banked under `locked_watches: bank` and dropped under `ignore`. 
 locked before the slot's client has reported its inventory**: at boot, while a room is unreachable,
 and between a `Connected` and its items, a credit is banked provisionally and saved, and the next
 `items` sorts it out. A wrong "locked" under `ignore` would drop that credit for good. Each `items`
-also releases the banked ids whose titles are open now.
+also releases the banked ids whose titles are open now. An open audiobook's id in a stage Book
+Progress has not opened (world 0.4.1) is banked under either setting and released once its stage
+opens (`credit.idOpen`; "Audiobook series order and stages" below).
 
 **The sources.**
 
@@ -2641,7 +2658,7 @@ names `waiting`, and `onOffOf()` reads `on`, `true`, `yes` and `1` as on and `of
 and `0` as off. `effective(spec, stored, index, binding)` is a slot's value: the binding's own
 `switches[name]` when set, else the seed's value when the index is known and the switch has a
 `seed`, else off, with `from` set to `switch`, `seed` or `default`. A link switch's seed answers
-nothing while `index.links.present` is false, so every seed made before world 0.5.0 reads `default`,
+nothing while `index.links.present` is false, so every seed made before world 0.4.2 reads `default`,
 and the seed of `control` and `stops` counts only for the bot owner's own binding: the game hands
 the registry the binding with `owner` set (`switchBinding`), so a YAML never reaches a friend's Plex
 player. In the game, `switchOn(b, name, index)` gives that value (for `intro`, `eventBindings()`,
@@ -2737,7 +2754,9 @@ renumbered): Nachos, Large Soda, Candy Bar, Hot Dog, Soft Pretzel and Ice Cream 
 1,347,000,003 to 1,347,000,008, Fast Forward and Remote Control (useful) 1,347,000,100 and
 1,347,000,101, and Buffering, Rights Expired, Commercial Break, Shuffle Mode, Rewind, Intermission
 and Slow Motion (trap) 1,347,000,200 to 1,347,000,206. Every older id is unchanged
-(`test_fixed_ids_are_appended_and_every_old_id_is_unchanged`). Item and location ids are
+(`test_fixed_ids_are_appended_and_every_old_id_is_unchanged`). World 0.4.1 appended Book Progress
+(progression, skipping progression balancing) at 1,347,000,103, leaving 1,347,000,102 free for a
+later release. Item and location ids are
 separate namespaces, so Popcorn and `Check 1` share an id. In `stage_generate_early` the world
 builds one registry from every Plex slot's list. Units and locations are unioned by key, so two
 lists holding the same movie share its unlock and its locations; ids come from sorted keys only;
@@ -2745,13 +2764,18 @@ the first player to list a key names it. A name that clashes, ignoring case, wit
 reserved name (every fixed item, Victory, the goal counter, Plex Media Goal, every group name,
 and the placeholder spellings) gains a tag in brackets: the rating key, the show's rating key for a
 show's unlock, `<playlist>:<part>` for a playlist part, the playlist's rating key alone for the
-unlock a playlist's parts share under `songs_per_unlock`, or the catalog id for a book. A name that
+unlock a playlist's parts share under `songs_per_unlock`, the catalog id for a book, or its first
+listed book's catalog id for the unlock an audiobook series shares under `book_series_order`. A
+name that
 would be all digits (a movie with no year, such as 1917) gains its kind: `1917 (movie)`. The real
 names go on the Item and Location objects, so the fill, the rules and the spoiler see titles. Of a
 list's names only a movie without a year can spell one of world 0.3.0's fixed names, so from 0.3.0
 a yearless movie called Rewind is `Rewind [<rating key>]`. That rename is display only and ships
 under builder 1: it moves no id or key, the bot reads every id from slot_data, and a seed already
-generated keeps the data package it shipped with.
+generated keeps the data package it shipped with. World 0.4.1 reserves Book Progress and six names
+later releases add (Film Reel, Plex Media Unlocked Time, Easter Eggs, Reviews, Box Sets and
+Listening, `registry.SET_ASIDE`), so a yearless movie that takes one of them is renamed once, in a
+seed made with 0.4.1 or later, and not again release by release.
 
 **`stage_modify_multidata` swaps a per-seed data package into the multidata**
 (`multidata["datapackage"]["Plex Media"]`): a new dict with the real names on the placeholder ids,
@@ -2763,7 +2787,9 @@ archipelago.gg accepted the 2026-11-13 rehearsal's world 0.2.0 seed (Phase 17A's
 has been uploaded yet. `worlds.network_data_package` is never touched. The
 package's item groups are Movies, Shows, Albums, Playlists and Books (the seed's unlocks by kind),
 Snacks, Useful (Wild Ticket, Fast Forward and Remote Control) and Traps, and Everything (every
-fixed item and unlock). The class's `item_name_groups` holds Snacks, Useful and Traps, whose
+fixed item and unlock). Book Progress is in a seed's package, Everything and Books only while one
+of the seed's lists holds a Book Progress, so a seed without one ships the package world 0.4.0
+would. The class's `item_name_groups` holds Snacks, Useful and Traps, whose
 members every seed shares, so a YAML can name them (`non_local_items: [Traps]`): AP expands a
 group before the world reads the option, and `_real_items` passes a fixed item's name through.
 
@@ -2821,7 +2847,17 @@ place in part order; at 0 each part is a unit of its own with `s` 1. The bot rea
 `songs_per_unlock`: `credit.isUnlocked` judges each part by its own `u` and `s`, as it judges an
 episode, so both kinds of seed count the same way.
 
-The bot of 2026-12-08 reads four keys no world writes yet, ahead of world 0.5.0: `death_link` and
+World 0.4.1 added `book_series_order` (true or false) and `book_progress`, also without a new
+schema, and a seed without them reads as both off. With the first on, the numbered books of one
+series share one unit, keyed `book-series|<series key>`, its `steps` the number of books and each
+book's `s` its place in number order; those books alone carry `se` (the series) and `sq` (the
+number) after `au`, which the bot reads to show the series, whatever the YAML entries of the other
+books hold. `book_progress` is null while the list holds no Book Progress, else `{stages, item}`,
+the stage count and Book Progress's id; while it is set, a book's `cp` rows are
+`[minute, location id, stage]`, its finish is in the last stage, and each audiobook unit's `units`
+row reads `start: 1`. **The bot reads a stage from its row and never works one out.**
+
+The bot of 2026-12-08 reads four keys no world writes yet, ahead of world 0.4.2: `death_link` and
 `trap_link` (true or false), `death_link_grace` (minutes) and `plex_control` (`off`,
 `pause_and_seek` or `also_stop`). `indexSlot` keeps them as
 `index.links = {present, deathLink, graceMs, trapLink, plexControl}`: `present` is true only when
@@ -3221,7 +3257,7 @@ start again, which the dedupe makes free.
 | ---- | ---- |
 | ✅ `ZackPlex` watched **The Matrix (1999)**, 9 checks sent | a title becomes done (`listened to` for music, `finished` for a book) |
 | 🔒 `ZackPlex` watched **Alien (1979)**, 9 checks waiting for its unlock | a completion is banked |
-| 🔓 `ZackPlex` **Alien (1979)** unlocked, 9 checks sent | banked checks go out |
+| 🔓 `ZackPlex` **Alien (1979)** unlocked, 9 checks sent | banked checks go out; for an audiobook of a seed with Book Progress, "open to stage 3 of 10" (or "open to the end") in place of "unlocked" ("Audiobook series order and stages") |
 | ⏱️ `ZackPlex` **The Matrix (1999)**: 1 check sent | `all` only: sent credit that finishes nothing |
 | 🔒 `ZackPlex` **Alien (1979)**: 1 check waiting for its unlock | `all` only: banked credit that finishes nothing |
 | ⏳ `ZackPlex` watched **The Matrix (1999)**, 9 checks held until HH:MM | a completion a trap holds back (Buffering, or the title's Rights Expired), a banked one included once the slot's items come, with when the last of them goes out, written as a Discord `<t:…:t>` stamp; `all` adds "⏳ `ZackPlex` **…**: 1 check held until HH:MM" for held credit that finishes nothing |
@@ -4056,7 +4092,7 @@ Two of Archipelago's community tags, built on 2026-12-08 in the "DeathLink, Trap
 control" section of `helpers/apMediaGame.js`, with `helpers/apMediaLinks.js` for the words both
 sides share. The wire is the game client's ("Link tags and bounces" under "The game client"). A slot
 takes part only while its `deathlink` or `traplink` switch is on (`switchOn`), which every seed made
-before world 0.5.0 leaves off until the slot's player sets it. Each outcome is recorded in the
+before world 0.4.2 leaves off until the slot's player sets it. Each outcome is recorded in the
 command log ("Command log" under "Lifecycle and health").
 
 **Sittings** (`apMediaWatch.js`). Each pass of `runSessions` keeps a sitting per movie or episode
@@ -4338,7 +4374,7 @@ picked up again, a history row of an earlier play that Plex reports late among t
 mobile view, a backfill at a reconnect). One linked playback trap reaching two of a person's slots
 in one room is taken by the slot the room reaches first, before that slot's gap, voice and cap
 tests, so a trap those tests drop arms on neither. Two of the owner's slots in one room have no live
-step before the throwaway-seed test of world 0.5.0. Of the outgoing names, no TrapLink receiver in
+step before the throwaway-seed test of world 0.4.2. Of the outgoing names, no TrapLink receiver in
 the frozen 0.6.8 install takes Teleport Trap or Slow Trap, and Super Mario World 2.1.1 sends only
 its own six trap names: Ice Trap comes in as Buffering, Stun Trap as Intermission, Literature Trap
 as Commercial Break, Reverse Trap as Shuffle Mode, and Timer Trap and Thwimp Trap as the default
@@ -4526,6 +4562,214 @@ reaches it (it ends what else is on, or blocks the next trap), and turning `cont
 ends it (`endPlexEffect`), while the Plex player still plays again at the pause's end (owner,
 2026-12-09, left as built).
 
+### Audiobook series order and stages (world 0.4.1)
+
+World 0.4.1 added two audiobook options, both off by default: `book_series_order` gives the
+numbered books of one series one unlock, opened in series order, and `book_progress` starts every
+audiobook open and opens it in stages, one more with each Book Progress item. A list that sets
+neither plans, names and numbers exactly as world 0.4.0 did ("The version bump" under "Lists from
+the Options Creator"). The player's side is on the world's game page and in README's **Audiobook
+series order** and **Audiobooks in stages**.
+
+**The series key and unit** (`naming.py`, `plan.py`, `entries.py`; `contracts.seriesNorm`,
+`seriesKey` and `unitKey`). A book entry may carry `se`, its series, read as any text, and `sq`,
+its number: an int or a float from 0 to `SERIES_NUMBER_MAX` (9,999), never a bool, a null read as
+absent, and refused without `se`. `series_key(au, se)` joins the author's and the series'
+`series_norm`, the catalog's own norm (lower case, the apostrophes dropped, every other run outside
+a-z and 0-9 one space), with a newline, which no cleaned text holds; a part with no such letter or
+digit keys on its cleaned self, so two series named only in another script stay apart. JS
+`toLowerCase` and Python `str.lower` agree on every character either turns into a-z or 0-9, and
+the MirrorTest runs both keys over the same samples. With the option on, `unit_key` gives a book
+holding both fields `book-series|<key>`, and every other book keeps its own unit. `_series` sorts a
+unit's books by (`sq`, `t`, list index), the titles compared code point by code point (the twin's
+`codePointCompare`, since `localeCompare` and a UTF-16 `<` order an astral or accented title apart
+from Python), and makes each book's place its step, so a list edited out of order still opens its
+lowest number first, and two narrations of one number that a hand edit lists are two steps. The
+unit's kind stays `book` (the Books group), its name is `<series>: Next Book` from its first listed
+entry, and a clash tags it with that entry's catalog id. A series unit has a step per book, so with
+Book Progress off the copies, the start, the pool and the goal count are the same with the option
+on and off; only the units, the steps and the opening order move. A book keeps its finish and
+checkpoint keys, names and ids either way, so two lists of one book, one with the option and one
+without, share its locations and keep separate units. `entries.py` drops a book's `sc`, the count a
+later release's series Box Set reads, as it drops any field it does not know.
+
+**Stages** (`plan.py`). With `book_progress` on, each unit of kind `book` (a book's own, or a
+series') takes one starting copy outside `starting_unlocks`, and `_hand_out` deals
+`starting_unlocks` among the other units only (`_wanted` over their copies), so a series' later
+books always come from the multiworld. While the books hold those starts, `_pool` takes P, the
+slot's Book Progress, from the room the useful items share and before them:
+`P = max(0, min(book_progress_stages - 1, room))`, `room` the main locations less the copies in the
+pool and the excluded ones, and `plan.stages`, N, is P + 1, or 0 while P is 0; the filler shrinks
+by P. Stage k of N, in a book of d ms, runs from (k - 1) * d / N, exclusive, to k * d / N,
+inclusive, so a checkpoint t ms in is in stage `(t * N + d - 1) // d` (`stage_of`), in integers,
+which the twin's `stageOf` computes in BigInt; one on a seam is in the earlier stage, as the bot's
+credit spans are `(from, to]`, and a book's finish is in the last stage whatever d is, so a book of
+0 ms divides by nothing. `exclude_main` deals the pool again through `_deal`: a list's own excluded
+watch, track or finish can lower P, and at P 0 the books give their own starts back, `_hand_out`
+deals every unit as with the option off, and P stays 0, even where that deal frees room.
+`make_room_for_exclusions` runs before any rule or slot_data is made. `summary()` gains `BP`,
+`stages` and `S_books` after `T`, and `stages` on a book's row while there are stages; `S` still
+counts every starting copy.
+
+**Book Progress, the rules and the goal** (`constants.py`, `__init__.py`, `rules.py`,
+`registry.py`). Book Progress is item 1,347,000,103, and 1,347,000,102 stays free for a later
+release's Film Reel. `_fixed_classes` makes it `progression_skip_balancing`, so progression
+balancing never moves one earlier for a slot that lags, and `create_items` puts every copy in the
+pool, never precollected, so the fill spreads them through the multiworld. `create_regions` keeps
+`stage_at`, a book location's address to its stage above 1, and `set_rules` caches one rule per
+(unit, step, stage): stage 1 is `has(<unit>, step)` as before, a later one
+`rules.has_steps([(<unit>, step), ('Book Progress', stage - 1)])`. The goal counter takes an
+audiobook only once its finish is in logic: `rules.counter_change`, which `collect` and `remove`
+call, adds a book unit's opened share only while the state holds all P Book Progress, so the copy
+that brings the count to P adds every book unit's share at once, the removal below P takes them
+out, and a copy past P (from `/send`) moves nothing. `book_units` holds the slot's book unit names
+while P is above 0, set in `stage_generate_early` after the exclusions. `fixed_items(progress)`
+holds Book Progress, after Remote Control and before Buffering, only with `progress`, and has no
+default, so every caller decides; `Registry.count_progress` sets `has_progress` and `fixed` from
+the plans, and `stage_generate_early` runs it again once every list's exclusions are dealt, which
+can take a list's Book Progress to none. `static_item_table()` always holds it (20,018 items), so
+the Options Creator's pickers offer it.
+
+**The builder** (`helpers/apMediaYaml.js`, `commands/apmedia.js/yaml.js`). `bookEntry(work)` writes,
+for a work of kind `book`, `se` (its series, cleaned) and `sq` (its number, when the catalog's is
+finite, from 0 to 9,999, and 0 or at least 0.000001: a smaller one would reach the file in exponent
+form, which Archipelago's PyYAML reads as text) on every list whatever `book_series_order` says, so
+in a list it wrote a hand edit, a roll or a trigger that turns it on still plans the series; a list
+built before 0.4.1 carries neither (Known, and left, below). `lib.series()` groups the catalog's
+works of kind `book` by `contracts.seriesKey(author, series)`, the key the world makes from the
+entry. `series:` in `titles` (`TITLE_PREFIX`) names one group by its series or `<author> <series>`,
+through `pickTitle`'s matching, and the catalog's `findWorks` fallback stays with `book:` and names
+without a prefix. A series brings one narration of each number, the one in progress when exactly one
+is (`lib.startedWorks()`), else the first by work id, from the first unfinished number while
+`unwatched` is on and without the finished ones after it, then its books with no number by title,
+with no cap. A number counts as finished once any narration of it is, a narration of no running time
+is passed over, and a number the list holds in any narration is not added again; a named series the
+reader has finished whole is left out with a warning, and one that adds nothing says nothing. With
+the option on, `pickBooks` draws one candidate per series beside one per book outside a numbered
+chain, each series a run of up to `booksPerSeries`, and `have` counts the distinct series keys among
+the listed books with `sq` plus the other listed books. `summary.series` holds a row per series unit
+of the plan (`seriesRows`: the first listed book's `se`, the unit's steps, the step-1 book's `sq`,
+and the list's books of that series with no number), and `summaryHead` writes them after the
+playlist lines, the two sharing `PLAYLIST_LINES` (5) and one count line for the rest. For Book
+Progress, `itemsText` names `<P> Book Progress` first, `startPart` writes the reply's start and the
+file's line 2 ("2 open, and 3 audiobooks to stage 1 of 10", or "3 audiobooks open to stage 1 of 10"
+when nothing else starts open), "Almost everything starts open" counts the Book Progress with the
+unlocks left to find (`C - S + P < 2`), and the warnings read the twin's plan: the room warning
+while P is below `book_progress_stages - 1` and the list holds an audiobook, the displaced warning
+while `displaced` (how many fewer Wild Tickets, Fast Forwards and Remote Controls the list gets than
+with Book Progress off) is above 0, and the own-places warning while `progressShort` is true. Only
+the twin works that out (`freePlaces`, which `shortOfPlaces` reads; `plan.py` never asks, and
+Generate's fill finds such a list out): for some j from 1 to P, fewer than j places that can hold a
+Book Progress are free before the j-th one. The count starts at the places of need below j that the
+starting copies open (the main locations, and under `checkpoint_items: anything` the checkpoints
+too; an audiobook's place needs its stage less one, its finish all P). Each unit in the pool then
+walks its next steps from the last it took while a place is free, each step's copy taking one and
+the step adding the places it opens, and a walk whose best beats the count sets it, leaving the unit
+at that step; the walks repeat until none does, since one unit's places can carry another past a
+step that opens nothing. The places the earlier Book Progress take are left out, so a list the count
+calls short cannot fill alone, and it can still miss a rare tight list, where an earlier Book
+Progress takes a place a pool copy needs: the final review's exact search over 5,996 random lists
+found 2 such misses, against 34 before the walk, both with no place to spare by the count, and its
+verifier found two with a place to spare that stopped at Generate alone. "Cannot fill alone" holds
+under `accessibility: items`, the default, or `full`; under `minimal`, Generate leaves out what it
+cannot place once the goal can be met without it. A `book_progress` or `book_progress_stages` kept
+random or set by a trigger is planned a second time at its worst (`progressAtWorst`: on when the
+file, a roll or a trigger can turn it on, at the most stages any of them gives), and those three
+warnings are judged on that plan alone, each ending with the roll sentence, while the start and the
+items line keep the file's values. `yaml.js` takes
+`book_series_order`, `books_per_series`, `book_progress` and `book_stages` through `more:` alone, so
+`/apmedia` stays at 3,719 characters and 17 subcommands, and adds a warning for a
+`book_series_order` or `book_progress` typed true for a list with no series or no audiobook (a
+file's own value says nothing). `!apmedia ?` lists the four keys, the help embed at 3,606 of its
+4,096 characters at a five-character prefix.
+
+**The bot: the stage gate** (`helpers/apMediaCredit.js`, `helpers/apMediaGame.js`). `indexSlot`
+reads `book_progress` into `index.bookProgress`: null without one, else
+`{stages, item, known, why}`, `known` only for a stage count from 2 to 20 and an item id the seed
+uses for nothing else (`STAGES_MIN` and `STAGES_MAX` are kept in the module, so it reads a block
+before the contracts name the option), and `why` names the first part that fails, logged once per
+seed and slot: "Plex Media: <slot>'s seed has Book Progress this bot cannot read (<why>), so it
+keeps every audiobook check past the first stage banked." `buildDerived` keeps a cp row's third
+value as the checkpoint's `stage`. `stageOf(index, entry, id)` is 1 without a block and for
+anything but a book, a checkpoint's own stage, and the last stage for the finish or for a stage
+missing or past the last; while the block is not known, a stage-1 checkpoint reads 1 and every
+other book id `Infinity`. `openStage` is one more than the Book Progress received, up to the last
+(1 while the block is not known), and `idOpen` is `isUnlocked` and `stageOf <= openStage`.
+`creditIds` sends an open book's ids in an open stage as before and banks the rest under either
+`locked_watches` setting, counting them as `staged` (in `banked` too, and in the `apmedia-credit`
+record); a locked book follows `locked_watches` as any title does. `settleBank` sends an open
+entry's banked ids once their stage opens, as an unlock does, so a Buffering lets them past and a
+Rights Expired on the book holds them, and its line says "open to stage 3 of 10", or "open to the
+end", where it says "unlocked". `onItems` posts one arrival line per Book Progress past the
+binding's item cursor, before `settleBank`'s lines, so the first inventory a binding sees and a
+reconnect's whole list post none, and `takeItems` passes over the item. `waitingOf` counts an
+audiobook's location only while its stage is open, so the waiting-on marks and the polite exit's
+third tier pass over another player's key item in a closed stage.
+
+**The bot: lines and views.** The arrival reads "`ZackPlex` got Book Progress from `Watcher`: its
+audiobooks are open to stage 2 of 10." ("... are open to the end." with the copy that opens the
+last stage, "... were open to the end already." past it). `creditLine` takes `staged`: a credit
+that finishes a book while its finish waits reads "`ZackPlex` finished **Emma by Jane Austen**, 6
+checks waiting for Book Progress: its last stage opens with the 9th (1 so far)" under `completions`
+and `all`, and any other line it posts for such a credit ends ", 6 waiting for Book Progress". A
+standing (`readStanding`) of an open book in a known block gains `stages`
+(`{open, of, openToMs, have, finishWaits}`, `finishWaits` true while the book's finish id is not in
+`sets.earned`: not checked by the room, another player's collect included, and not pending, banked
+or held), each checkpoint point its `stage`, and `waiting.staged` and `text.stage`; `openToMs` is
+the last whole minute at or before `open * d / of`, since `formatDuration` rounds and would show a
+stage that ends in the 30 s before a minute as that minute, whose checkpoint is in the next stage. A
+locked book, such as a series' later one, shows its opener and no stage. `progress()` leaves out a
+book whose finish is banked and every other location earned (`finishedEarly`), and `pickTier` gives
+tier 6, ranked after every title that earns now, to a book whose next unearned checkpoint, or with
+none left its unearned finish (`stages.finishWaits`), is in a closed stage, hinted or not. Both
+copies of `waitsForStage`, the game's for `pickTier` and `progress.js`'s for `pickLine`, read the
+flag, so a book whose finish another player's collect checked, with every checkpoint earned, takes
+its usual tier and, under `played`, the `<length> to finish` pick. `list()` gives a ready book's row
+`stage` while stages are closed, with `finished` once its finish waits among its banked ids;
+`statusRow` gains `staged` and `bookProgress` (`{have, copies, open, stages}`, null without a known
+block or a known inventory); `hintLine` names the stage of a banked id or of a checkpoint past the
+open stage, and the last stage of the finish; the welcome adds the Book Progress line with the stage
+open now, and `poolText` names `<P> Book Progress` first. `redeem` of an open book short of its last
+stage spends nothing and says it is open already, to stage k of N, and a ticket on a locked book
+opens it to the stage the others have reached; `fastForward` banks a checkpoint in a closed stage
+and is spent, naming the lowest closed stage among what it banked; `creditManual` counts the staged
+checks apart; and `leaveStatus` gains `openStaged`, which `leave.js` names in the question. Two Plex
+Media slots of one seed, one with a block and one without, each read their own: the runtime and its
+index are per binding, and the slot_data cache is keyed by seed and slot, so each slot's credit,
+lines and views follow its own block, or none, and a Book Progress one slot receives opens no stage
+of the other (`test/apMediaBookProgressSlots.test.js`).
+
+**Series in the views.** `groupOf` gives a book carrying `se` and a finite `sq` (slot_data gives
+them only to a series unit's books) the group `series|<u>`, named by its series, and `list()` sorts
+a series group's rows by step, a stable sort that keeps list order for a tie, since a `book:` piece
+named before a `series:` piece comes first in the list; `rowLine` writes `Book <number>: ` before
+the title in such a group. `credit.isUnlocked` and `redeemKeys` needed no change: a series book
+opens once its unit's count reaches its step, and a Wild Ticket opens that book alone, the copies
+still counting from the first book.
+
+**Known, and left.**
+- No series Box Set and no `sc` until world 0.4.2 brings Box Sets; a list built before then carries
+  no `sc`.
+- A list built before 0.4.1 carries no `se` or `sq`, so `book_series_order` turned on in it by hand
+  plans no series unit while slot_data says true, and nothing warns: the world reads it as a list
+  with no series. Attached to `/apmedia yaml` again, the list gets both, and its titles are picked
+  afresh.
+- A bot older than world 0.4.1 on a seed with Book Progress counts the item as an unlock and sends
+  every stage at once: the bot deploys before any 0.4.1 seed exists, and is not rolled back below
+  0.4.1 once one holds a Book Progress.
+- Exclusions only generation knows can lower P: the reply planned more stages than the seed holds,
+  and slot_data, the welcome and `/apmedia status` give the seed's.
+- A block this bot cannot read keeps every audiobook check past stage 1 banked and posts no arrival
+  line; its finished line leaves the last stage out, a Fast Forward's part reads "waiting for Book
+  Progress", the manual check's reply names no stage, and status, the welcome and the pool line
+  leave Book Progress out.
+- A list row names no narration, only `<title> by <author>`, so nothing a player sees says which
+  narration of a number the list took, and a play of the other one matches nothing on the list and
+  earns nothing. A `book:` piece after a `series:` piece keeps the dedup by entry key, so it can add
+  the other narration of a number the series took.
+- The `/apmedia yaml` titles option's description names no `series:`, which keeps `/apmedia` at
+  3,719 characters.
+
 ### `/apmedia` and its buttons
 
 `commands/apmedia.js/index.js` gates every subcommand on `apMediaEnabled`, read on each call (the
@@ -4603,8 +4847,9 @@ Creator"); a subcommand takes at most 25, so `label`, `starting_unlocks`, `wild_
 `locked_watches`, `checkpoint_items` and world 0.3.0's thirteen (`snack_variety`, `fast_forwards`,
 `remote_controls`, `snack_bar_trades`, `snack_bar_price`, `trap_percentage`, `buffering_weight`,
 `rights_expired_weight`, `commercial_break_weight`, `shuffle_mode_weight`, `rewind_weight`,
-`intermission_weight`, `slow_motion_weight`) and world 0.4.0's `songs_per_unlock` arrive through
-one `more` option in the prefix's key=value form, read without case, dashes or underscores
+`intermission_weight`, `slow_motion_weight`), world 0.4.0's `songs_per_unlock` and world 0.4.1's
+`book_series_order`, `books_per_series`, `book_progress` and `book_stages` arrive through one
+`more` option in the prefix's key=value form, read without case, dashes or underscores
 (`yaml.js` `KEYS`). The `playlist` option's description, "1-10 Plex playlists split by ; (songs
 per unlock: more:songs_per_unlock=N, default 3 or the file's)", is 99 of Discord's 100 characters,
 and `/apmedia` 3,719 of its 4,000, with 17 subcommands. Anyone may build, and one build reads
@@ -4744,13 +4989,14 @@ Creator file never holds the titles. Generation cannot pick them either: the wor
 access, and the `!ap next` worker rebuilds a seed from its YAMLs, so the titles have to be in the
 file. The Creator's file therefore carries what to pick, and the bot writes the titles.
 
-**The list settings** (`apworld/plex_media/options.py`) are thirteen options in their own group,
+**The list settings** (`apworld/plex_media/options.py`) are fourteen options in their own group,
 "Your list (the bot picks the titles)". The twelve game options moved into two groups, "Unlocks
 and goal" and "Timesanity", and world 0.3.0's thirteen item and trap options are a group of their
 own, "Items and traps", so the Creator shows six panels: Game Options (`progression_balancing`
 and `accessibility`), the list group, Unlocks and goal, Timesanity, Items and traps, and Item &
 Location Options. World 0.4.0's Songs per Unlock sits in Unlocks and goal, after Episodes per
-Unlock.
+Unlock. World 0.4.1's Book Series Order, Book Progress and Book Progress Stages close Unlocks and
+goal, after Wild Tickets, and List: Books per Series closes the list group, after List: Name.
 
 | Key | Class | Values | Default | Builder param |
 | --- | ----- | ------ | ------- | ------------- |
@@ -4767,12 +5013,14 @@ Unlock.
 | `list_unwatched` | `DefaultOnToggle` | | on | `unwatched` |
 | `list_max_episodes` | `Range` | 1–500 | 24 | `maxEpisodes` |
 | `list_label` | `FreeText` | the list's name | empty, read as `<name>'s list` | `label` |
+| `list_books_per_series` | `Range` | 1 to 50 | 3 | `booksPerSeries` |
 
 **Generation reads none of them.** `option_values()` hands the plan `OPTIONS` alone, so ids, names,
 the plan, the data package and slot_data are the same with or without the list settings.
 `test_pure.py` shows it on the plan, the registry, the data package and slot_data even with the
-settings handed to the plan, and scenario H generates one list twice, once with all thirteen
+settings handed to the plan, and scenario H generates one list twice, once with all fourteen
 changed, and requires the same digest, data package, locations, starting items and slot_data.
+`list_books_per_series` is read only while `book_series_order` is on, and only by the bot.
 
 Each class's docstring is the Creator's tooltip. It opens with "The bot reads this when it fills
 in your titles (/apmedia yaml):", names other options by their display names (List: Titles, TV
@@ -5034,14 +5282,14 @@ for the player.
   and the file is then refused; neither the Options Creator nor the bot writes one.
 
 **Writing it back.** `validateParams` records `p.list`, the list settings the titles were picked
-with, and `renderYaml` writes them after the 26 game options in every file the bot builds,
+with, and `renderYaml` writes them after the 29 game options in every file the bot builds,
 with a file or without: `list_preset` by name, each count as a number or `preset`, the texts as
 JSON strings, `list_unwatched` as true or false, `list_max_episodes`, and `list_label` empty unless
 a label was given, so a copy under another name gets its own. A count equal to what the active
 preset gives is written as `preset`, also when it was given as a number, so it follows a preset
 given later. Built from options alone, counts, titles, a playlist or a collection given without
 `preset:` record `list_preset: none`. The `passthrough` keys come next, each value as one line of
-JSON flow, with a random game option in that option's own place among the 26. A key stays
+JSON flow, with a random game option in that option's own place among the 29. A key stays
 plain when it is an identifier YAML 1.1 does not read as a boolean or null, and is quoted
 otherwise. A setting in `asWritten` is written as its copied line in its own place, among the
 game options or the list settings. `requires` gains `plando:` after `version:` when the file asked
@@ -5077,7 +5325,7 @@ your own list.", and a new name builds it for them. The reply adds "📄 Setting
 with "the options you typed replace the file's" when any were typed, a ♻️ line with how many of
 the file's titles a fresh pick replaced when it had any, and one ⚠️ line naming the game options
 left random by their Creator names and keys, with their defaults: the first six (`RANDOM_SHOWN`),
-then "; and N more", since a file can leave 25 of the 26 random, all but `songs_per_unlock`. The
+then "; and N more", since a file can leave 28 of the 29 random, all but `songs_per_unlock`. The
 summary's first lines (`summaryHead`) are the counts, how a music playlist went on when the list
 has one (`playlistText`), the start and the goal, and "Items: …", the Fast Forwards, Remote
 Controls, traps (by name) and snacks the plan deals (`itemsText`). A list built while the
@@ -5126,9 +5374,34 @@ the bot wrote carried `Plex Media: 0.3.0`.
 World 0.4.0 (2026-11-14) went the same way, `world_version` 0.4.0 in the same four places. Unit
 keys were only added, so `BUILDER_VERSION` and the slot_data schema stay 1: a list without
 `songs_per_unlock` keeps every key, id and name it had, and the two goldens changed only
-`world_version` and the new key, at 0. **Every YAML the bot writes now carries
-`Plex Media: 0.4.0`**, so the generating PC needs 0.4.0 before any of them is generated, and the
-`!ap next` worker rebuilds older seeds with it.
+`world_version` and the new key, at 0. From then every YAML the bot wrote carried
+`Plex Media: 0.4.0`, so the generating PC needed 0.4.0 before any of them was generated, and the
+`!ap next` worker rebuilt older seeds with it.
+
+World 0.4.1 (2026-12-09) went the same way, `world_version` 0.4.1 in the same four places and in
+`test_creator.py`, with the written `requires` pinned in `test/apMediaYaml.test.js`. Its first step
+froze 0.4.0's plans before any world module changed: `apworld/tests/freeze_plans.py`, pure Python,
+wrote `apworld/tests/fixtures/world_0_4_0_plans.json` from the untouched modules (nine seeds, two of
+them with excluded mains dealt through `exclude_main` as `make_room_for_exclusions` deals them), and
+`test_lists_without_the_0_5_0_options_plan_exactly_as_world_0_4_0_did` holds every list without the
+0.4.1 options to it, once `strip_world5` has asserted and popped the new summary keys (`BP`,
+`stages` and `S_books` at 0, no entry row with `stages`) and the new slot_data keys
+(`book_series_order` false, `book_progress` null). The test, `strip_world5`, `OPTIONS_0_5`,
+`J_WorldFive` and `slot_data_world5.json` keep the names wave 5's plan gave them and hold only the
+releases so far. The script already holds the six seeds 0.4.2's first step freezes with 0.4.1's
+modules (`seeds_0_4_1`: series order with Book Progress at 2 stages, Book Progress at 10 stages with
+checkpoints open to anything and at 20, books short of room with excluded finishes, a series whose
+excluded finish takes its Book Progress, and a saved-playlist entry at 3 songs per unlock), counts
+Book Progress again after a seed's exclusions as `stage_generate_early` does, and refuses to write
+`world_0_4_1_plans.json` until `RELEASES` names 0.4.1's deploy commit. Released fields keep their
+places and new ones append in ship order: the four new fields come after `list_info` in
+`PlexMediaOptions` and the new options after `songs_per_unlock` in `OPTIONS`, since Generate rolls
+random options in field order and the `!ap next` worker generates an old seed again (A1 pins 0.4.0's
+order and the four after it). **Every YAML the bot writes now carries `Plex Media: 0.4.1`**, so a PC
+with 0.4.0 refuses it, and once a 0.4.1 seed holds a Book Progress the bot is not rolled back below
+0.4.1: an older bot counts the item as an unlock and sends every stage at once. A world or
+apworld-text fix after a deploy takes the next number, and each later release freezes the plans of
+the one before it first.
 
 **World 0.4.0: songs per unlock.** `songs_per_unlock` (`SongsPerUnlock`, 0 to 15, `off` being 0)
 cuts each music playlist on the list into parts of that many songs, and every part of one playlist
@@ -5275,9 +5548,10 @@ long playlist. A `songs_per_unlock` added by hand to a YAML that still requires 
 warning on a 0.3.0 install, and that seed gets whole parts.
 
 **Known limits.** The Creator's Item & Location Options pickers offer the class tables' names,
-`Unlock 1` to `Unlock 20000`, `Check 1` to `Check 60000`, the seventeen fixed items (Popcorn,
+`Unlock 1` to `Unlock 20000`, `Check 1` to `Check 60000`, the eighteen fixed items (Popcorn,
 Nachos, Large Soda, Candy Bar, Hot Dog, Soft Pretzel, Ice Cream Sandwich, Wild Ticket, Fast
-Forward, Remote Control, Buffering, Rights Expired, Commercial Break, Shuffle Mode, Rewind,
+Forward, Remote Control, Book Progress, Buffering, Rights Expired, Commercial Break, Shuffle Mode,
+Rewind,
 Intermission and Slow Motion), the groups Snacks, Useful, Traps and Everything, and Everywhere,
 because the real names exist only per seed ("Ids, names and the data package").
 Everything and Everywhere translate to the slot's own units and locations, and a numbered name
@@ -5360,8 +5634,8 @@ have no key.
 An `error` or `ok` detail also ends with `; <note>` when the install at `archipelagoInstallDir`
 holds no `plex_media.apworld`, or one that is not the bot's build (`apworldDetail()`, through the
 `apworld` dep, `helpers/apworldBuild.js` by default):
-`the installed plex_media.apworld is world 0.4.0 with 2 files that differ from the bot's`,
-`... is world 0.3.0, the bot's is 0.4.0`, `... has no world version, the bot's is 0.4.0`,
+`the installed plex_media.apworld is world 0.4.1 with 2 files that differ from the bot's`,
+`... is world 0.4.0, the bot's is 0.4.1`, `... has no world version, the bot's is 0.4.1`,
 `no plex_media.apworld is installed in Archipelago` or
 `the installed plex_media.apworld cannot be read (EACCES)`, each followed by `: /apmedia apworld`.
 The note never changes the status, so the health monitor sends no DM for it. A blank
@@ -5371,8 +5645,9 @@ code block. The first read builds the bot's apworld in memory once per process (
 `cachedBuild`), and later reads compare again only when the installed file's size or modification
 time changed. `test/apMediaGameApworld.test.js` covers each note.
 
-**Command log.** `apmedia-credit` (`{slot, source, title, sent, held, banked}`, `source` also
-`fastforward`) for each credit that sent, held or banked something, `apmedia-refused`
+**Command log.** `apmedia-credit` (`{slot, source, title, sent, held, banked, staged}`, `source`
+also `fastforward`, `staged` the banked checks of an open audiobook that wait for their stage) for
+each credit that sent, held or banked something, `apmedia-refused`
 (`{slot, watchId, reason}`), `apmedia-reconnected` (`{slot, watchId, from, sent}`, `from` the state
 `/apmedia retry` found, or `refused`), `apmedia-stale` and `apmedia-orphaned` (`{slot, watchId}`),
 `apmedia-goal` (`{slot, done, goal}`) the first time a slot's goal goes out, `apmedia-trap`
@@ -5484,7 +5759,7 @@ neither `A0` nor `A1`):
   the room must record the goal, the relay must never post the game client's own join or leave,
   and nothing may land in `data/`.
 - `H`, the list settings and the Options Creator. `H_ListSettingsIgnored` (`test_generate.py`)
-  generates one list twice, once with all thirteen list settings changed, and requires the same
+  generates one list twice, once with all fourteen list settings changed, and requires the same
   seed. `H_CreatorFiles` (`test_creator.py`) makes three files with Archipelago's own
   `Utils.dump`, the way the Creator would export them: an untouched form, one with eight changes,
   and one whose texts are long enough for `Utils.dump` to wrap in each of its quoting styles. They
@@ -5511,22 +5786,53 @@ neither `A0` nor `A1`):
   `Road Trip (playlist)`; and the first 3 songs are one location on both lists. A part longer than
   `songs_per_unlock` stops generation naming the player, and the worker rebuilds and verifies
   every slot.
+- `J` (`J_WorldFive`): world 0.4.1's audiobook series order and Book Progress. Five Fan lists a
+  series of three numbered books, out of number order, and a fourth with no number under
+  `book_series_order`, beside a movie, a season, a playlist, an album and The Hobbit, with Book
+  Progress at 4 stages; Plain Fan lists the movie, the season and the series' second book with both
+  off; and ChecksFinder. The numbered books are one unit, `The Long Road: Next Book`, in number
+  order, while the numberless book and Plain Fan's second book have units of their own, the second
+  book's finish has one id on both lists, and only Five Fan's numbered books carry `se` and `sq`.
+  Each series book fails one copy short of its step and passes at it with every Book Progress held;
+  Five Fan's 3 Book Progress are placed as progression that skips balancing, none at the start,
+  every book unit starts with one copy, and The Hobbit's checkpoints sit in stages 1, 2, 3 and 3.
+  The seed is generated again under another `PYTHONHASHSEED`, the worker verifies every slot, and
+  Five Fan's slot_data is the bot's second golden file.
+- `L` (`L_BookProgress`): audiobooks in stages on two lists beside ChecksFinder. Stage Fan holds two
+  movies, three audiobooks and a series of two at 5 stages under `book_series_order` and
+  `starting_unlocks: 2`, with room for 4 Book Progress; Stage Two holds two audiobooks alone at 10
+  stages under `checkpoint_items: anything`, with room for 2, so 3 stages. Each list's Book Progress
+  is placed and none is at the start, every book unit starts with one copy, the series' second
+  book's finish needs both its copy and every Book Progress, Stage Fan's goal fails with one Book
+  Progress short, the seed is generated again under another `PYTHONHASHSEED`, and the worker
+  verifies every slot and, given one Book Progress as `/send` hands it out, takes Stage Two's second
+  stage into logic. `L_BookProgressExcluded`: Drop Fan, two audiobooks under
+  `checkpoint_items: anything` whose two excluded finishes take their Book Progress from 2 to none,
+  beside ChecksFinder: the seed has no Book Progress in its fixed items, package or Books group, the
+  block is null, and the starting unlock is dealt as with the option off.
 
-Every seed of A to F must ship a data package of real names that passes the copy of
-archipelago.gg's upload check, let MultiServer resolve a title by name, keep every slot_data id
-among its own slot's locations or starting items, show titles in its spoiler, keep the excluded
-checkpoints to filler, give each location its own unit's rule, and keep the goal counter in step
-through `collect` and `remove`, and so must H's seeds. `--pure` stops after `test_pure.py`, and
+Every seed of A to F and of H to L must ship a data package of real names that passes the copy of
+archipelago.gg's upload check, holding Book Progress, in its Books and Everything groups too,
+exactly while one of the seed's lists holds one; let MultiServer resolve a title by name; keep every
+slot_data id among its own slot's locations or starting items; place exactly the plan's useful
+items, traps, snacks and Book Progress, no Book Progress at the start, and say so in slot_data, the
+`book_progress` block and a book's three-value cp rows included; show titles in its spoiler; keep
+the excluded checkpoints to filler, and no Book Progress on an excluded location of any game; give
+each location its own unit's rule, at its step and its stage, the stage read from slot_data as the
+bot reads it; and keep the goal counter in step through `collect` and `remove`, an audiobook
+counting once every Book Progress is held. `--pure` stops after `test_pure.py`, and
 `--update-golden` rewrites the golden files instead of comparing them: `builder1_mixed.expect.json`,
-scenario B's slot_data and the three Options Creator exports. `make_plan_cases.py` regenerates
-`test/fixtures/apmedia/plan_cases.json`, which `test/apMediaPlan.test.js` checks the JavaScript plan
-against. **A change to slot_data fails `test_pure.py` on the `--update-golden` run that writes it**:
+scenario B's slot_data, from world 0.4.1 scenario J's
+(`test/fixtures/apmedia/slot_data_world5.json`) and the three Options Creator exports.
+`make_plan_cases.py` regenerates `test/fixtures/apmedia/plan_cases.json`, which
+`test/apMediaPlan.test.js` checks the JavaScript plan against. **A change to slot_data fails
+`test_pure.py` on the `--update-golden` run that writes it**:
 `SongsPerUnlockTest.test_the_bots_songs_fixture_is_what_the_world_writes` compares
 `test/fixtures/apmedia/songsSlotData.js`, built from scenario B's slot_data, with what the world
-writes, and `run.py` runs the pure tests before the goldens are rewritten. The next run passes;
-the failure's own text says to rerun `--update-golden` when `slot_data_mixed.json` is behind. The
-full run of 2026-11-14 counted 68 tests in `test_pure.py`, 105 in `test_generate.py`, 6 in
-`test_e2e.py` and 21 in `test_creator.py`, all passing, in 41 s.
+writes, and `run.py` runs the pure tests before the goldens are rewritten. The next run passes; the
+failure's own text says to rerun `--update-golden` when `slot_data_mixed.json` is behind. The full
+run of 2026-11-14 counted 68 tests in `test_pure.py`, 105 in `test_generate.py`, 6 in `test_e2e.py`
+and 21 in `test_creator.py`, all passing, in 41 s.
 
 **The Node side** (`test/apMedia*.test.js`, `test/apworldBuild.test.js`). The orchestrator tests run
 the real `apMediaGame` and the real `ApMediaClient` against `test/helpers/apMediaServer.js`, a
@@ -5766,7 +6072,47 @@ and left." under "Plex playlists", and the trap hint under "A polite exit"); non
 live room, Plex server or Discord, and Phase 20 of `BUGTESTING.md` is their checklist. DeathLink,
 TrapLink and Plex control add theirs under "Known, and left." in their own sections; none of it has
 met a live room, Plex player, voice channel or another DeathLink or TrapLink game, and Phase 22 of
-`BUGTESTING.md` is their checklist.
+`BUGTESTING.md` is their checklist. World 0.4.1's audiobook series order and stages add theirs under
+"Known, and left." in "Audiobook series order and stages"; none of it has met a live room, and
+Phase 23 of `BUGTESTING.md` is its checklist.
+
+World 0.4.1's audiobook series order and stages have tests on both sides. `test_pure.py`'s
+`BookSeriesTest` and `BookProgressTest` hold the series key, `_series`'s order, the starting copies,
+the entries' fields and refusals, slot_data's fields, the stages and their seams, the room and its
+order, the drop at P 0 through `exclude_main`, the goal counter's step, the package and the reserved
+names, and its MirrorTest runs `seriesNorm`, `seriesKey`, `unitKey` and `stageOf` against the
+world's own. `make_plan_cases.py` adds four series cases and six Book Progress cases (39 in all),
+which `test/apMediaPlan.test.js` compares as every case, with a tie between an astral title and a
+U+FFFD one, `stageOf` past 2^53 / 20, and `progressShort`, which only the twin computes, of its own:
+the final review's lists that only a walk with a free place finds short (C2 and C3), a walk's best
+kept over its last, the walks repeated in either list order, a unit's next walk started from its
+best step, and two property tests over the plan cases and 300 seeded lists: the count is never above
+the one before the fix, and for each j it equals a brute force over every order of the pool's
+copies. On the frozen generator, scenarios J and L and every seed's checks (above) hold the series
+units, the stage rules, Book Progress's placement and package, and the goal counter's book share.
+The builder's tests are in `test/apMediaYaml.test.js`'s `world 0.4.1` block, over a series catalog
+built in the file (the series picks and runs, the entries' `se` and `sq`, the reply's series lines,
+every Book Progress warning, and a random or triggered Book Progress warned at its worst),
+`test/apMediaCreatorFile.test.js` and `test/apMediaCommand.test.js` (the `more:` keys and both typed
+warnings). On the bot's side, `test/apMediaCredit.test.js` holds the block, each `why`, a cp row's
+stage, `openStage` and `idOpen`; `test/apMediaBookProgress.test.js` (29 tests) and
+`test/apMediaBookSeries.test.js` (6) run the real game, client and store against the stand-in room
+on `test/helpers/apMediaWorld5.js`'s slot_data (a series of three and a book of it with no number,
+Pride and Prejudice and The Hobbit, Book Progress at 4 stages only when a test asks for it, since a
+block stage-gates every book), and the series file pins the two world pages' sentences that
+`book_series_order` can be changed by hand only in a list built for 0.4.1 or later;
+`test/apMediaCommandWorld5.test.js` (6) holds the commands' renders and the help key list within its
+4,096; `test/apMediaBookProgressSlots.test.js` (3) runs one seed with two of the owner's slots, one
+with a block of 4 stages and one as world 0.4.0 wrote it, through credit, lines and every view;
+`test/apMediaWaiting.test.js` and `test/apMediaLeave.test.js` hold the marks and the leave's tier in
+a closed stage; and `test/apMediaWorldFiveGolden.test.js` reads `slot_data_world5.json` and fails
+while it is missing. Every mutant run at the build was killed: 70 in the world, the contracts and
+the twin, 18 on the frozen generator, 123 in the builder, `yaml.js` and the twin's `progressShort`,
+and 85 in the bot's credit, game and commands. The final review's fixes ran 20 more: 7 in the twin's
+count, 11 in the picks' `finishWaits` and 2 that leak one slot's block into another's views; 18 were
+killed, and the other 2 are equivalent (a walk committed on an equal best, and `every` for `some`
+over a book's one finish). After the verification, the twin's repair also killed the verifier's 9
+mutants of the count, among them a unit left where its walk ran dry, which had passed every test.
 
 ---
 
@@ -8407,3 +8753,4 @@ them as a transcript, with `--errors`, `--command=`, `--user=`, `--since=`, `--n
 | Plex Media playlists             | `/apmedia switch playlists on`, then each change on the slot's list | `helpers/apMediaGame.js` (`listsPlan`, `runLists`, `listsDone`, `removeLists`), `helpers/apMediaPlexLists.js`, `apMediaPlex.js` (the owner calls) |
 | DeathLink and TrapLink           | `/apmedia switch deathlink on` or `traplink on`, then a Plex session's end, a person's `!skip` or `!stop` (`bot.stop(cause)`), a disconnect, a trap that fires, a bounce from the room | `helpers/apMediaGame.js` (`sessionEnded`, `voiceCut`, `onDeath`, `applyDeath`, `sendTrapLinks`, `onTrapLink`), `apMediaLinks.js`, `apMediaClient.js` (tags and bounces), `apMediaWatch.js` (sittings), `apMediaVoice.js` (`onCut`), `apMediaTraps.js` (`death`), `archipelagoMonitor.js` (`sentByBoundSlot`) |
 | Plex control                     | `/apmedia switch control on` or `stops on`, then an armed trap, a Rights Expired or a received death | `helpers/apMediaGame.js` (`plexTarget`, `plexStop`, `expiredStops`), `helpers/apMediaPlexControl.js`, `apMediaPlex.js` (`companion`, `terminate`); `apMediaPlexControl` and `apMediaPlexOwnPlayers` in `config/config.js` |
+| Audiobook series and stages      | `book_series_order` and `book_progress` in a list, then a Book Progress from the room | `apworld/plex_media/` (`plan.py` `_series`, `_pool`, `stage_of`; `rules.py` `has_steps`, `counter_change`; `registry.py` `count_progress`), `helpers/apMediaYaml.js` (`bookEntry`, `lib.series()`), `apMediaPlan.js` (`seriesSteps`, `stageOf`, `progressShort`), `apMediaCredit.js` (`stageOf`, `openStage`, `idOpen`), `apMediaGame.js` (`creditIds`, `settleBank`, `arrivalLines`, `groupOf`) |

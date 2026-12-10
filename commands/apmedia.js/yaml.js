@@ -58,6 +58,7 @@ const KEYS = Object.freeze({
 	year: 'years',
 	unwatched: 'unwatched',
 	maxepisodes: 'maxEpisodes',
+	booksperseries: 'booksPerSeries',
 	timemovies: 'timeMovies',
 	timesanitymovies: 'timeMovies',
 	timeepisodes: 'timeEpisodes',
@@ -70,6 +71,11 @@ const KEYS = Object.freeze({
 	goal: 'goalPercent',
 	episodesperunlock: 'episodesPerUnlock',
 	songsperunlock: 'songsPerUnlock',
+	bookseriesorder: 'bookSeriesOrder',
+	seriesorder: 'bookSeriesOrder',
+	bookprogress: 'bookProgress',
+	bookprogressstages: 'bookStages',
+	bookstages: 'bookStages',
 	tvunlock: 'tvUnlock',
 	startingunlocks: 'startingUnlocks',
 	wildtickets: 'wildTickets',
@@ -119,19 +125,25 @@ const SLASH = Object.freeze({
 	'tv-unlock': 'tvUnlock',
 	'episodes-per-unlock': 'episodesPerUnlock',
 });
-const KEY_LIST = 'name, preset, movies, shows, albums, books, titles, playlist (both take several, split by ;), collection, genre, years, unwatched, max_episodes, '
-	+ 'time_movies, time_episodes, time_albums, time_books, goal_percent, tv_unlock, episodes_per_unlock, songs_per_unlock, label, '
+const KEY_LIST = 'name, preset, movies, shows, albums, books, titles, playlist (both take several, split by ;), collection, genre, years, unwatched, max_episodes, books_per_series, '
+	+ 'time_movies, time_episodes, time_albums, time_books, goal_percent, tv_unlock, episodes_per_unlock, songs_per_unlock, book_series_order, '
+	+ 'book_progress, book_stages, label, '
 	+ 'starting_unlocks, wild_tickets, strict, locked_watches, checkpoint_items, snack_variety, fast_forwards, remote_controls, '
 	+ 'snack_bar_trades, snack_bar_price, trap_percentage, buffering_weight, rights_expired_weight, commercial_break_weight, '
 	+ 'shuffle_mode_weight, rewind_weight, intermission_weight, slow_motion_weight, for';
 
-const MORE_KEYS = Object.freeze(['label', 'songs_per_unlock', 'starting_unlocks', 'wild_tickets', 'strict', 'locked_watches',
-	'checkpoint_items', 'snack_variety', 'fast_forwards', 'remote_controls', 'snack_bar_trades', 'snack_bar_price',
-	'trap_percentage', 'buffering_weight', 'rights_expired_weight', 'commercial_break_weight', 'shuffle_mode_weight',
-	'rewind_weight', 'intermission_weight', 'slow_motion_weight']);
+const MORE_KEYS = Object.freeze(['label', 'books_per_series', 'songs_per_unlock', 'book_series_order', 'book_progress',
+	'book_stages', 'starting_unlocks', 'wild_tickets', 'strict', 'locked_watches', 'checkpoint_items', 'snack_variety',
+	'fast_forwards', 'remote_controls', 'snack_bar_trades', 'snack_bar_price', 'trap_percentage', 'buffering_weight',
+	'rights_expired_weight', 'commercial_break_weight', 'shuffle_mode_weight', 'rewind_weight', 'intermission_weight',
+	'slow_motion_weight']);
+// The world options a shorter more: key stands for.
+const MORE_OPTION = Object.freeze({ strict: 'timesanity_strict', book_stages: 'book_progress_stages' });
 const MORE_SPEC = new Map(MORE_KEYS.map((key) => {
 	if (key === 'label') return [common.normKey(key), { key, type: 'text' }];
-	const option = contracts.OPTIONS[key === 'strict' ? 'timesanity_strict' : key];
+	// A list setting, a count the builder reads, so no world option holds its range.
+	if (key === 'books_per_series') return [common.normKey(key), { key, type: 'range', ...contracts.COUNT_RANGES.booksPerSeries }];
+	const option = contracts.OPTIONS[MORE_OPTION[key] || key];
 	return [common.normKey(key), { key, type: option.type, values: option.values, min: option.min, max: option.max, default: option.default }];
 }));
 
@@ -331,7 +343,7 @@ function settingName(key) {
 
 /**
  * The reply's lines about the attached file: where the settings came from and what changed (head),
- * and the settings left random (middle). A file can leave all 25 game options random, so that line
+ * and the settings left random (middle). A file can leave all 28 game options random, so that line
  * names a few and counts the rest, and fitLines may still leave it out to keep the next steps.
  * @returns {{head: string[], middle: string[], dmHead: string}} dmHead: head's first line as the
  *   owner reads it in the Send to the owner DM, where the builder is someone else
@@ -500,9 +512,18 @@ async function run(ctx) {
 	// Only a typed number: every list the bot writes holds songs_per_unlock, so one attached again
 	// without a playlist would say this each time.
 	const typedSongs = params.songsPerUnlock !== undefined && String(params.songsPerUnlock).trim() !== '';
+	// The same for book_series_order and book_progress: a typed value is the list's own, since it
+	// replaces the file's.
+	const typedOn = (param, key) => params[param] !== undefined && String(params[param]).trim() !== '' && !!(summary.options && summary.options[key]);
+	const typedSeries = typedOn('bookSeriesOrder', 'book_series_order');
+	const typedProgress = typedOn('bookProgress', 'book_progress');
 	const middle = [
 		...fromLines.middle,
 		...(typedSongs && !(summary.playlists || []).length ? [`\u26A0\uFE0F ${settingName('songs_per_unlock')} cuts a music playlist into parts, and this list has none.`] : []),
+		...(typedSeries && !(summary.series || []).length
+			? [`\u26A0\uFE0F ${settingName('book_series_order')} opens an audiobook series one book at a time, and this list has none.`] : []),
+		...(typedProgress && !(summary.counts && summary.counts.book > 0)
+			? [`\u26A0\uFE0F ${settingName('book_progress')} opens audiobooks in stages, and this list has none.`] : []),
 		...(summary.warnings || []).map((w) => `\u26A0\uFE0F ${common.esc(w)}`),
 	];
 	for (const miss of summary.misses || []) {

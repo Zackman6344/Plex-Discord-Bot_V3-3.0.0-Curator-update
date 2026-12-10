@@ -1,7 +1,7 @@
 [
 	{
 		"name": "movies at the defaults",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Long Film", "y": 2000, "d": 6120000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Short Film", "y": 2000, "d": 5400000},
@@ -18,6 +18,9 @@
 			"RC": 0,
 			"F": 11,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 2, "Nachos": 2, "Large Soda": 2, "Candy Bar": 2, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
 			"units": [
@@ -34,7 +37,7 @@
 	},
 	{
 		"name": "the 0.9 cut at 15 minutes",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Exactly At The Cut", "y": 2000, "d": 1000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "One Past The Cut", "y": 2000, "d": 1000001},
@@ -51,6 +54,9 @@
 			"RC": 0,
 			"F": 1,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 1, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -67,7 +73,7 @@
 	},
 	{
 		"name": "the 0.9 cut at 10 minutes",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 10, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 10, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "One Hundred Minutes", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "One Hundred Minutes Plus", "y": 2000, "d": 6000001}
@@ -83,6 +89,9 @@
 			"RC": 0,
 			"F": 17,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 2, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
 			"units": [
@@ -97,7 +106,7 @@
 	},
 	{
 		"name": "episodes, three per unlock",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 3", "sh": "Show A", "sid": "plex://show/a", "srk": 50, "sn": 2, "en": 3, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 1", "sh": "Show A", "sid": "plex://show/a", "srk": 50, "sn": 1, "en": 1, "d": 1320000},
@@ -118,6 +127,9 @@
 			"RC": 1,
 			"F": 8,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 2, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
 			"units": [
@@ -136,7 +148,7 @@
 	},
 	{
 		"name": "episodes, one per unlock",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 1, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 1, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 3", "sh": "Show A", "sid": "plex://show/a", "srk": 50, "sn": 2, "en": 3, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 1", "sh": "Show A", "sid": "plex://show/a", "srk": 50, "sn": 1, "en": 1, "d": 1320000},
@@ -157,6 +169,9 @@
 			"RC": 0,
 			"F": 7,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 1, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
 			"units": [
@@ -175,7 +190,7 @@
 	},
 	{
 		"name": "episodes, twelve per unlock",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 12, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 12, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 3", "sh": "Show A", "sid": "plex://show/a", "srk": 50, "sn": 2, "en": 3, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 1", "sh": "Show A", "sid": "plex://show/a", "srk": 50, "sn": 1, "en": 1, "d": 1320000},
@@ -196,6 +211,9 @@
 			"RC": 1,
 			"F": 9,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 2, "Nachos": 2, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
 			"units": [
@@ -214,7 +232,7 @@
 	},
 	{
 		"name": "episodes with specials",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 2, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 2, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 1", "sh": "Show B", "sid": "rk:60", "srk": 60, "sn": 1, "en": 1, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 2", "sh": "Show B", "sid": "rk:60", "srk": 60, "sn": 0, "en": 2, "d": 1320000},
@@ -233,6 +251,9 @@
 			"RC": 0,
 			"F": 5,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 1, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -249,7 +270,7 @@
 	},
 	{
 		"name": "season mode",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "season", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "season", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 1", "sh": "Show C", "sid": "plex://show/c", "srk": 70, "sn": 3, "en": 1, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 1", "sh": "Show C", "sid": "plex://show/c", "srk": 70, "sn": 1, "en": 1, "d": 1320000},
@@ -272,6 +293,9 @@
 			"RC": 1,
 			"F": 17,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 2, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
 			"units": [
@@ -294,7 +318,7 @@
 	},
 	{
 		"name": "album with short tracks",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 2, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 2, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "album", "id": "plex://album/30", "rk": 30, "g": "plex://album/30", "ar": "An Artist", "t": "An Album", "y": 2001, "d": 274999, "tr": [[3001, 1, "Exactly Thirty", 30000, 30001], [3002, 2, "Just Short", 29999, 30002], [3003, 3, "Long One", 200000, 30003], [3004, 4, "Skit", 15000, 30004]]}
 		],
@@ -309,6 +333,9 @@
 			"RC": 0,
 			"F": 2,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 1, "Nachos": 1, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -321,7 +348,7 @@
 	},
 	{
 		"name": "a playlist mix on the albums timer",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 10, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 10, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "mix", "id": "pl:40:1", "pl": 40, "part": 1, "t": "Road Trip Part 1", "d": 2370000, "tr": [[4001, 1, "Song 1", 151000, 40001, "Artist 1"], [4002, 2, "Song 2", 152000, 40002, "Artist 2"], [4003, 3, "Song 3", 153000, 40003, "Artist 3"], [4004, 4, "Song 4", 154000, 40004, "Artist 0"], [4005, 5, "Song 5", 155000, 40005, "Artist 1"], [4006, 6, "Song 6", 156000, 40006, "Artist 2"], [4007, 7, "Song 7", 157000, 40007, "Artist 3"], [4008, 8, "Song 8", 158000, 40008, "Artist 0"], [4009, 9, "Song 9", 159000, 40009, "Artist 1"], [4010, 10, "Song 10", 160000, 40010, "Artist 2"], [4011, 11, "Song 11", 161000, 40011, "Artist 3"], [4012, 12, "Song 12", 162000, 40012, "Artist 0"], [4013, 13, "Song 13", 163000, 40013, "Artist 1"], [4014, 14, "Song 14", 164000, 40014, "Artist 2"], [4015, 15, "Song 15", 165000, 40015, "Artist 3"]]}
 		],
@@ -336,6 +363,9 @@
 			"RC": 1,
 			"F": 13,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 2, "Nachos": 2, "Large Soda": 2, "Candy Bar": 2, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 1},
 			"units": [
@@ -348,7 +378,7 @@
 	},
 	{
 		"name": "three books, one starting unlock",
-		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "book", "id": "book:author-a/book-one", "w": "author-a/book-one", "t": "Book One", "au": "Author A", "d": 6300000, "pa": [[7001, 8001, 3600000], [7002, 8002, 2700000]]},
 			{"k": "book", "id": "book:author-a/book-two", "w": "author-a/book-two", "t": "Book Two", "au": "Author A", "d": 5400000, "pa": [[7001, 8001, 5400000]]},
@@ -365,6 +395,9 @@
 			"RC": 0,
 			"F": 7,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 1, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
 			"units": [
@@ -381,7 +414,7 @@
 	},
 	{
 		"name": "starting copies round robin",
-		"options": {"starting_unlocks": 7, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 1, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 0, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 7, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 1, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 0, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 1", "sh": "Show E", "sid": "rk:91", "srk": 91, "sn": 1, "en": 1, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 2", "sh": "Show E", "sid": "rk:91", "srk": 91, "sn": 1, "en": 2, "d": 1320000},
@@ -406,6 +439,9 @@
 			"RC": 1,
 			"F": 9,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 2, "Nachos": 2, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
 			"units": [
@@ -430,7 +466,7 @@
 	},
 	{
 		"name": "starting copies from a long list",
-		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 0, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 0, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:100", "rk": 100, "t": "Film 000", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:101", "rk": 101, "t": "Film 001", "y": 2000, "d": 6000000},
@@ -564,6 +600,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -814,7 +853,7 @@
 	},
 	{
 		"name": "a single title",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Only Film", "y": 2000, "d": 6000000}
 		],
@@ -829,6 +868,9 @@
 			"RC": 0,
 			"F": 5,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 1, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -841,7 +883,7 @@
 	},
 	{
 		"name": "wild tickets clamped",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 1, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 0, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 20, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 1, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 0, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 20, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 1", "sh": "Show G", "sid": "rk:93", "srk": 93, "sn": 1, "en": 1, "d": 1320000},
 			{"k": "episode", "id": "rk:1001", "rk": 1001, "t": "Episode 2", "sh": "Show G", "sid": "rk:93", "srk": 93, "sn": 1, "en": 2, "d": 1320000},
@@ -860,6 +902,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -876,7 +921,7 @@
 	},
 	{
 		"name": "no wild tickets",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 0, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 0, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
@@ -894,6 +939,9 @@
 			"RC": 1,
 			"F": 20,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 3, "Hot Dog": 3, "Soft Pretzel": 3, "Ice Cream Sandwich": 2},
 			"units": [
@@ -912,7 +960,7 @@
 	},
 	{
 		"name": "goal of three at 80 percent",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 0},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 0},
@@ -929,6 +977,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -945,7 +996,7 @@
 	},
 	{
 		"name": "goal of one at 1 percent",
-		"options": {"starting_unlocks": 3, "goal_percent": 1, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 1, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film", "y": 2000, "d": 0}
 		],
@@ -960,6 +1011,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -972,7 +1026,7 @@
 	},
 	{
 		"name": "goal of fifty at 80 percent",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 0, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 0, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 0},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 0},
@@ -1036,6 +1090,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -1146,7 +1203,7 @@
 	},
 	{
 		"name": "everything mixed",
-		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 2, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 5, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 2, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 5, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "A Film", "y": 2000, "d": 8160000},
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 1", "sh": "Show H", "sid": "plex://show/h", "srk": 94, "sn": 1, "en": 1, "d": 1320000},
@@ -1167,6 +1224,9 @@
 			"RC": 1,
 			"F": 20,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 3, "Hot Dog": 3, "Soft Pretzel": 3, "Ice Cream Sandwich": 2},
 			"units": [
@@ -1189,7 +1249,7 @@
 	},
 	{
 		"name": "timesanity off",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 0, "timesanity_episodes": 0, "timesanity_albums": 0, "timesanity_books": 0, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 0, "timesanity_episodes": 0, "timesanity_albums": 0, "timesanity_books": 0, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "A Film", "y": 2000, "d": 8160000},
 			{"k": "episode", "id": "rk:1000", "rk": 1000, "t": "Episode 1", "sh": "Show H", "sid": "plex://show/h", "srk": 94, "sn": 1, "en": 1, "d": 1320000},
@@ -1207,6 +1267,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -1224,7 +1287,7 @@
 	},
 	{
 		"name": "traps at 40 percent",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 40, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 40, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
@@ -1244,6 +1307,9 @@
 			"RC": 0,
 			"F": 30,
 			"T": 12,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 3, "rights_expired": 3, "commercial_break": 2, "shuffle_mode": 1, "rewind": 1, "intermission": 1, "slow_motion": 1},
 			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 3, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
 			"units": [
@@ -1266,7 +1332,7 @@
 	},
 	{
 		"name": "every filler slot a trap, equal weights",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 100, "buffering_weight": 1, "rights_expired_weight": 1, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 100, "buffering_weight": 1, "rights_expired_weight": 1, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
@@ -1286,6 +1352,9 @@
 			"RC": 0,
 			"F": 30,
 			"T": 30,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 5, "rights_expired": 5, "commercial_break": 4, "shuffle_mode": 4, "rewind": 4, "intermission": 4, "slow_motion": 4},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -1308,7 +1377,7 @@
 	},
 	{
 		"name": "snack variety off",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": false, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 10, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": false, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 10, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
@@ -1328,6 +1397,9 @@
 			"RC": 0,
 			"F": 30,
 			"T": 3,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 1, "rights_expired": 1, "commercial_break": 1, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 27, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -1350,7 +1422,7 @@
 	},
 	{
 		"name": "a weight of 0 never gains a trap",
-		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 17, "buffering_weight": 0, "rights_expired_weight": 3, "commercial_break_weight": 0, "shuffle_mode_weight": 0, "rewind_weight": 1, "intermission_weight": 0, "slow_motion_weight": 0, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 17, "buffering_weight": 0, "rights_expired_weight": 3, "commercial_break_weight": 0, "shuffle_mode_weight": 0, "rewind_weight": 1, "intermission_weight": 0, "slow_motion_weight": 0, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
@@ -1370,6 +1442,9 @@
 			"RC": 0,
 			"F": 30,
 			"T": 5,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 4, "commercial_break": 0, "shuffle_mode": 0, "rewind": 1, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 4, "Nachos": 4, "Large Soda": 4, "Candy Bar": 4, "Hot Dog": 3, "Soft Pretzel": 3, "Ice Cream Sandwich": 3},
 			"units": [
@@ -1392,7 +1467,7 @@
 	},
 	{
 		"name": "useful items clamped by the room the unlocks leave",
-		"options": {"starting_unlocks": 5, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 1, "snack_variety": true, "fast_forwards": 3, "remote_controls": 10, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0},
+		"options": {"starting_unlocks": 5, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 1, "snack_variety": true, "fast_forwards": 3, "remote_controls": 10, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
 			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
@@ -1416,6 +1491,9 @@
 			"RC": 1,
 			"F": 50,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 8, "Nachos": 7, "Large Soda": 7, "Candy Bar": 7, "Hot Dog": 7, "Soft Pretzel": 7, "Ice Cream Sandwich": 7},
 			"units": [
@@ -1446,7 +1524,7 @@
 	},
 	{
 		"name": "a playlist at 1 song per unlock",
-		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 1},
+		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 1, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "mix", "id": "pl:40:1", "pl": 40, "part": 1, "t": "Road Trip Part 1", "d": 151000, "tr": [[4001, 1, "Song 1", 151000, 40001, "Artist 1"]]},
 			{"k": "mix", "id": "pl:40:2", "pl": 40, "part": 2, "t": "Road Trip Part 2", "d": 152000, "tr": [[4001, 1, "Song 2", 152000, 40001, "Artist 2"]]},
@@ -1465,6 +1543,9 @@
 			"RC": 0,
 			"F": 0,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 0, "Nachos": 0, "Large Soda": 0, "Candy Bar": 0, "Hot Dog": 0, "Soft Pretzel": 0, "Ice Cream Sandwich": 0},
 			"units": [
@@ -1481,7 +1562,7 @@
 	},
 	{
 		"name": "a playlist at 3 songs per unlock, its parts out of order, beside a show",
-		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 2, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 2, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 3},
+		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 2, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 2, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 3, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "mix", "id": "pl:40:3", "pl": 40, "part": 3, "t": "Road Trip Part 3", "d": 335000, "tr": [[4001, 1, "Song 7", 157000, 40001, "Artist 3"], [4002, 2, "Song 8", 158000, 40002, "Artist 0"], [4003, 3, "Interlude", 20000, 40003, "Artist 0"]]},
 			{"k": "movie", "id": "rk:9", "rk": 9, "t": "A Film", "y": 2000, "d": 7200000},
@@ -1502,6 +1583,9 @@
 			"RC": 1,
 			"F": 21,
 			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
 			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 3, "Hot Dog": 3, "Soft Pretzel": 3, "Ice Cream Sandwich": 3},
 			"units": [
@@ -1522,7 +1606,7 @@
 	},
 	{
 		"name": "two playlists at 15 songs per unlock",
-		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 20, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 15},
+		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 20, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 15, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
 		"entries": [
 			{"k": "mix", "id": "pl:40:1", "pl": 40, "part": 1, "t": "Road Trip Part 1", "d": 2370000, "tr": [[4001, 1, "Song 1", 151000, 40001, "Artist 1"], [4002, 2, "Song 2", 152000, 40002, "Artist 2"], [4003, 3, "Song 3", 153000, 40003, "Artist 3"], [4004, 4, "Song 4", 154000, 40004, "Artist 0"], [4005, 5, "Song 5", 155000, 40005, "Artist 1"], [4006, 6, "Song 6", 156000, 40006, "Artist 2"], [4007, 7, "Song 7", 157000, 40007, "Artist 3"], [4008, 8, "Song 8", 158000, 40008, "Artist 0"], [4009, 9, "Song 9", 159000, 40009, "Artist 1"], [4010, 10, "Song 10", 160000, 40010, "Artist 2"], [4011, 11, "Song 11", 161000, 40011, "Artist 3"], [4012, 12, "Song 12", 162000, 40012, "Artist 0"], [4013, 13, "Song 13", 163000, 40013, "Artist 1"], [4014, 14, "Song 14", 164000, 40014, "Artist 2"], [4015, 15, "Song 15", 165000, 40015, "Artist 3"]]},
 			{"k": "mix", "id": "pl:40:2", "pl": 40, "part": 2, "t": "Road Trip Part 2", "d": 2370000, "tr": [[4001, 1, "Song 1", 151000, 40001, "Artist 1"], [4002, 2, "Song 2", 152000, 40002, "Artist 2"], [4003, 3, "Song 3", 153000, 40003, "Artist 3"], [4004, 4, "Song 4", 154000, 40004, "Artist 0"], [4005, 5, "Song 5", 155000, 40005, "Artist 1"], [4006, 6, "Song 6", 156000, 40006, "Artist 2"], [4007, 7, "Song 7", 157000, 40007, "Artist 3"], [4008, 8, "Song 8", 158000, 40008, "Artist 0"], [4009, 9, "Song 9", 159000, 40009, "Artist 1"], [4010, 10, "Song 10", 160000, 40010, "Artist 2"], [4011, 11, "Song 11", 161000, 40011, "Artist 3"], [4012, 12, "Song 12", 162000, 40012, "Artist 0"], [4013, 13, "Song 13", 163000, 40013, "Artist 1"], [4014, 14, "Song 14", 164000, 40014, "Artist 2"], [4015, 15, "Song 15", 165000, 40015, "Artist 3"]]},
@@ -1540,6 +1624,9 @@
 			"RC": 1,
 			"F": 41,
 			"T": 8,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
 			"traps": {"buffering": 2, "rights_expired": 1, "commercial_break": 1, "shuffle_mode": 1, "rewind": 1, "intermission": 1, "slow_motion": 1},
 			"snacks": {"Popcorn": 5, "Nachos": 5, "Large Soda": 5, "Candy Bar": 5, "Hot Dog": 5, "Soft Pretzel": 4, "Ice Cream Sandwich": 4},
 			"units": [
@@ -1551,6 +1638,406 @@
 				{"key": "mix|pl:40:2", "unit": "mix-songs15|40", "step": 2, "main": 15, "checkpoints": []},
 				{"key": "mix|pl:40:3", "unit": "mix-songs15|40", "step": 3, "main": 15, "checkpoints": []},
 				{"key": "mix|pl:41:1", "unit": "mix-songs15|41", "step": 1, "main": 4, "checkpoints": []}
+			]
+		}
+	},
+	{
+		"name": "book series: two series and a book with no number",
+		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": true, "book_progress": false, "book_progress_stages": 10},
+		"entries": [
+			{"k": "book", "id": "book:mara-holt/ash-tide", "w": "mara-holt/ash-tide", "t": "Ash Tide", "au": "Mara Holt", "se": "The Ember Saga", "sq": 2, "d": 9000000, "pa": [[7001, 8001, 5400000], [7002, 8002, 3600000]]},
+			{"k": "book", "id": "book:ida-moss/road-two", "w": "ida-moss/road-two", "t": "Road Two", "au": "Ida Moss", "se": "The Long Road", "sq": 2, "d": 7200000, "pa": [[7001, 8001, 7200000]]},
+			{"k": "book", "id": "book:mara-holt/kindling", "w": "mara-holt/kindling", "t": "Kindling", "au": "Mara Holt", "se": "The Ember Saga", "sq": 1, "d": 6600000, "pa": [[7001, 8001, 6600000]]},
+			{"k": "book", "id": "book:mara-holt/ember-tales", "w": "mara-holt/ember-tales", "t": "Ember Tales", "au": "Mara Holt", "se": "The Ember Saga", "d": 2700000, "pa": [[7001, 8001, 2700000]]},
+			{"k": "book", "id": "book:ida-moss/road-one", "w": "ida-moss/road-one", "t": "Road One", "au": "Ida Moss", "se": "The Long Road", "sq": 1, "d": 4800000, "pa": [[7001, 8001, 4800000]]},
+			{"k": "book", "id": "book:ida-moss/lantern", "w": "ida-moss/lantern", "t": "Lantern", "au": "Ida Moss", "d": 3000000, "pa": [[7001, 8001, 3000000]]},
+			{"k": "book", "id": "book:mara-holt/wildfire", "w": "mara-holt/wildfire", "t": "Wildfire", "au": "Mara Holt", "se": "The Ember Saga", "sq": 3, "d": 9000000, "pa": [[7001, 8001, 9000000]]}
+		],
+		"expect": {
+			"C": 7,
+			"S": 2,
+			"W": 2,
+			"N_main": 7,
+			"N_checkpoints": 18,
+			"goal_count": 5,
+			"FF": 0,
+			"RC": 0,
+			"F": 18,
+			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 3, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
+			"units": [
+				{"key": "book-series|mara holt\nthe ember saga", "steps": 3, "start": 1, "prefix": [0, 1, 2, 3]},
+				{"key": "book-series|ida moss\nthe long road", "steps": 2, "start": 1, "prefix": [0, 1, 2]},
+				{"key": "book|book:mara-holt/ember-tales", "steps": 1, "start": 0, "prefix": [0, 1]},
+				{"key": "book|book:ida-moss/lantern", "steps": 1, "start": 0, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "book|book:mara-holt/ash-tide", "unit": "book-series|mara holt\nthe ember saga", "step": 2, "main": 1, "checkpoints": [30, 60, 90, 120]},
+				{"key": "book|book:ida-moss/road-two", "unit": "book-series|ida moss\nthe long road", "step": 2, "main": 1, "checkpoints": [30, 60, 90]},
+				{"key": "book|book:mara-holt/kindling", "unit": "book-series|mara holt\nthe ember saga", "step": 1, "main": 1, "checkpoints": [30, 60, 90]},
+				{"key": "book|book:mara-holt/ember-tales", "unit": "book|book:mara-holt/ember-tales", "step": 1, "main": 1, "checkpoints": [30]},
+				{"key": "book|book:ida-moss/road-one", "unit": "book-series|ida moss\nthe long road", "step": 1, "main": 1, "checkpoints": [30, 60]},
+				{"key": "book|book:ida-moss/lantern", "unit": "book|book:ida-moss/lantern", "step": 1, "main": 1, "checkpoints": [30]},
+				{"key": "book|book:mara-holt/wildfire", "unit": "book-series|mara holt\nthe ember saga", "step": 3, "main": 1, "checkpoints": [30, 60, 90, 120]}
+			]
+		}
+	},
+	{
+		"name": "book series off: the same list",
+		"options": {"starting_unlocks": 2, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": false, "book_progress_stages": 10},
+		"entries": [
+			{"k": "book", "id": "book:mara-holt/ash-tide", "w": "mara-holt/ash-tide", "t": "Ash Tide", "au": "Mara Holt", "se": "The Ember Saga", "sq": 2, "d": 9000000, "pa": [[7001, 8001, 5400000], [7002, 8002, 3600000]]},
+			{"k": "book", "id": "book:ida-moss/road-two", "w": "ida-moss/road-two", "t": "Road Two", "au": "Ida Moss", "se": "The Long Road", "sq": 2, "d": 7200000, "pa": [[7001, 8001, 7200000]]},
+			{"k": "book", "id": "book:mara-holt/kindling", "w": "mara-holt/kindling", "t": "Kindling", "au": "Mara Holt", "se": "The Ember Saga", "sq": 1, "d": 6600000, "pa": [[7001, 8001, 6600000]]},
+			{"k": "book", "id": "book:mara-holt/ember-tales", "w": "mara-holt/ember-tales", "t": "Ember Tales", "au": "Mara Holt", "se": "The Ember Saga", "d": 2700000, "pa": [[7001, 8001, 2700000]]},
+			{"k": "book", "id": "book:ida-moss/road-one", "w": "ida-moss/road-one", "t": "Road One", "au": "Ida Moss", "se": "The Long Road", "sq": 1, "d": 4800000, "pa": [[7001, 8001, 4800000]]},
+			{"k": "book", "id": "book:ida-moss/lantern", "w": "ida-moss/lantern", "t": "Lantern", "au": "Ida Moss", "d": 3000000, "pa": [[7001, 8001, 3000000]]},
+			{"k": "book", "id": "book:mara-holt/wildfire", "w": "mara-holt/wildfire", "t": "Wildfire", "au": "Mara Holt", "se": "The Ember Saga", "sq": 3, "d": 9000000, "pa": [[7001, 8001, 9000000]]}
+		],
+		"expect": {
+			"C": 7,
+			"S": 2,
+			"W": 2,
+			"N_main": 7,
+			"N_checkpoints": 18,
+			"goal_count": 5,
+			"FF": 0,
+			"RC": 0,
+			"F": 18,
+			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 3, "Candy Bar": 3, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
+			"units": [
+				{"key": "book|book:mara-holt/ash-tide", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "book|book:ida-moss/road-two", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "book|book:mara-holt/kindling", "steps": 1, "start": 0, "prefix": [0, 1]},
+				{"key": "book|book:mara-holt/ember-tales", "steps": 1, "start": 0, "prefix": [0, 1]},
+				{"key": "book|book:ida-moss/road-one", "steps": 1, "start": 0, "prefix": [0, 1]},
+				{"key": "book|book:ida-moss/lantern", "steps": 1, "start": 0, "prefix": [0, 1]},
+				{"key": "book|book:mara-holt/wildfire", "steps": 1, "start": 0, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "book|book:mara-holt/ash-tide", "unit": "book|book:mara-holt/ash-tide", "step": 1, "main": 1, "checkpoints": [30, 60, 90, 120]},
+				{"key": "book|book:ida-moss/road-two", "unit": "book|book:ida-moss/road-two", "step": 1, "main": 1, "checkpoints": [30, 60, 90]},
+				{"key": "book|book:mara-holt/kindling", "unit": "book|book:mara-holt/kindling", "step": 1, "main": 1, "checkpoints": [30, 60, 90]},
+				{"key": "book|book:mara-holt/ember-tales", "unit": "book|book:mara-holt/ember-tales", "step": 1, "main": 1, "checkpoints": [30]},
+				{"key": "book|book:ida-moss/road-one", "unit": "book|book:ida-moss/road-one", "step": 1, "main": 1, "checkpoints": [30, 60]},
+				{"key": "book|book:ida-moss/lantern", "unit": "book|book:ida-moss/lantern", "step": 1, "main": 1, "checkpoints": [30]},
+				{"key": "book|book:mara-holt/wildfire", "unit": "book|book:mara-holt/wildfire", "step": 1, "main": 1, "checkpoints": [30, 60, 90, 120]}
+			]
+		}
+	},
+	{
+		"name": "book series: a tie by title and a 2.5",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 20, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": true, "book_progress": false, "book_progress_stages": 10},
+		"entries": [
+			{"k": "book", "id": "book:tie/b-narration", "w": "tie/b-narration", "t": "B Narration", "au": "Ann Lee", "se": "Tide", "sq": 2, "d": 4200000, "pa": [[7001, 8001, 4200000]]},
+			{"k": "book", "id": "book:tie/closing", "w": "tie/closing", "t": "Closing", "au": "Ann Lee", "se": "Tide", "sq": 3, "d": 3600000, "pa": [[7001, 8001, 3600000]]},
+			{"k": "book", "id": "book:tie/a-narration", "w": "tie/a-narration", "t": "A Narration", "au": "Ann Lee", "se": "Tide", "sq": 2, "d": 4500000, "pa": [[7001, 8001, 4500000]]},
+			{"k": "book", "id": "book:tie/interlude", "w": "tie/interlude", "t": "Interlude", "au": "Ann Lee", "se": "Tide", "sq": 2.5, "d": 1500000, "pa": [[7001, 8001, 1500000]]},
+			{"k": "book", "id": "book:tie/opening", "w": "tie/opening", "t": "Opening", "au": "Ann Lee", "se": "Tide", "sq": 1, "d": 3900000, "pa": [[7001, 8001, 3900000]]},
+			{"k": "book", "id": "book:tie/astral", "w": "tie/astral", "t": "🎬 Cut", "au": "Ann Lee", "se": "Tide", "sq": 4, "d": 2400000, "pa": [[7001, 8001, 2400000]]},
+			{"k": "book", "id": "book:tie/fffd", "w": "tie/fffd", "t": "� Cut", "au": "Ann Lee", "se": "Tide", "sq": 4, "d": 2400000, "pa": [[7001, 8001, 2400000]]}
+		],
+		"expect": {
+			"C": 7,
+			"S": 3,
+			"W": 2,
+			"N_main": 7,
+			"N_checkpoints": 13,
+			"goal_count": 5,
+			"FF": 1,
+			"RC": 0,
+			"F": 13,
+			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 2, "Nachos": 2, "Large Soda": 2, "Candy Bar": 2, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 1},
+			"units": [
+				{"key": "book-series|ann lee\ntide", "steps": 7, "start": 3, "prefix": [0, 1, 2, 3, 4, 5, 6, 7]}
+			],
+			"entries": [
+				{"key": "book|book:tie/b-narration", "unit": "book-series|ann lee\ntide", "step": 3, "main": 1, "checkpoints": [20, 40, 60]},
+				{"key": "book|book:tie/closing", "unit": "book-series|ann lee\ntide", "step": 5, "main": 1, "checkpoints": [20, 40]},
+				{"key": "book|book:tie/a-narration", "unit": "book-series|ann lee\ntide", "step": 2, "main": 1, "checkpoints": [20, 40, 60]},
+				{"key": "book|book:tie/interlude", "unit": "book-series|ann lee\ntide", "step": 4, "main": 1, "checkpoints": [20]},
+				{"key": "book|book:tie/opening", "unit": "book-series|ann lee\ntide", "step": 1, "main": 1, "checkpoints": [20, 40]},
+				{"key": "book|book:tie/astral", "unit": "book-series|ann lee\ntide", "step": 7, "main": 1, "checkpoints": [20]},
+				{"key": "book|book:tie/fffd", "unit": "book-series|ann lee\ntide", "step": 6, "main": 1, "checkpoints": [20]}
+			]
+		}
+	},
+	{
+		"name": "book series: one series at starting_unlocks 3",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": true, "book_progress": false, "book_progress_stages": 10},
+		"entries": [
+			{"k": "book", "id": "book:mara-holt/ember-4", "w": "mara-holt/ember-4", "t": "Ember 4", "au": "Mara Holt", "se": "The Ember Saga", "sq": 4, "d": 14400000, "pa": [[7001, 8001, 14400000]]},
+			{"k": "book", "id": "book:mara-holt/ember-2", "w": "mara-holt/ember-2", "t": "Ember 2", "au": "Mara Holt", "se": "The Ember Saga", "sq": 2, "d": 7200000, "pa": [[7001, 8001, 7200000]]},
+			{"k": "book", "id": "book:mara-holt/ember-1", "w": "mara-holt/ember-1", "t": "Ember 1", "au": "Mara Holt", "se": "The Ember Saga", "sq": 1, "d": 3600000, "pa": [[7001, 8001, 3600000]]},
+			{"k": "book", "id": "book:mara-holt/ember-3", "w": "mara-holt/ember-3", "t": "Ember 3", "au": "Mara Holt", "se": "The Ember Saga", "sq": 3, "d": 10800000, "pa": [[7001, 8001, 10800000]]}
+		],
+		"expect": {
+			"C": 4,
+			"S": 3,
+			"W": 2,
+			"N_main": 4,
+			"N_checkpoints": 16,
+			"goal_count": 3,
+			"FF": 1,
+			"RC": 0,
+			"F": 16,
+			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 3, "Nachos": 3, "Large Soda": 2, "Candy Bar": 2, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
+			"units": [
+				{"key": "book-series|mara holt\nthe ember saga", "steps": 4, "start": 3, "prefix": [0, 1, 2, 3, 4]}
+			],
+			"entries": [
+				{"key": "book|book:mara-holt/ember-4", "unit": "book-series|mara holt\nthe ember saga", "step": 4, "main": 1, "checkpoints": [30, 60, 90, 120, 150, 180, 210]},
+				{"key": "book|book:mara-holt/ember-2", "unit": "book-series|mara holt\nthe ember saga", "step": 2, "main": 1, "checkpoints": [30, 60, 90]},
+				{"key": "book|book:mara-holt/ember-1", "unit": "book-series|mara holt\nthe ember saga", "step": 1, "main": 1, "checkpoints": [30]},
+				{"key": "book|book:mara-holt/ember-3", "unit": "book-series|mara holt\nthe ember saga", "step": 3, "main": 1, "checkpoints": [30, 60, 90, 120, 150]}
+			]
+		}
+	},
+	{
+		"name": "book progress: three books beside two movies, short of room",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": true, "book_progress_stages": 10},
+		"entries": [
+			{"k": "movie", "id": "rk:1", "rk": 1, "t": "A Film", "y": 2000, "d": 6000000},
+			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Another Film", "y": 2000, "d": 5400000},
+			{"k": "book", "id": "book:jane-austen/pride", "w": "jane-austen/pride", "t": "Pride", "au": "Jane Austen", "d": 6600000, "pa": [[7001, 8001, 6600000]]},
+			{"k": "book", "id": "book:j-r-r-tolkien/hobbit", "w": "j-r-r-tolkien/hobbit", "t": "Hobbit", "au": "J. R. R. Tolkien", "d": 9600000, "pa": [[7001, 8001, 9600000]]},
+			{"k": "book", "id": "book:ann-lee/atlas", "w": "ann-lee/atlas", "t": "Atlas", "au": "Ann Lee", "d": 52680000, "pa": [[7001, 8001, 26340000], [7002, 8002, 26340000]]}
+		],
+		"expect": {
+			"C": 5,
+			"S": 4,
+			"W": 0,
+			"N_main": 5,
+			"N_checkpoints": 43,
+			"goal_count": 4,
+			"FF": 0,
+			"RC": 0,
+			"F": 43,
+			"T": 0,
+			"BP": 4,
+			"stages": 5,
+			"S_books": 3,
+			"displaced": 3,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 7, "Nachos": 6, "Large Soda": 6, "Candy Bar": 6, "Hot Dog": 6, "Soft Pretzel": 6, "Ice Cream Sandwich": 6},
+			"units": [
+				{"key": "movie|rk:1", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "movie|rk:2", "steps": 1, "start": 0, "prefix": [0, 1]},
+				{"key": "book|book:jane-austen/pride", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "book|book:j-r-r-tolkien/hobbit", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "book|book:ann-lee/atlas", "steps": 1, "start": 1, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "movie|rk:1", "unit": "movie|rk:1", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75]},
+				{"key": "movie|rk:2", "unit": "movie|rk:2", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75]},
+				{"key": "book|book:jane-austen/pride", "unit": "book|book:jane-austen/pride", "step": 1, "main": 1, "checkpoints": [30, 60, 90], "stages": [2, 3, 5]},
+				{"key": "book|book:j-r-r-tolkien/hobbit", "unit": "book|book:j-r-r-tolkien/hobbit", "step": 1, "main": 1, "checkpoints": [30, 60, 90, 120], "stages": [1, 2, 3, 4]},
+				{"key": "book|book:ann-lee/atlas", "unit": "book|book:ann-lee/atlas", "step": 1, "main": 1, "checkpoints": [30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420, 450, 480, 510, 540, 570, 600, 630, 660, 690, 720, 750, 780], "stages": [1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5, 5, 5]}
+			]
+		}
+	},
+	{
+		"name": "book progress: three books alone, short of room",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": true, "book_progress_stages": 10},
+		"entries": [
+			{"k": "book", "id": "book:jane-austen/pride", "w": "jane-austen/pride", "t": "Pride", "au": "Jane Austen", "d": 6600000, "pa": [[7001, 8001, 6600000]]},
+			{"k": "book", "id": "book:j-r-r-tolkien/hobbit", "w": "j-r-r-tolkien/hobbit", "t": "Hobbit", "au": "J. R. R. Tolkien", "d": 9600000, "pa": [[7001, 8001, 9600000]]},
+			{"k": "book", "id": "book:ann-lee/atlas", "w": "ann-lee/atlas", "t": "Atlas", "au": "Ann Lee", "d": 52680000, "pa": [[7001, 8001, 26340000], [7002, 8002, 26340000]]}
+		],
+		"expect": {
+			"C": 3,
+			"S": 3,
+			"W": 0,
+			"N_main": 3,
+			"N_checkpoints": 33,
+			"goal_count": 2,
+			"FF": 0,
+			"RC": 0,
+			"F": 33,
+			"T": 0,
+			"BP": 3,
+			"stages": 4,
+			"S_books": 3,
+			"displaced": 2,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 5, "Nachos": 5, "Large Soda": 5, "Candy Bar": 5, "Hot Dog": 5, "Soft Pretzel": 4, "Ice Cream Sandwich": 4},
+			"units": [
+				{"key": "book|book:jane-austen/pride", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "book|book:j-r-r-tolkien/hobbit", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "book|book:ann-lee/atlas", "steps": 1, "start": 1, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "book|book:jane-austen/pride", "unit": "book|book:jane-austen/pride", "step": 1, "main": 1, "checkpoints": [30, 60, 90], "stages": [2, 3, 4]},
+				{"key": "book|book:j-r-r-tolkien/hobbit", "unit": "book|book:j-r-r-tolkien/hobbit", "step": 1, "main": 1, "checkpoints": [30, 60, 90, 120], "stages": [1, 2, 3, 3]},
+				{"key": "book|book:ann-lee/atlas", "unit": "book|book:ann-lee/atlas", "step": 1, "main": 1, "checkpoints": [30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420, 450, 480, 510, 540, 570, 600, 630, 660, 690, 720, 750, 780], "stages": [1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4]}
+			]
+		}
+	},
+	{
+		"name": "book progress: a series with Book Series Order",
+		"options": {"starting_unlocks": 1, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": true, "book_progress": true, "book_progress_stages": 5},
+		"entries": [
+			{"k": "book", "id": "book:mara-holt/ash-tide", "w": "mara-holt/ash-tide", "t": "Ash Tide", "au": "Mara Holt", "se": "The Ember Saga", "sq": 2, "d": 9000000, "pa": [[7001, 8001, 5400000], [7002, 8002, 3600000]]},
+			{"k": "book", "id": "book:mara-holt/kindling", "w": "mara-holt/kindling", "t": "Kindling", "au": "Mara Holt", "se": "The Ember Saga", "sq": 1, "d": 6600000, "pa": [[7001, 8001, 6600000]]},
+			{"k": "book", "id": "book:mara-holt/ember-tales", "w": "mara-holt/ember-tales", "t": "Ember Tales", "au": "Mara Holt", "se": "The Ember Saga", "d": 2700000, "pa": [[7001, 8001, 2700000]]},
+			{"k": "book", "id": "book:mara-holt/wildfire", "w": "mara-holt/wildfire", "t": "Wildfire", "au": "Mara Holt", "se": "The Ember Saga", "sq": 3, "d": 9000000, "pa": [[7001, 8001, 9000000]]},
+			{"k": "album", "id": "plex://album/50", "rk": 50, "g": "plex://album/50", "ar": "Band", "t": "Roomy", "y": 2001, "d": 2400000, "tr": [[5001, 1, "Track 1", 200000, 50001], [5002, 2, "Track 2", 200000, 50002], [5003, 3, "Track 3", 200000, 50003], [5004, 4, "Track 4", 200000, 50004], [5005, 5, "Track 5", 200000, 50005], [5006, 6, "Track 6", 200000, 50006], [5007, 7, "Track 7", 200000, 50007], [5008, 8, "Track 8", 200000, 50008], [5009, 9, "Track 9", 200000, 50009], [5010, 10, "Track 10", 200000, 50010], [5011, 11, "Track 11", 200000, 50011], [5012, 12, "Track 12", 200000, 50012]]},
+			{"k": "movie", "id": "rk:3", "rk": 3, "t": "A Film", "y": 2000, "d": 7200000}
+		],
+		"expect": {
+			"C": 6,
+			"S": 3,
+			"W": 2,
+			"N_main": 17,
+			"N_checkpoints": 19,
+			"goal_count": 4,
+			"FF": 2,
+			"RC": 1,
+			"F": 24,
+			"T": 0,
+			"BP": 4,
+			"stages": 5,
+			"S_books": 2,
+			"displaced": 0,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 4, "Nachos": 4, "Large Soda": 4, "Candy Bar": 3, "Hot Dog": 3, "Soft Pretzel": 3, "Ice Cream Sandwich": 3},
+			"units": [
+				{"key": "book-series|mara holt\nthe ember saga", "steps": 3, "start": 1, "prefix": [0, 1, 2, 3]},
+				{"key": "book|book:mara-holt/ember-tales", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "album|plex://album/50", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "movie|rk:3", "steps": 1, "start": 0, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "book|book:mara-holt/ash-tide", "unit": "book-series|mara holt\nthe ember saga", "step": 2, "main": 1, "checkpoints": [30, 60, 90, 120], "stages": [1, 2, 3, 4]},
+				{"key": "book|book:mara-holt/kindling", "unit": "book-series|mara holt\nthe ember saga", "step": 1, "main": 1, "checkpoints": [30, 60, 90], "stages": [2, 3, 5]},
+				{"key": "book|book:mara-holt/ember-tales", "unit": "book|book:mara-holt/ember-tales", "step": 1, "main": 1, "checkpoints": [30], "stages": [4]},
+				{"key": "book|book:mara-holt/wildfire", "unit": "book-series|mara holt\nthe ember saga", "step": 3, "main": 1, "checkpoints": [30, 60, 90, 120], "stages": [1, 2, 3, 4]},
+				{"key": "album|plex://album/50", "unit": "album|plex://album/50", "step": 1, "main": 12, "checkpoints": []},
+				{"key": "movie|rk:3", "unit": "movie|rk:3", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75, 90, 105]}
+			]
+		}
+	},
+	{
+		"name": "book progress: a seam and an empty stage 9",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 10, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": true, "book_progress_stages": 10},
+		"entries": [
+			{"k": "book", "id": "book:ann-lee/seam", "w": "ann-lee/seam", "t": "Seam", "au": "Ann Lee", "d": 6000000, "pa": [[7001, 8001, 6000000]]},
+			{"k": "album", "id": "plex://album/50", "rk": 50, "g": "plex://album/50", "ar": "Band", "t": "Roomy", "y": 2001, "d": 2400000, "tr": [[5001, 1, "Track 1", 200000, 50001], [5002, 2, "Track 2", 200000, 50002], [5003, 3, "Track 3", 200000, 50003], [5004, 4, "Track 4", 200000, 50004], [5005, 5, "Track 5", 200000, 50005], [5006, 6, "Track 6", 200000, 50006], [5007, 7, "Track 7", 200000, 50007], [5008, 8, "Track 8", 200000, 50008], [5009, 9, "Track 9", 200000, 50009], [5010, 10, "Track 10", 200000, 50010], [5011, 11, "Track 11", 200000, 50011], [5012, 12, "Track 12", 200000, 50012]]}
+		],
+		"expect": {
+			"C": 2,
+			"S": 2,
+			"W": 2,
+			"N_main": 13,
+			"N_checkpoints": 8,
+			"goal_count": 1,
+			"FF": 2,
+			"RC": 0,
+			"F": 8,
+			"T": 0,
+			"BP": 9,
+			"stages": 10,
+			"S_books": 1,
+			"displaced": 1,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 2, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
+			"units": [
+				{"key": "book|book:ann-lee/seam", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "album|plex://album/50", "steps": 1, "start": 1, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "book|book:ann-lee/seam", "unit": "book|book:ann-lee/seam", "step": 1, "main": 1, "checkpoints": [10, 20, 30, 40, 50, 60, 70, 80], "stages": [1, 2, 3, 4, 5, 6, 7, 8]},
+				{"key": "album|plex://album/50", "unit": "album|plex://album/50", "step": 1, "main": 12, "checkpoints": []}
+			]
+		}
+	},
+	{
+		"name": "book progress: a zero-length book",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": true, "book_progress_stages": 3},
+		"entries": [
+			{"k": "book", "id": "book:ann-lee/empty", "w": "ann-lee/empty", "t": "Empty", "au": "Ann Lee", "d": 0, "pa": [[7001, 8001, 0]]},
+			{"k": "movie", "id": "rk:4", "rk": 4, "t": "A Film", "y": 2000, "d": 7200000}
+		],
+		"expect": {
+			"C": 2,
+			"S": 2,
+			"W": 0,
+			"N_main": 2,
+			"N_checkpoints": 7,
+			"goal_count": 1,
+			"FF": 0,
+			"RC": 0,
+			"F": 7,
+			"T": 0,
+			"BP": 2,
+			"stages": 3,
+			"S_books": 1,
+			"displaced": 1,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 1, "Nachos": 1, "Large Soda": 1, "Candy Bar": 1, "Hot Dog": 1, "Soft Pretzel": 1, "Ice Cream Sandwich": 1},
+			"units": [
+				{"key": "book|book:ann-lee/empty", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "movie|rk:4", "steps": 1, "start": 1, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "book|book:ann-lee/empty", "unit": "book|book:ann-lee/empty", "step": 1, "main": 1, "checkpoints": [], "stages": []},
+				{"key": "movie|rk:4", "unit": "movie|rk:4", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75, 90, 105]}
+			]
+		}
+	},
+	{
+		"name": "book progress on, no audiobook",
+		"options": {"starting_unlocks": 3, "goal_percent": 80, "tv_unlock": "episodes", "episodes_per_unlock": 3, "locked_watches": "bank", "checkpoint_items": "filler_only", "timesanity_strict": false, "timesanity_movies": 15, "timesanity_episodes": 10, "timesanity_albums": 0, "timesanity_books": 30, "wild_tickets": 2, "snack_variety": true, "fast_forwards": 2, "remote_controls": 1, "snack_bar_trades": 3, "snack_bar_price": 10, "trap_percentage": 0, "buffering_weight": 2, "rights_expired_weight": 2, "commercial_break_weight": 1, "shuffle_mode_weight": 1, "rewind_weight": 1, "intermission_weight": 1, "slow_motion_weight": 1, "songs_per_unlock": 0, "book_series_order": false, "book_progress": true, "book_progress_stages": 10},
+		"entries": [
+			{"k": "movie", "id": "rk:1", "rk": 1, "t": "Film 1", "y": 2000, "d": 6000000},
+			{"k": "movie", "id": "rk:2", "rk": 2, "t": "Film 2", "y": 2000, "d": 6000000},
+			{"k": "movie", "id": "rk:3", "rk": 3, "t": "Film 3", "y": 2000, "d": 6000000}
+		],
+		"expect": {
+			"C": 3,
+			"S": 2,
+			"W": 2,
+			"N_main": 3,
+			"N_checkpoints": 15,
+			"goal_count": 2,
+			"FF": 0,
+			"RC": 0,
+			"F": 15,
+			"T": 0,
+			"BP": 0,
+			"stages": 0,
+			"S_books": 0,
+			"displaced": 0,
+			"traps": {"buffering": 0, "rights_expired": 0, "commercial_break": 0, "shuffle_mode": 0, "rewind": 0, "intermission": 0, "slow_motion": 0},
+			"snacks": {"Popcorn": 3, "Nachos": 2, "Large Soda": 2, "Candy Bar": 2, "Hot Dog": 2, "Soft Pretzel": 2, "Ice Cream Sandwich": 2},
+			"units": [
+				{"key": "movie|rk:1", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "movie|rk:2", "steps": 1, "start": 1, "prefix": [0, 1]},
+				{"key": "movie|rk:3", "steps": 1, "start": 0, "prefix": [0, 1]}
+			],
+			"entries": [
+				{"key": "movie|rk:1", "unit": "movie|rk:1", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75]},
+				{"key": "movie|rk:2", "unit": "movie|rk:2", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75]},
+				{"key": "movie|rk:3", "unit": "movie|rk:3", "step": 1, "main": 1, "checkpoints": [15, 30, 45, 60, 75]}
 			]
 		}
 	}

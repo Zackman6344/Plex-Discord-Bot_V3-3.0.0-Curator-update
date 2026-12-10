@@ -48,7 +48,8 @@ function bufferingFirst(s) {
 function openSentence(s) {
 	if (!s.known || !Number.isFinite(s.open)) return 'How many of its titles are open shows once it is connected.';
 	if (s.open === 0) return 'None of its titles is open now.';
-	const counts = `${common.plural(s.open, 'title')} (${common.plural(s.openChecks, 'check')})`;
+	const waits = s.openStaged > 0 ? `, ${s.openStaged} of them waiting for Book Progress` : '';
+	const counts = `${common.plural(s.open, 'title')} (${common.plural(s.openChecks, 'check')}${waits})`;
 	const one = s.open === 1;
 	if (bufferingFirst(s)) {
 		const end = stamp(s.pausedUntil, 't');

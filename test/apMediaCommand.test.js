@@ -536,7 +536,7 @@ test('more: completion offers the keys not given yet, then the values of the key
 	const yamlCommand = require('../commands/apmedia.js/yaml.js');
 	const offered = (typed) => yamlCommand.moreChoices(typed).map((c) => c.value);
 	assert.deepStrictEqual(offered(''), yamlCommand.MORE_KEYS.map((key) => `${key}=`));
-	assert.strictEqual(yamlCommand.MORE_KEYS.length, 20);
+	assert.strictEqual(yamlCommand.MORE_KEYS.length, 24);
 	assert.deepStrictEqual(offered('trap_percentage=20 snack'),
 		['trap_percentage=20 snack_variety=', 'trap_percentage=20 snack_bar_trades=', 'trap_percentage=20 snack_bar_price=']);
 	assert.deepStrictEqual(offered('strict='), ['strict=true', 'strict=false']);
@@ -1019,7 +1019,7 @@ test('a file with every game option random names six of them and counts the rest
 	const warn = String.fromCharCode(0x26a0, 0xfe0f);
 	// Songs per Unlock is the one game option a file cannot leave random: the bot cuts the playlist by it.
 	const random = Object.fromEntries(Object.keys(contracts.OPTIONS).filter((key) => key !== 'songs_per_unlock').map((key) => [key, 'random']));
-	assert.strictEqual(Object.keys(random).length, 25);
+	assert.strictEqual(Object.keys(random).length, 28);
 	const text = creatorYaml(random, { name: 'ABCDEFGHIJKLMNOP' });
 	const file = attachment(`${'a-long-file-name-'.repeat(5)}.yaml`, text);
 	const { game, builder } = use({ fetch: fileFetch(text) });
@@ -1028,7 +1028,7 @@ test('a file with every game option random names six of them and counts the rest
 	const shown = ['starting_unlocks', 'goal_percent', 'tv_unlock', 'episodes_per_unlock', 'locked_watches', 'wild_tickets'];
 	assert.strictEqual(shown.length, RANDOM_SHOWN);
 	const line = `${warn} Left random in your file for Archipelago to roll: `
-		+ `${shown.map((key) => `${contracts.SETTING_NAMES[key]} (\`${key}\`), default ${contracts.OPTIONS[key].default}`).join('; ')}; and 19 more. `
+		+ `${shown.map((key) => `${contracts.SETTING_NAMES[key]} (\`${key}\`), default ${contracts.OPTIONS[key].default}`).join('; ')}; and 22 more. `
 		+ 'The numbers above use the defaults.';
 	assert.ok(r.content.split('\n').includes(line), r.content);
 	assert.ok(r.content.length <= CONTENT_MAX);
@@ -1040,12 +1040,25 @@ test('a file with every game option random names six of them and counts the rest
 	assert.match(long.content, /waits for you to accept it in the bot's DM/, 'the head stays whole');
 });
 
-function realBuilder(mutate = null) {
+function realBuilder(mutate = null, catalogStore = fakeCatalog()) {
 	const lib = buildLibrary({});
 	if (mutate) mutate(lib);
 	const plex = createFakePlex(lib);
 	const pms = createPms({ loadConfig: () => ({ hostname: 'localhost', port: '32400', https: false, token: 'FAKE-OWNER-TOKEN-0123456789', homeOwnerToken: '' }), fetchImpl: plex.fetch });
-	return yamlModule.createBuilder({ pms, catalogStore: fakeCatalog(), longForm: fakeLongForm(lib), bookmarks: fakeBookmarks(), now: () => Date.UTC(2026, 10, 11), random: () => 0.5 });
+	return yamlModule.createBuilder({ pms, catalogStore, longForm: fakeLongForm(lib), bookmarks: fakeBookmarks(), now: () => Date.UTC(2026, 10, 11), random: () => 0.5 });
+}
+
+// One audiobook series of two numbered books, which library.js's catalog has none of.
+function tideCatalog() {
+	const part = (n, minutes) => ({
+		ordinal: 1, albumRatingKey: '7200', trackRatingKey: String(72000 + n), title: 'Part 1', durationMs: minutes * 60000,
+		partKey: `/library/parts/${82000 + n}/1700000000/p1.mp3`,
+	});
+	const works = [
+		{ id: 'mara-lin/high-tide', kind: 'book', title: 'High Tide', author: 'Mara Lin', series: 'Tide', sequence: 1, aliases: [], genres: [], parts: [part(1, 50)] },
+		{ id: 'mara-lin/low-tide', kind: 'book', title: 'Low Tide', author: 'Mara Lin', series: 'Tide', sequence: 2, aliases: [], genres: [], parts: [part(2, 55)] },
+	];
+	return { works: () => works, work: (id) => works.find((w) => w.id === id) || null };
 }
 
 // The prefix reply is public, and a file is anybody's text: a playlist, collection or title the
@@ -1092,7 +1105,8 @@ test('songs per unlock: songs_per_unlock= on !, more: on slash, named by the hel
 	assert.strictEqual(builder.calls[1][1].songsPerUnlock, 'off');
 	await runSlash(ana(), 'yaml', { name: 'Zack', playlist: '501', more: 'songs-per-unlock=15' });
 	assert.deepStrictEqual(builder.calls[2][1], { name: 'Zack', playlist: '501', songsPerUnlock: '15', accountId: null, discordUserId: ANA });
-	assert.match(first(await runSlash(ana(), 'yaml', { name: 'Zack', more: 'songz=3' })).content, /The options are: .*, episodes_per_unlock, songs_per_unlock, label, /);
+	assert.match(first(await runSlash(ana(), 'yaml', { name: 'Zack', more: 'songz=3' })).content,
+		/The options are: .*, max_episodes, books_per_series, time_movies, .*, episodes_per_unlock, songs_per_unlock, book_series_order, book_progress, book_stages, label, /);
 	// Beside movies=10 and albums=10, songs=10 would read as ten songs.
 	assert.match(first(await runPrefix(ana(), 'yaml name=Zack songs=10')).content, /^I do not know the option songs\. The options are: /);
 	assert.strictEqual(builder.calls.length, 3);
@@ -1101,7 +1115,7 @@ test('songs per unlock: songs_per_unlock= on !, more: on slash, named by the hel
 	assert.match(spec.options.find((o) => o.name === 'playlist').description, /\(songs per unlock: more:songs_per_unlock=N, default 3 or the file's\)$/,
 		'a file keeps its own, off when it has none');
 	const help = apmedia._internal.helpEmbed(BOT).data.description;
-	assert.match(help, /episodes_per_unlock, songs_per_unlock, label/);
+	assert.match(help, /episodes_per_unlock, songs_per_unlock/);
 	assert.match(help, /Spend a Wild Ticket on a locked title \(a show: its next few episodes; a playlist part: its songs\)/);
 });
 
@@ -1141,6 +1155,80 @@ test('songs_per_unlock typed for a list with no music playlist says it cuts noth
 	const again = realBuilder();
 	const written = await again.build({ name: 'Zack', preset: 'none', movies: 2, unwatched: false, accountId: null, discordUserId: ANA });
 	assert.ok(written.yaml.includes('\n  songs_per_unlock: 3\n'));
+	use({ builder: realBuilder(), fetch: async () => new Response(written.yaml) });
+	const back = first(await runPrefix(ana(), 'yaml', { attachments: [attachment('Zack.yaml', written.yaml)] })).content.split('\n');
+	assert.ok(back[0].startsWith('\u{1F4DD} '), back.join('\n'));
+	assert.ok(!back.includes(idle), back.join('\n'));
+});
+
+test('world 0.4.1: book_series_order and books_per_series on ! and through more:, with their completions', async () => {
+	const { builder } = use();
+	await runPrefix(ana(), 'yaml name=Zack books=2 book_series_order=true books_per_series=5');
+	assert.deepStrictEqual(builder.calls[0][1], { name: 'Zack', books: '2', bookSeriesOrder: 'true', booksPerSeries: '5', accountId: null, discordUserId: ANA });
+	await runSlash(ana(), 'yaml', { name: 'Zack', books: 2, more: 'series-order=false Books-Per-Series=1' });
+	assert.deepStrictEqual(builder.calls[1][1], { name: 'Zack', books: 2, bookSeriesOrder: 'false', booksPerSeries: '1', accountId: null, discordUserId: ANA });
+	const offered = (typed) => yamlCommand.moreChoices(typed).map((c) => c.value);
+	for (const key of ['books_per_series', 'book_series_order']) assert.ok(yamlCommand.MORE_KEYS.includes(key), key);
+	assert.deepStrictEqual(offered('book_series_order='), ['book_series_order=true', 'book_series_order=false']);
+	assert.deepStrictEqual(offered('books_per_series='), ['books_per_series=3', 'books_per_series=1', 'books_per_series=50']);
+	assert.deepStrictEqual(offered('books_per_series=7'), ['books_per_series=7']);
+	for (const typed of ['books_per_series=', 'book_series_order=t']) {
+		for (const choice of yamlCommand.moreChoices(typed)) {
+			assert.strictEqual(yamlCommand.parsePairs(choice.value, { allowName: false, allowFor: false }).error, undefined, choice.value);
+		}
+	}
+	assert.strictEqual(apmedia._internal.SUBCOMMANDS.find((s) => s.name === 'yaml').options.length, 23, 'set through more: alone');
+});
+
+test('world 0.4.1: book_progress and book_stages on ! and through more:, with their completions', async () => {
+	const { builder } = use();
+	await runPrefix(ana(), 'yaml name=Zack books=2 book_progress=true book_stages=4');
+	assert.deepStrictEqual(builder.calls[0][1], { name: 'Zack', books: '2', bookProgress: 'true', bookStages: '4', accountId: null, discordUserId: ANA });
+	await runSlash(ana(), 'yaml', { name: 'Zack', books: 2, more: 'book-progress=false book-progress-stages=6' });
+	assert.deepStrictEqual(builder.calls[1][1], { name: 'Zack', books: 2, bookProgress: 'false', bookStages: '6', accountId: null, discordUserId: ANA });
+	const offered = (typed) => yamlCommand.moreChoices(typed).map((c) => c.value);
+	for (const key of ['book_progress', 'book_stages']) assert.ok(yamlCommand.MORE_KEYS.includes(key), key);
+	assert.deepStrictEqual(offered('book_progress='), ['book_progress=true', 'book_progress=false']);
+	assert.deepStrictEqual(offered('book_stages='), ['book_stages=10', 'book_stages=2', 'book_stages=20']);
+	for (const typed of ['book_stages=', 'book_progress=f']) {
+		for (const choice of yamlCommand.moreChoices(typed)) {
+			assert.strictEqual(yamlCommand.parsePairs(choice.value, { allowName: false, allowFor: false }).error, undefined, choice.value);
+		}
+	}
+});
+
+test('world 0.4.1: book_series_order typed for a list with no audiobook series says it orders none; the same from a file says nothing', async () => {
+	const idle = '\u26A0\uFE0F Book Series Order (`book_series_order`) opens an audiobook series one book at a time, and this list has none.';
+	use({ builder: realBuilder() });
+	const typed = first(await runPrefix(ana(), 'yaml name=Zack preset=none books=2 unwatched=false book_series_order=true')).content.split('\n');
+	assert.ok(typed.includes(idle), typed.join('\n'));
+	const off = first(await runPrefix(ana(), 'yaml name=Zack preset=none books=2 unwatched=false book_series_order=false')).content.split('\n');
+	assert.ok(!off.includes(idle), off.join('\n'));
+	use({ builder: realBuilder(null, tideCatalog()) });
+	const tide = first(await runSlash(ana(), 'yaml', { name: 'Zack', preset: 'none', books: 1, unwatched: false, more: 'book_series_order=true' })).content.split('\n');
+	assert.ok(!tide.includes(idle), tide.join('\n'));
+	assert.strictEqual(tide[2], '`Tide`: 2 books in series order from Book 1, one per unlock.', 'the series line under the size line');
+	const written = await realBuilder().build({ name: 'Zack', preset: 'none', books: 2, unwatched: false, bookSeriesOrder: 'true', accountId: null, discordUserId: ANA });
+	assert.ok(written.yaml.includes('\n  book_series_order: true\n'));
+	use({ builder: realBuilder(), fetch: async () => new Response(written.yaml) });
+	const back = first(await runPrefix(ana(), 'yaml', { attachments: [attachment('Zack.yaml', written.yaml)] })).content.split('\n');
+	assert.ok(back[0].startsWith('\u{1F4DD} '), back.join('\n'));
+	assert.ok(!back.includes(idle), back.join('\n'));
+});
+
+test('world 0.4.1: book_progress typed for a list with no audiobook says it opens none; the same from a file says nothing', async () => {
+	const idle = '\u26A0\uFE0F Book Progress (`book_progress`) opens audiobooks in stages, and this list has none.';
+	use({ builder: realBuilder() });
+	const typed = first(await runPrefix(ana(), 'yaml name=Zack preset=none movies=2 unwatched=false book_progress=true')).content.split('\n');
+	assert.ok(typed.includes(idle), typed.join('\n'));
+	const slash = first(await runSlash(ana(), 'yaml', { name: 'Zack', preset: 'none', movies: 2, unwatched: false, more: 'book_progress=true' }));
+	assert.ok(slash.content.split('\n').includes(idle), slash.content);
+	const book = first(await runPrefix(ana(), 'yaml name=Zack preset=none books=1 unwatched=false book_progress=true')).content.split('\n');
+	assert.ok(!book.includes(idle), book.join('\n'));
+	const off = first(await runPrefix(ana(), 'yaml name=Zack preset=none movies=2 unwatched=false book_progress=false')).content.split('\n');
+	assert.ok(!off.includes(idle), off.join('\n'));
+	const written = await realBuilder().build({ name: 'Zack', preset: 'none', movies: 2, unwatched: false, bookProgress: 'true', accountId: null, discordUserId: ANA });
+	assert.ok(written.yaml.includes('\n  book_progress: true\n'));
 	use({ builder: realBuilder(), fetch: async () => new Response(written.yaml) });
 	const back = first(await runPrefix(ana(), 'yaml', { attachments: [attachment('Zack.yaml', written.yaml)] })).content.split('\n');
 	assert.ok(back[0].startsWith('\u{1F4DD} '), back.join('\n'));

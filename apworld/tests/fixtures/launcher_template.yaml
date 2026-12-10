@@ -34,7 +34,7 @@ game: Plex Media
 requires:
   version: 0.6.8 # Version of Archipelago required for this yaml to work as expected.
   game:
-    Plex Media: 0.4.0 # Version of the world required for this yaml to work as expected.
+    Plex Media: 0.4.1 # Version of the world required for this yaml to work as expected.
 
 Plex Media:
   ################
@@ -131,8 +131,10 @@ Plex Media:
 
   list_books:
     # The bot reads this when it fills in your titles (/apmedia yaml): how many audiobooks the list holds
-    # in all. Audiobooks you name count toward it, and the bot picks the rest at random. Left at Preset, the
-    # number comes from List: Preset.
+    # in all. Audiobooks you name count toward it, and the bot picks the rest at random. With
+    # Book Series Order on, the numbered books of one series count as one and every other audiobook as one:
+    # a random pick from a series brings up to List: Books per Series of its books, and a series you name
+    # brings all of them. Left at Preset, the number comes from List: Preset.
     #
     # You can define additional values between the minimum and maximum values.
     # Minimum value is 0
@@ -147,7 +149,7 @@ Plex Media:
     # The bot reads this when it fills in your titles (/apmedia yaml): titles to put on the list, split
     # by semicolons, as in Alien; Aliens. Start one with movie:, show:, album: or book: to say what it is,
     # add a year to pick one film, as in Halloween (2018), and give a show's seasons as show: Lost S1-2.
-    # At most 50 titles.
+    # series: The Expanse puts every audiobook of that series on the list in series order. At most 50 titles.
     '': 50
 
   list_playlist:
@@ -175,10 +177,10 @@ Plex Media:
   list_unwatched:
     # The bot reads this when it fills in your titles (/apmedia yaml): leave out the movies and episodes
     # you have watched and the audiobooks you finished from the random picks, a collection, a video
-    # playlist and the shows you name without seasons, and start each show at your first unwatched
-    # episode. Movies, audiobooks and seasons you name in List: Titles stay on the list whole. Leaving out
-    # what you watched needs your Plex account, linked by the server owner with /apmedia account; finished
-    # audiobooks come from the bot's bookmarks.
+    # playlist, the shows you name without seasons and the series you name, and start each show at your
+    # first unwatched episode and each series at your first unfinished book. Movies, audiobooks and seasons
+    # you name in List: Titles stay on the list whole. Leaving out what you watched needs your Plex account,
+    # linked by the server owner with /apmedia account; finished audiobooks come from the bot's bookmarks.
     'false': 0
     'true': 50
 
@@ -202,12 +204,28 @@ Plex Media:
     # shows in its messages. Left empty, the list is called "<your name>'s list".
     '': 50
 
+  list_books_per_series:
+    # The bot reads this when it fills in your titles (/apmedia yaml): with Book Series Order on, the most
+    # books one random audiobook pick takes from a series, in series order. With List: Unwatched Only on, it
+    # starts at your first unfinished book and skips the ones you finished.
+    #
+    # You can define additional values between the minimum and maximum values.
+    # Minimum value is 1
+    # Maximum value is 50
+    3: 50
+    random: 0
+    random-low: 0 # random value weighted towards lower values
+    random-high: 0 # random value weighted towards higher values
+    random-range-1-50: 0 # random value between 1 and 50
+
   ####################
   # Unlocks and goal #
   ####################
   starting_unlocks:
-    # Unlocks you start with. A long list starts with at least one per 50 unlocks, and at least one
-    # unlock is always left for the multiworld to send.
+    # Unlocks you start with. A long list starts with at least one per 50 unlocks, and the multiworld always
+    # has at least one left to send, unless the list holds only one, or, with Book Progress on, at most one
+    # unlock besides its audiobooks. With Book Progress on, your audiobooks start open as well (with
+    # Book Series Order on, each series' first book), and these open your other titles.
     #
     # You can define additional values between the minimum and maximum values.
     # Minimum value is 1
@@ -283,6 +301,38 @@ Plex Media:
     random-low: 0 # random value weighted towards lower values
     random-high: 0 # random value weighted towards higher values
     random-range-0-20: 0 # random value between 0 and 20
+
+  book_series_order:
+    # Audiobooks of one series on your list share one unlock and open in series order, one book per copy, the
+    # lowest number first. A book of the series with no number keeps an unlock of its own. The series and the
+    # numbers come from the bot's audiobook catalog when it fills in your titles (/apmedia yaml).
+    'false': 50
+    'true': 0
+
+  book_progress:
+    # Your audiobooks start open, in stages (with Book Series Order on, each series' first book): the first
+    # stage is open from the start, and each Book Progress item from the multiworld opens the next stage of
+    # every audiobook. A checkpoint you play in a stage that is not open yet waits and is sent once its stage
+    # opens, whatever Locked Watches says, and a book's finish waits for its last stage. A series' later books
+    # still open with the series' Next Book item.
+    'false': 50
+    'true': 0
+
+  book_progress_stages:
+    # With Book Progress on, how many stages every audiobook opens in, each an equal share of its running
+    # time: at 10, the first tenth of each audiobook is open from the start (with Book Series Order on, each
+    # series' first book), and your pool holds 9 Book Progress. A short list holds fewer, and its audiobooks
+    # then open in fewer stages: Book Progress goes only where the unlocks leave room, and takes it before
+    # Wild Tickets, Fast Forwards and Remote Controls, so on a short list it takes their place.
+    #
+    # You can define additional values between the minimum and maximum values.
+    # Minimum value is 2
+    # Maximum value is 20
+    10: 50
+    random: 0
+    random-low: 0 # random value weighted towards lower values
+    random-high: 0 # random value weighted towards higher values
+    random-range-2-20: 0 # random value between 2 and 20
 
   ##############
   # Timesanity #

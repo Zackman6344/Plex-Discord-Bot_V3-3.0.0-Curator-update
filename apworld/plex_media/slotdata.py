@@ -14,8 +14,15 @@
 #
 # World 0.4.0 added songs_per_unlock, also without a new schema: a playlist's parts then share one
 # unit and each part's s is its place in the playlist, which the bot already reads per entry.
+#
+# World 0.4.1 added book_series_order and book_progress, also without a new schema. With the first on,
+# the numbered books of one series share one unit, and each of them carries its se and sq, which the
+# bot reads to show the series (no other book carries them, whatever its YAML entry holds). While
+# book_progress is not null, every audiobook opens in its stages, a book's cp rows carry the stage of
+# each checkpoint as a third value, the bot reading a stage from its row and never working one out,
+# and its finish is in the last stage. A missing key reads as none.
 
-from .constants import GAME, POPCORN_ID, SLOT_DATA_SCHEMA, SNACKS, TRAPS, USEFUL, WILD_TICKET_ID
+from .constants import BOOK_PROGRESS_ID, GAME, POPCORN_ID, SLOT_DATA_SCHEMA, SNACKS, TRAPS, USEFUL, WILD_TICKET_ID
 
 
 def _entry(pe, registry):
@@ -23,7 +30,11 @@ def _entry(pe, registry):
 	kind = entry["k"]
 	location = registry.location_id
 	by_position = {n: location[key] for key, n in pe.main}
-	checkpoints = [[minute, location[pe.checkpoint_key(minute)]] for minute in pe.minutes]
+	if pe.stages:
+		checkpoints = [[minute, location[pe.checkpoint_key(minute)], stage]
+		               for minute, stage in zip(pe.minutes, pe.stages)]
+	else:
+		checkpoints = [[minute, location[pe.checkpoint_key(minute)]] for minute in pe.minutes]
 	out = {"k": kind, "id": entry["id"]}
 	if kind in ("movie", "episode", "album"):
 		out["rk"] = entry["rk"]
@@ -44,6 +55,8 @@ def _entry(pe, registry):
 		out["t"] = entry["t"]
 	else:
 		out.update(t=entry["t"], au=entry["au"])
+		if pe.unit.startswith("book-series|"):
+			out.update(se=entry["se"], sq=entry["sq"])
 	out["d"] = pe.duration
 	if kind in ("album", "mix"):
 		out["tr"] = [list(track) + [by_position.get(n)] for n, track in enumerate(entry["tr"], 1)]
@@ -82,6 +95,8 @@ def build_slot_data(plan, registry, info, world_version, generated_at):
 		"tv_unlock": opts["tv_unlock"],
 		"episodes_per_unlock": opts["episodes_per_unlock"],
 		"songs_per_unlock": opts["songs_per_unlock"],
+		"book_series_order": bool(opts["book_series_order"]),
+		"book_progress": {"stages": plan.stages, "item": BOOK_PROGRESS_ID} if plan.progress else None,
 		"locked_watches": opts["locked_watches"],
 		"checkpoint_items": opts["checkpoint_items"],
 		"timesanity_strict": bool(opts["timesanity_strict"]),

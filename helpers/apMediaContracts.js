@@ -11,7 +11,7 @@
 
 const GAME = 'Plex Media';
 const APWORLD_NAME = 'plex_media';
-const WORLD_VERSION = '0.4.0';
+const WORLD_VERSION = '0.4.1';
 const MIN_AP_VERSION = '0.6.8';
 const BUILDER_VERSION = 1;
 const SLOT_DATA_SCHEMA = 1;
@@ -26,6 +26,8 @@ const IDS = Object.freeze({
 	wildTicket: BASE_ID + 2,
 	fastForward: BASE_ID + 100,
 	remoteControl: BASE_ID + 101,
+	// World 0.4.1; BASE_ID + 102 stays free for a later release's Film Reel.
+	bookProgress: BASE_ID + 103,
 });
 
 function unlockId(i) { return BASE_ID + UNLOCK_OFFSET + i; }
@@ -38,6 +40,7 @@ const NAMES = Object.freeze({
 	wildTicket: 'Wild Ticket',
 	fastForward: 'Fast Forward',
 	remoteControl: 'Remote Control',
+	bookProgress: 'Book Progress',
 	victory: 'Victory',
 	goalLocation: 'Plex Media Goal',
 	// A state counter for the goal rule, never an item in the pool.
@@ -96,11 +99,15 @@ const LIMITS = Object.freeze({
 	warnCopies: 600,
 	warnLocations: 1500,
 	warnHoursToGoal: 50,
+	// A book's number in its series (sq): whole or a fraction such as 2.5, from 0 to this.
+	seriesNumberMax: 9999,
 });
 
 // The YAML option table, in the order the YAML writes it. OptionList and OptionDict values
 // (entries, list_info) are written after these. songs_per_unlock (world 0.4.0) must default to 0:
-// a YAML without it then plans as world 0.3.0 did.
+// a YAML without it then plans as world 0.3.0 did. Each later release appends its options in ship
+// order (world 0.4.1: book_series_order, book_progress and book_progress_stages), each defaulting to
+// what plans as the release before.
 const OPTIONS = Object.freeze({
 	starting_unlocks: Object.freeze({ type: 'range', min: 1, max: 50, default: 3 }),
 	goal_percent: Object.freeze({ type: 'range', min: 1, max: 100, default: 80 }),
@@ -128,6 +135,9 @@ const OPTIONS = Object.freeze({
 	intermission_weight: Object.freeze({ type: 'range', min: 0, max: 10, default: 1 }),
 	slow_motion_weight: Object.freeze({ type: 'range', min: 0, max: 10, default: 1 }),
 	songs_per_unlock: Object.freeze({ type: 'range', min: 0, max: LIMITS.mixTracks, default: 0 }),
+	book_series_order: Object.freeze({ type: 'toggle', default: false }),
+	book_progress: Object.freeze({ type: 'toggle', default: false }),
+	book_progress_stages: Object.freeze({ type: 'range', min: 2, max: 20, default: 10 }),
 });
 
 // The list settings, written after OPTIONS: what /apmedia yaml picks from the Plex library when it
@@ -148,6 +158,7 @@ const LIST_OPTIONS = Object.freeze({
 	list_unwatched: Object.freeze({ type: 'toggle', default: true }),
 	list_max_episodes: Object.freeze({ type: 'range', min: 1, max: 500, default: 24 }),
 	list_label: Object.freeze({ type: 'text', default: '' }),
+	list_books_per_series: Object.freeze({ type: 'range', min: 1, max: 50, default: 3 }),
 });
 
 // Each option's display_name in apworld/plex_media/options.py: the name the Options Creator shows.
@@ -191,6 +202,10 @@ const SETTING_NAMES = Object.freeze({
 	list_unwatched: 'List: Unwatched Only',
 	list_max_episodes: 'List: Episodes per Show',
 	list_label: 'List: Name',
+	book_series_order: 'Book Series Order',
+	list_books_per_series: 'List: Books per Series',
+	book_progress: 'Book Progress',
+	book_progress_stages: 'Book Progress Stages',
 });
 
 const PRESETS = Object.freeze({
@@ -207,6 +222,7 @@ const COUNT_RANGES = Object.freeze({
 	albums: Object.freeze({ min: 0, max: 200 }),
 	books: Object.freeze({ min: 0, max: 50 }),
 	maxEpisodes: Object.freeze({ min: 1, max: 500, default: 24 }),
+	booksPerSeries: Object.freeze({ min: 1, max: 50, default: 3 }),
 });
 
 // Never an archipelago* key: archipelagoMonitor re-applies its config on every one of those.
@@ -246,8 +262,12 @@ function unitKey(entry, {
 	tvUnlock = OPTIONS.tv_unlock.default,
 	episodesPerUnlock = OPTIONS.episodes_per_unlock.default,
 	songsPerUnlock = OPTIONS.songs_per_unlock.default,
+	bookSeriesOrder = OPTIONS.book_series_order.default,
 } = {}) {
 	if (entry.k === 'mix' && songsPerUnlock > 0) return `mix-songs${songsPerUnlock}|${entry.pl}`;
+	if (entry.k === 'book' && bookSeriesOrder && typeof entry.se === 'string' && entry.se !== '' && Number.isFinite(entry.sq)) {
+		return `book-series|${seriesKey(entry.au, entry.se)}`;
+	}
 	if (entry.k !== 'episode') return `${entry.k}|${entry.id}`;
 	return tvUnlock === 'season' ? `show-season|${entry.sid}` : `show-ep${episodesPerUnlock}|${entry.sid}`;
 }
@@ -265,6 +285,27 @@ function sanitizeText(value) {
 		.replace(DROPPED, '')
 		.replace(SPACES, ' ')
 		.replace(/^ +| +$/g, '');
+}
+
+/**
+ * The audiobook catalog's norm (helpers/bookCatalog.js), by which it groups series and authors:
+ * lower case, the apostrophes dropped, every other run outside a-z and 0-9 one space.
+ */
+function seriesNorm(text) {
+	return String(text || '').toLowerCase().replace(/[\u2018\u2019']/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/**
+ * The key of an audiobook series, naming.series_key's: the author's and the series' norms joined by a
+ * newline, which neither cleaned part can hold. A part with no letter or digit of a-z or 0-9 keys on
+ * its cleaned self, so two series named only in another script stay apart.
+ */
+function seriesKey(author, series) {
+	const part = (text) => {
+		const clean = sanitizeText(text);
+		return seriesNorm(clean) || clean;
+	};
+	return `${part(author)}\n${part(series)}`;
 }
 
 /** Why AP would refuse or mangle this slot name, or null when it is fine. */
@@ -299,13 +340,18 @@ function slotNameProblem(name) {
  * @property {Array} [alt]  album twins: [[albumRk, [[trackRk, partId], ...]], ...], same positions as tr
  * @property {number} [pl] @property {number} [part]         mix
  * @property {string} [au]                                  book
+ * @property {string} [se]  book: its series (YAML; slot_data only on the books of a series unit)
+ * @property {number} [sq]  book: its number in the series, from 0 to LIMITS.seriesNumberMax, 2.5 allowed;
+ *                          only beside se (YAML; slot_data only on the books of a series unit)
  * @property {string|number} [w]  book: the catalog work id (a string);
  *                                slot_data movie/episode: the watch location id (a number)
  * @property {Array} [pa]   book: [[trackRk, partId, d], ...] in play order
  * @property {number} [u]   slot_data: the unit's item id
  * @property {number} [s]   slot_data: the copies of that unit this entry needs
  * @property {number} [f]   slot_data, book: the finish location id
- * @property {Array<[number, number]>} [cp]  slot_data: [minute, location id], ascending
+ * @property {Array<[number, number]|[number, number, number]>} [cp]  slot_data: [minute, location id],
+ *                          ascending; a book's rows [minute, location id, stage] while the slot's
+ *                          book_progress is not null (its finish is in the last stage)
  */
 
 /**
@@ -322,6 +368,11 @@ function slotNameProblem(name) {
  * @property {number} [songs_per_unlock]  world 0.4.0: songs one unlock opens of the list's playlist,
  *   whose parts then share one unit, each part's s its place in the playlist; 0 or missing: every
  *   part is its own unit
+ * @property {boolean} [book_series_order]  world 0.4.1: the numbered audiobooks of one series share one
+ *   unit, `book-series|<seriesKey>`, its books' s their places in number order; missing: off
+ * @property {{stages: number, item: number}|null} [book_progress]  world 0.4.1: every audiobook opens in
+ *   `stages` stages, one more per copy of item (IDS.bookProgress) received, stage 1 open from the
+ *   start; null or missing: no Book Progress, every stage open
  * @property {'bank'|'ignore'} locked_watches @property {'filler_only'|'anything'} checkpoint_items
  * @property {boolean} timesanity_strict
  * @property {{movie: number, episode: number, album: number, book: number}} timesanity  minutes, 0 = off
@@ -410,5 +461,7 @@ module.exports = {
 	entryKey,
 	unitKey,
 	sanitizeText,
+	seriesNorm,
+	seriesKey,
 	slotNameProblem,
 };

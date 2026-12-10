@@ -9,7 +9,7 @@
 
 import json
 
-from .constants import BUILDER_VERSION, KINDS, MAX_ENTRIES, MIN_TRACK_MS, MIX_TRACKS
+from .constants import BUILDER_VERSION, KINDS, MAX_ENTRIES, MIN_TRACK_MS, MIX_TRACKS, SERIES_NUMBER_MAX
 from .naming import sanitize_text
 
 # The bot reads every id as a JS number, so nothing above 2^53 - 1 survives the trip.
@@ -156,6 +156,14 @@ def _parts(index, entry):
 	return out
 
 
+def _series_number(index, value):
+	"""A book's number in its series: whole or a fraction such as 2.5, which sits in the chain at its place.
+	A bool is no number, though Python counts it an int; an infinity and a NaN fail the range."""
+	if type(value) not in (int, float) or not 0 <= value <= SERIES_NUMBER_MAX:
+		raise EntryError(index, f"sq must be a number from 0 to {SERIES_NUMBER_MAX}, not {value!r}")
+	return value
+
+
 def _guid(index, entry):
 	value = entry.get("g")
 	if value is None:
@@ -215,6 +223,14 @@ def parse_entry(index, raw):
 			raise EntryError(index, f"a book's id must be book:<w>, here book:{entry['w']}, not {ident!r}")
 		entry["t"] = _text(index, raw.get("t"), "t")
 		entry["au"] = _text(index, raw.get("au"), "au")
+		# A book's sc, the count its series Box Set reads, belongs to a later world, so it is dropped here
+		# as any unknown field is.
+		if "se" in raw:
+			entry["se"] = _text(index, raw["se"], "se")
+		if raw.get("sq") is not None:
+			entry["sq"] = _series_number(index, raw["sq"])
+			if "se" not in entry:
+				raise EntryError(index, "sq needs se, the series it numbers")
 		entry["d"] = _int(index, raw, "d")
 		entry["pa"] = _parts(index, raw)
 	return entry

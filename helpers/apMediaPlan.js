@@ -12,11 +12,14 @@
 //
 // Episodes of one show that share a (season, episode) pair keep their list order, as plan.py's
 // sort by (season, episode, list index) does. Any other tie rule moves steps between the two sides.
-// A playlist's parts sort by part the same way, though entries.py never lets two of them share one.
+// A playlist's parts sort by part the same way, though entries.py never lets two of them share one,
+// and a series' books (book_series_order) by (number, title, list index), the titles compared code
+// point by code point as Python compares strings.
 //
-// The pool counts are the ones before exclude_locations: the world takes the useful items' room
-// for a list's own excluded watches, tracks and finishes only at generation (plan.exclude_main),
-// once the seed's registry names its locations, and writes what it dealt to slot_data's pool.
+// The pool counts, Book Progress and its stages among them, are the ones before exclude_locations:
+// the world takes the room Book Progress and the useful items share for a list's own excluded
+// watches, tracks and finishes only at generation (plan.exclude_main), once the seed's registry names
+// its locations, and writes what it dealt to slot_data's pool and book_progress.
 
 const contracts = require('./apMediaContracts.js');
 
@@ -108,6 +111,16 @@ function checkpointMinutes(durationMs, interval) {
 	return out;
 }
 
+/**
+ * The stage a checkpoint atMs into a book of durationMs falls in when every audiobook opens in `stages`
+ * equal shares of its time: plan.py's stage_of, the least k with k * durationMs >= atMs * stages, so one
+ * on a seam is in the earlier stage. In BigInt, since the product can pass 2^53 where a double rounds.
+ * A book's finish is in stage `stages` whatever its length, and never comes here.
+ */
+function stageOf(atMs, durationMs, stages) {
+	return Number((BigInt(atMs) * BigInt(stages) + BigInt(durationMs) - 1n) / BigInt(durationMs));
+}
+
 function clamp(value, lo, hi) {
 	return Math.max(lo, Math.min(value, hi));
 }
@@ -134,16 +147,18 @@ function splitByWeight(total, weights) {
 }
 
 /**
- * The pool beside the unlock copies, as plan.py's _pool deals it: Wild Tickets, then Fast Forwards,
- * then Remote Controls take the room the unlocks leave in the main locations, the rest is filler,
- * trap_percentage of it traps by weight and the other slots snacks in turn.
+ * The pool beside the unlock copies, as plan.py's _pool deals it: Book Progress, while the audiobooks
+ * hold starts of their own, then Wild Tickets, then Fast Forwards, then Remote Controls take the room the
+ * unlocks leave in the main locations, the rest is filler, trap_percentage of it traps by weight and the
+ * other slots snacks in turn.
  */
-function poolOf(o, N_main, N_checkpoints, C, S) {
+function poolOf(o, N_main, N_checkpoints, C, S, bookStarts) {
 	const room = N_main - (C - S);
-	const W = clamp(o.wild_tickets, 0, room);
-	const FF = clamp(o.fast_forwards, 0, room - W);
-	const RC = clamp(o.remote_controls, 0, room - W - FF);
-	const F = N_main + N_checkpoints - (C - S) - W - FF - RC;
+	const BP = bookStarts > 0 ? clamp(o.book_progress_stages - 1, 0, room) : 0;
+	const W = clamp(o.wild_tickets, 0, room - BP);
+	const FF = clamp(o.fast_forwards, 0, room - BP - W);
+	const RC = clamp(o.remote_controls, 0, room - BP - W - FF);
+	const F = N_main + N_checkpoints - (C - S) - BP - W - FF - RC;
 	const T = floorDiv(F * o.trap_percentage, 100);
 	const trapKeys = Object.keys(contracts.TRAPS);
 	const weights = trapKeys.map((key) => o[`${key}_weight`]);
@@ -158,7 +173,98 @@ function poolOf(o, N_main, N_checkpoints, C, S) {
 	const left = F - T;
 	const snacks = Object.fromEntries(names.map((name) => [name, 0]));
 	dealt.forEach((name, i) => { snacks[name] = floorDiv(left, dealt.length) + (i < floorMod(left, dealt.length) ? 1 : 0); });
-	return { W, FF, RC, F, T, traps, snacks };
+	return { BP, W, FF, RC, F, T, traps, snacks };
+}
+
+/** Starting copies dealt one per unit per pass, in list order, never past a unit's steps: how many went. */
+function handOut(units, wanted) {
+	let given = 0;
+	while (given < wanted) {
+		let moved = false;
+		for (const u of units) {
+			if (given >= wanted) break;
+			if (u.start < u.steps) {
+				u.start += 1;
+				given += 1;
+				moved = true;
+			}
+		}
+		if (!moved) break;
+	}
+	return given;
+}
+
+/**
+ * The free places for each j from 1 to BP (index j - 1): the places that can hold a Book Progress and
+ * need fewer than j of them, less the pool copies that open them. Those are the main locations, and
+ * under checkpoint_items anything the checkpoints too; an audiobook's place needs its stage less one (a
+ * finish all BP), any other none. A copy in the pool sits in a place already free before its step
+ * opens, so a unit walks its next steps only while one is and keeps its best count, and the walks
+ * repeat until none adds a place, since another unit's places can carry a unit past a step that opens
+ * nothing. The places the earlier Book Progress take are left out, which keeps the count generous: a
+ * list it calls short cannot hold its own Book Progress.
+ */
+function freePlaces(rows, units, BP, anything) {
+	const needs = rows.map((r) => {
+		const book = Array.isArray(r.stages);
+		const out = new Array(r.main).fill(book ? BP : 0);
+		if (anything) out.push(...(book ? r.stages.map((k) => k - 1) : r.checkpoints.map(() => 0)));
+		return out;
+	});
+	const byKey = new Map(units.map((u) => [u.key, u]));
+	const counts = [];
+	for (let j = 1; j <= BP; j++) {
+		let free = 0;
+		const later = new Map();
+		rows.forEach((r, i) => {
+			const u = byKey.get(r.unit);
+			const places = needs[i].filter((need) => need < j).length;
+			if (r.step <= u.start) {
+				free += places;
+				return;
+			}
+			if (!later.has(u)) later.set(u, new Array(u.steps + 1).fill(0));
+			later.get(u)[r.step] += places;
+		});
+		const at = new Map([...later.keys()].map((u) => [u, u.start]));
+		let moved = true;
+		while (moved) {
+			moved = false;
+			for (const [u, byStep] of later) {
+				let balance = free;
+				let best = -Infinity;
+				let bestAt = at.get(u);
+				for (let t = at.get(u) + 1; t <= u.steps && balance >= 1; t++) {
+					balance += byStep[t] - 1;
+					if (balance > best) {
+						best = balance;
+						bestAt = t;
+					}
+				}
+				if (best > free) {
+					free = best;
+					at.set(u, bestAt);
+					moved = true;
+				}
+			}
+		}
+		counts.push(free);
+	}
+	return counts;
+}
+
+/**
+ * Whether the list cannot hold its own BP Book Progress before they open its audiobooks: for some j
+ * from 1 to BP, fewer than j free places (freePlaces). The twin's alone: plan.py never asks, and
+ * Generate's fill finds out.
+ */
+function shortOfPlaces(rows, units, BP, anything) {
+	return freePlaces(rows, units, BP, anything).some((free, i) => free < i + 1);
+}
+
+/** plan.py's _wanted: starting_unlocks, at least one per 50 copies, and at most all but one. */
+function wantedOf(copies, o) {
+	return clamp(Math.max(o.starting_unlocks, Math.ceil(copies / contracts.LIMITS.copiesPerStart)), 1, Math.max(1, copies - 1));
 }
 
 function showSteps(members, entries, rows, tvUnlock, perUnlock) {
@@ -180,6 +286,29 @@ function showSteps(members, entries, rows, tvUnlock, perUnlock) {
 	return { steps, prefix };
 }
 
+/**
+ * Python's string order, code point by code point: < compares UTF-16 units, which puts an astral
+ * character before U+FFFD, and localeCompare puts an accented letter beside its plain one.
+ */
+function codePointCompare(a, b) {
+	const x = [...a];
+	const y = [...b];
+	for (let i = 0; i < x.length && i < y.length; i++) {
+		const d = x[i].codePointAt(0) - y[i].codePointAt(0);
+		if (d !== 0) return d;
+	}
+	return x.length - y.length;
+}
+
+// The titles as entries.py cleans them before plan.py compares them.
+function seriesSteps(members, entries, rows) {
+	const books = members
+		.map((i) => ({ i, sq: entries[i].sq, t: contracts.sanitizeText(entries[i].t) }))
+		.sort((a, b) => a.sq - b.sq || codePointCompare(a.t, b.t) || a.i - b.i);
+	books.forEach(({ i }, pos) => { rows[i].step = pos + 1; });
+	return { steps: books.length, prefix: books.map((_, pos) => pos).concat(books.length) };
+}
+
 function mixSteps(members, entries, rows, songs) {
 	const parts = members.map((i) => ({ i, part: entries[i].part })).sort((a, b) => a.part - b.part);
 	parts.forEach(({ i }, pos) => {
@@ -199,14 +328,22 @@ function mixSteps(members, entries, rows, songs) {
  * @param {object} [options] YAML option keys (contracts.OPTIONS); missing keys take their defaults
  * @returns {{
  *   C: number, S: number, W: number, N_main: number, N_checkpoints: number, goal_count: number,
- *   FF: number, RC: number, F: number, T: number,
+ *   FF: number, RC: number, F: number, T: number, BP: number, stages: number, S_books: number,
  *   traps: Object<string, number>, snacks: Object<string, number>,
  *   units: Array<{key: string, steps: number, start: number, prefix: number[]}>,
- *   entries: Array<{key: string, unit: string, step: number, main: number, checkpoints: number[]}>,
+ *   entries: Array<{key: string, unit: string, step: number, main: number, checkpoints: number[], stages?: number[]}>,
+ *   displaced: number, progressShort: boolean, startBooks: number,
  *   options: object, entryCount: number, counts: object, shows: number, locations: number,
  *   durationMs: number, hours: number, startOpen: number, startOpenMs: number, hoursToGoal: number,
  *   byKind: object
  * }}
+ *   BP the Book Progress in the pool, stages the stages every audiobook opens in (BP + 1, or 0), S_books the
+ *   starting copies the audiobooks took (S counts them too), a book row's stages the stage of each
+ *   checkpoint while stages is above 0; startBooks the audiobooks open to stage 1 at the start, which
+ *   startOpen and startOpenMs then leave out; displaced how many fewer Wild Tickets, Fast Forwards and
+ *   Remote Controls the list gets than with book_progress off (below 0 where the books' own starts free
+ *   more room than Book Progress takes), 0 with it off; progressShort whether the list's own places
+ *   cannot hold its Book Progress before they open its audiobooks (shortOfPlaces).
  */
 function planSlot(entries, options = {}) {
 	if (!Array.isArray(entries)) throw new TypeError('entries must be an array.');
@@ -214,6 +351,7 @@ function planSlot(entries, options = {}) {
 	const tvUnlock = o.tv_unlock;
 	const perUnlock = o.episodes_per_unlock;
 	const songs = o.songs_per_unlock;
+	const bookSeriesOrder = o.book_series_order;
 	const timers = {
 		movie: o.timesanity_movies,
 		episode: o.timesanity_episodes,
@@ -228,7 +366,7 @@ function planSlot(entries, options = {}) {
 		const key = contracts.entryKey(entry);
 		if (keys.has(key)) throw new Error(`Entry ${index}: ${key} is on the list twice.`);
 		keys.add(key);
-		const unit = contracts.unitKey(entry, { tvUnlock, episodesPerUnlock: perUnlock, songsPerUnlock: songs });
+		const unit = contracts.unitKey(entry, { tvUnlock, episodesPerUnlock: perUnlock, songsPerUnlock: songs, bookSeriesOrder });
 		if (!units.has(unit)) units.set(unit, { key: unit, kind: entry.k, members: [] });
 		units.get(unit).members.push(index);
 		const durationMs = durationOf(entry);
@@ -247,30 +385,41 @@ function planSlot(entries, options = {}) {
 		let shape = { steps: 1, prefix: [0, 1] };
 		if (u.kind === 'episode') shape = showSteps(u.members, entries, rows, tvUnlock, perUnlock);
 		else if (u.kind === 'mix' && songs > 0) shape = mixSteps(u.members, entries, rows, songs);
+		else if (u.key.startsWith('book-series|')) shape = seriesSteps(u.members, entries, rows);
 		return { key: u.key, kind: u.kind, steps: shape.steps, start: 0, prefix: shape.prefix };
 	});
 
 	const C = sum(unitList.map((u) => u.steps));
-	const wanted = clamp(Math.max(o.starting_unlocks, Math.ceil(C / contracts.LIMITS.copiesPerStart)), 1, Math.max(1, C - 1));
-	// S is what was handed out, as in plan.py: an empty list wants 1 copy and gets 0.
-	let S = 0;
-	while (S < wanted) {
-		let moved = false;
-		for (const u of unitList) {
-			if (S >= wanted) break;
-			if (u.start < u.steps) {
-				u.start += 1;
-				S += 1;
-				moved = true;
-			}
-		}
-		if (!moved) break;
-	}
-
 	const N_main = sum(rows.map((r) => r.main));
 	const N_checkpoints = sum(rows.map((r) => r.checkpoints.length));
-	const { W, FF, RC, F, T, traps, snacks } = poolOf(o, N_main, N_checkpoints, C, S);
+	// With book_progress on, every audiobook's unit starts with a copy of its own and starting_unlocks deal
+	// among the other units. S is what was handed out, as in plan.py: an empty list wants 1 copy and gets 0.
+	const books = o.book_progress ? unitList.filter((u) => u.kind === 'book') : [];
+	const others = books.length ? unitList.filter((u) => u.kind !== 'book') : unitList;
+	for (const u of books) u.start = 1;
+	let bookStarts = books.length;
+	let S = bookStarts + handOut(others, wantedOf(sum(others.map((u) => u.steps)), o));
+	let pool = poolOf(o, N_main, N_checkpoints, C, S, bookStarts);
+	if (bookStarts > 0 && pool.BP === 0) {
+		// plan.py's _deal at no room for a Book Progress: the books give their starts back. Without the
+		// exclusions only generation knows, a list the builder writes never gets here.
+		for (const u of unitList) u.start = 0;
+		bookStarts = 0;
+		S = handOut(unitList, wantedOf(C, o));
+		pool = poolOf(o, N_main, N_checkpoints, C, S, bookStarts);
+	}
+	const { BP, W, FF, RC, F, T, traps, snacks } = pool;
+	const stages = BP > 0 ? BP + 1 : 0;
 	const goal_count = Math.max(1, Math.floor((entries.length * o.goal_percent) / 100));
+	for (const r of rows) {
+		r.stages = stages > 0 && r.kind === 'book' ? r.checkpoints.map((m) => stageOf(m * MS_PER_MINUTE, r.durationMs, stages)) : null;
+	}
+	let displaced = 0;
+	if (o.book_progress) {
+		const off = planSlot(entries, { ...o, book_progress: false });
+		displaced = (off.W + off.FF + off.RC) - (W + FF + RC);
+	}
+	const progressShort = BP > 0 && shortOfPlaces(rows, unitList, BP, o.checkpoint_items === 'anything');
 
 	const startByUnit = new Map(unitList.map((u) => [u.key, u.start]));
 	const counts = Object.fromEntries(contracts.KINDS.map((k) => [k, 0]));
@@ -278,6 +427,7 @@ function planSlot(entries, options = {}) {
 	let durationMs = 0;
 	let startOpen = 0;
 	let startOpenMs = 0;
+	let startBooks = 0;
 	for (const r of rows) {
 		counts[r.kind] += 1;
 		const b = byKind[r.kind];
@@ -287,8 +437,13 @@ function planSlot(entries, options = {}) {
 		b.ms += r.durationMs;
 		durationMs += r.durationMs;
 		if (r.step <= startByUnit.get(r.unit)) {
-			startOpen += 1;
-			startOpenMs += r.durationMs;
+			// While the books open in stages, they open to stage 1 only, so they are told apart.
+			if (r.stages) {
+				startBooks += 1;
+			} else {
+				startOpen += 1;
+				startOpenMs += r.durationMs;
+			}
 		}
 	}
 	const hours = durationMs / MS_PER_HOUR;
@@ -304,10 +459,18 @@ function planSlot(entries, options = {}) {
 		RC,
 		F,
 		T,
+		BP,
+		stages,
+		S_books: bookStarts,
 		traps,
 		snacks,
 		units: unitList.map((u) => ({ key: u.key, steps: u.steps, start: u.start, prefix: u.prefix })),
-		entries: rows.map((r) => ({ key: r.key, unit: r.unit, step: r.step, main: r.main, checkpoints: r.checkpoints })),
+		entries: rows.map((r) => ({
+			key: r.key, unit: r.unit, step: r.step, main: r.main, checkpoints: r.checkpoints, ...(r.stages ? { stages: r.stages } : {}),
+		})),
+		displaced,
+		progressShort,
+		startBooks,
 		options: o,
 		entryCount: entries.length,
 		counts,
@@ -327,4 +490,6 @@ module.exports = {
 	resolveOptions,
 	durationOf,
 	checkpointMinutes,
+	stageOf,
+	_internal: { freePlaces },
 };

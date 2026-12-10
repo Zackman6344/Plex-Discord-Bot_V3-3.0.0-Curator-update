@@ -226,3 +226,38 @@ test('with the switch off no scout goes out at a Connected', async (t) => {
 	assert.deepStrictEqual(scouts(h), []);
 	assert.strictEqual(runtime(h, key).scout, null);
 });
+
+// World 0.4.1's Book Progress (8.19, Defaults for 0.4.1): a key item in a stage Book Progress has not
+// opened marks nothing until that stage opens, as its check would only bank (test/helpers/apMediaWorld5.js:
+// The Hobbit's 30-minute checkpoint is in stage 1, its 90-minute one in stage 3, its finish in stage 4).
+test('with Book Progress a key item marks its book only once its stage is open', async (t) => {
+	const W = require('./helpers/apMediaWorld5.js');
+	const placements = {
+		[W.HOBBIT.cps[0]]: { item: 77, player: 2, flags: 1 },
+		[W.HOBBIT.cps[2]]: { item: 78, player: 2, flags: 1 },
+		[W.HOBBIT.finish]: { item: 79, player: 2, flags: 1 },
+	};
+	const h = await setup(t, {
+		sd: W.world5({ bookProgress: 4 }),
+		start: W.start5({ bookProgress: 4 }),
+		server: { locations: { 1: W.LOCATIONS5 }, placements },
+	});
+	const key = await linkSlot(h);
+	await h.game.setSwitch(key, 'waiting', 'on');
+	await scouted(h, key);
+	const hobbit = () => marked(h.game.list(key, 'ready', { waitingFor: OWNER })).filter(([entryKey]) => entryKey === W.HOBBIT.key);
+	const progress = async (n) => {
+		h.server.pushItems(1, Array.from({ length: n }, () => ({ item: W.BOOK_PROGRESS, location: 999, player: 2, flags: 1 })));
+		const want = (runtime(h, key).counts.units.get(W.BOOK_PROGRESS) || 0) + n;
+		await waitFor(() => (runtime(h, key).counts.units.get(W.BOOK_PROGRESS) || 0) >= want, 'the Book Progress');
+		await settle(h);
+	};
+	assert.deepStrictEqual(hobbit(), [[W.HOBBIT.key, { items: 1, players: ['Watcher'] }]], 'stage 1 open');
+	assert.deepStrictEqual(waitingRow(h, key), { titles: 1, items: 1, players: ['Watcher'] });
+	await progress(2);
+	assert.deepStrictEqual(hobbit(), [[W.HOBBIT.key, { items: 2, players: ['Watcher'] }]], 'stage 3 open');
+	assert.deepStrictEqual(waitingRow(h, key), { titles: 1, items: 2, players: ['Watcher'] });
+	await progress(1);
+	assert.deepStrictEqual(hobbit(), [[W.HOBBIT.key, { items: 3, players: ['Watcher'] }]], 'stage 4, the finish\'s');
+	assert.deepStrictEqual(waitingRow(h, key), { titles: 1, items: 3, players: ['Watcher'] });
+});

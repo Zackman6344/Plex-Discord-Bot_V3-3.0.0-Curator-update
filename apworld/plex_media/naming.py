@@ -50,6 +50,31 @@ def track_norm(title):
 	return "".join(ch for ch in sanitize_text(title).casefold() if ch.isalnum())[:40]
 
 
+_SERIES_QUOTES = re.compile("[\u2018\u2019']")
+_SERIES_OTHER = re.compile(r"[^a-z0-9]+")
+
+
+def series_norm(text):
+	"""The bot's audiobook catalog's norm (helpers/bookCatalog.js), by which it groups series and authors:
+	lower case, the apostrophes dropped, every other run outside a-z and 0-9 one space. JS toLowerCase
+	and str.lower agree on every character either turns into a-z or 0-9 (A-Z, U+0130 and U+212A), so
+	contracts.seriesNorm gives the same text."""
+	return _SERIES_OTHER.sub(" ", _SERIES_QUOTES.sub("", str(text or "").lower())).strip(" ")
+
+
+def series_key(author, series):
+	"""An audiobook series' key, as contracts.seriesKey makes it: the author's and the series' norms joined
+	by a newline, which no cleaned text holds, so author A|B with series C stays apart from author A with
+	series B|C. A part with no letter or digit of a-z or 0-9 keys on its cleaned self, so two series named
+	only in another script stay apart."""
+
+	def part(text):
+		clean = sanitize_text(text)
+		return series_norm(clean) or clean
+
+	return f"{part(author)}\n{part(series)}"
+
+
 def _movie(entry):
 	title = clip(entry["t"])
 	return f"{title} ({entry['y']})" if entry.get("y") else title
@@ -82,6 +107,8 @@ def unit_name(unit_key, entry, steps=1):
 		songs = int(unit_key[len("mix-songs"):unit_key.index("|")])
 		playlist = clip(playlist_title(entry, steps))
 		return f"{playlist}: Next Song" if songs == 1 else f"{playlist}: Next {songs} Songs"
+	if unit_key.startswith("book-series|"):
+		return f"{clip(entry['se'])}: Next Book"
 	return f"{clip(entry['t'])} by {clip(entry['au'])}"
 
 

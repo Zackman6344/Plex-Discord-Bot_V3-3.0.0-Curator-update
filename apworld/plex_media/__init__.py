@@ -21,15 +21,15 @@ from BaseClasses import Item, ItemClassification, Location, LocationProgressType
 from Options import OptionError
 from worlds.AutoWorld import WebWorld, World
 
-from .constants import (COUNTER, FAST_FORWARD, FIXED_GROUPS, GAME, GOAL_LOCATION, MAX_CHECKS, MAX_UNLOCKS, POPCORN,
-                        REMOTE_CONTROL, SNACKS, TRAPS, USEFUL, VICTORY, WILD_TICKET, WORLD_VERSION, check_name,
-                        fixed_items, static_item_table, static_location_table, unlock_name)
+from .constants import (BOOK_PROGRESS, COUNTER, FAST_FORWARD, FIXED_GROUPS, GAME, GOAL_LOCATION, MAX_CHECKS,
+                        MAX_UNLOCKS, POPCORN, REMOTE_CONTROL, SNACKS, TRAPS, USEFUL, VICTORY, WILD_TICKET, WORLD_VERSION,
+                        check_name, fixed_items, static_item_table, static_location_table, unlock_name)
 from .datapackage import build_package, checksummed
 from .entries import EntryError, parse_entries, parse_list_info
 from .options import PlexMediaOptions, option_groups, option_values
-from .plan import PlanError, exclude_main, plan_slot
+from .plan import PlanError, exclude_main, location_stages, plan_slot
 from .registry import Registry, RegistryError
-from .rules import has, opened_by
+from .rules import counter_change, has, has_steps
 from .slotdata import build_slot_data
 
 logger = logging.getLogger("Plex Media")
@@ -40,7 +40,10 @@ def _fixed_classes():
 	classes[WILD_TICKET] = ItemClassification.useful
 	classes.update((item["name"], ItemClassification.useful) for item in USEFUL.values())
 	classes.update((trap["name"], ItemClassification.trap) for trap in TRAPS.values())
-	return {name: (classes[name], code) for name, code in fixed_items().items()}
+	# Progression balancing never moves one earlier for a slot that lags (owner question 8, D37's rule for
+	# the reels): each copy opens a stage of every audiobook on the list at once.
+	classes[BOOK_PROGRESS] = ItemClassification.progression_skip_balancing
+	return {name: (classes[name], code) for name, code in fixed_items(progress=True).items()}
 
 
 # The items that are not unlocks: name to (classification, id).
@@ -100,7 +103,11 @@ class PlexMediaWorld(World):
 		self.info = None
 		self.registry = None
 		self.unit_info = {}
+		# The names of the slot's audiobook units while its plan holds Book Progress, else empty.
+		self.book_units = set()
 		self.placed = []
+		# Location address to stage, for a book location past stage 1.
+		self.stage_at = {}
 		self.goal_location = None
 
 	def generate_early(self):
@@ -126,6 +133,10 @@ class PlexMediaWorld(World):
 			world.unit_info = {registry.unit_name[unit.key]: (unit.steps, unit.prefix) for unit in world.plan.units}
 			world.translate_common_options()
 			world.make_room_for_exclusions()
+			# After the exclusions, which can take the list's Book Progress to none.
+			world.book_units = ({registry.unit_name[unit.key] for unit in world.plan.units if unit.kind == "book"}
+			                    if world.plan.progress else set())
+		registry.count_progress([(player, multiworld.worlds[player].plan) for player in players])
 		for group_id in multiworld.get_game_groups(GAME):
 			group = multiworld.groups[group_id]
 			if group.get("item_pool"):
@@ -168,9 +179,10 @@ class PlexMediaWorld(World):
 
 	def make_room_for_exclusions(self):
 		"""Give each of the list's own watches, tracks and finishes in exclude_locations a filler item or
-		a trap, the only items AP puts on an EXCLUDED location: each takes a place from the useful items'
-		room (plan.exclude_main). It reads the translated option, which comes from the YAMLs alone, so
-		the !ap next worker deals the same pool."""
+		a trap, the only items AP puts on an EXCLUDED location: each takes a place from the room Book
+		Progress and the useful items share (plan.exclude_main). It reads the translated option, which
+		comes from the YAMLs alone, so the !ap next worker deals the same pool. It runs before any rule or
+		slot_data is made, since it can lower the list's Book Progress and with it every stage."""
 		excluded = self.options.exclude_locations.value
 		names = self.registry.location_name
 		count = sum(1 for pe in self.plan.entries for key, _n in pe.main if names[key] in excluded)
@@ -260,11 +272,13 @@ class PlexMediaWorld(World):
 		menu.connect(library)
 		exclude = self.options.checkpoint_items.current_key == "filler_only"
 		self.placed = []
+		self.stage_at = {}
 		for pe in self.plan.entries:
+			stages = location_stages(self.plan, pe)
 			for key, _n in pe.main:
-				self.placed.append((self._location(library, registry, key), pe))
+				self.placed.append((self._location(library, registry, key, stages), pe))
 			for minute in pe.minutes:
-				location = self._location(library, registry, pe.checkpoint_key(minute))
+				location = self._location(library, registry, pe.checkpoint_key(minute), stages)
 				if exclude:
 					location.progress_type = LocationProgressType.EXCLUDED
 				self.placed.append((location, pe))
@@ -272,9 +286,11 @@ class PlexMediaWorld(World):
 		self.goal_location.place_locked_item(self.create_item(VICTORY))
 		library.locations.append(self.goal_location)
 
-	def _location(self, region, registry, key):
+	def _location(self, region, registry, key, stages):
 		location = PlexMediaLocation(self.player, registry.location_name[key], registry.location_id[key], region)
 		region.locations.append(location)
+		if stages.get(key, 1) > 1:
+			self.stage_at[location.address] = stages[key]
 		return location
 
 	def create_items(self):
@@ -286,7 +302,9 @@ class PlexMediaWorld(World):
 		for unit in plan.units:
 			name = self.registry.unit_name[unit.key]
 			pool += [self.create_item(name) for _ in range(unit.steps - unit.start)]
-		counts = [(WILD_TICKET, plan.wild), (FAST_FORWARD, plan.fast_forwards), (REMOTE_CONTROL, plan.remote_controls)]
+		# Book Progress is never precollected: the fill spreads every copy through the multiworld.
+		counts = [(BOOK_PROGRESS, plan.progress), (WILD_TICKET, plan.wild), (FAST_FORWARD, plan.fast_forwards),
+		          (REMOTE_CONTROL, plan.remote_controls)]
 		counts += [(TRAPS[key]["name"], count) for key, count in plan.traps.items()]
 		counts += list(plan.snacks.items())
 		for name, count in counts:
@@ -299,35 +317,38 @@ class PlexMediaWorld(World):
 	def set_rules(self):
 		rules = {}
 		for location, pe in self.placed:
-			needed = (pe.unit, pe.step)
+			stage = self.stage_at.get(location.address, 1)
+			needed = (pe.unit, pe.step, stage)
 			if needed not in rules:
-				rules[needed] = has(self.registry.unit_name[pe.unit], self.player, pe.step)
+				unit = self.registry.unit_name[pe.unit]
+				rules[needed] = (has(unit, self.player, pe.step) if stage == 1
+				                 else has_steps([(unit, pe.step), (BOOK_PROGRESS, stage - 1)], self.player))
 			location.access_rule = rules[needed]
 		self.goal_location.access_rule = has(COUNTER, self.player, self.plan.goal_count)
 		self.multiworld.completion_condition[self.player] = has(VICTORY, self.player)
 
+	def _progress(self):
+		# An item link's group world has no plan, and no book units either.
+		return self.plan.progress if self.book_units else 0
+
 	def collect(self, state, item):
 		changed = super().collect(state, item)
 		if changed:
-			unit = self.unit_info.get(item.name)
-			if unit is not None:
-				held = state.prog_items[self.player]
-				opened = opened_by(unit[0], unit[1], held[item.name])
-				if opened:
-					held[COUNTER] += opened
+			held = state.prog_items[self.player]
+			opened = counter_change(item.name, held, self.unit_info, self.book_units, self._progress(), True)
+			if opened:
+				held[COUNTER] += opened
 		return changed
 
 	def remove(self, state, item):
 		changed = super().remove(state, item)
 		if changed:
-			unit = self.unit_info.get(item.name)
-			if unit is not None:
-				held = state.prog_items[self.player]
-				opened = opened_by(unit[0], unit[1], held[item.name] + 1)
-				if opened:
-					held[COUNTER] -= opened
-					if held[COUNTER] < 1:
-						del held[COUNTER]
+			held = state.prog_items[self.player]
+			opened = counter_change(item.name, held, self.unit_info, self.book_units, self._progress(), False)
+			if opened:
+				held[COUNTER] += opened
+				if held[COUNTER] < 1:
+					del held[COUNTER]
 		return changed
 
 	def fill_slot_data(self):

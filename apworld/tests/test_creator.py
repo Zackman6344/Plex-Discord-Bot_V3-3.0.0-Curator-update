@@ -54,7 +54,7 @@ from test_generate import (NO_TITLES, Seed, SeedChecks, check_worker, creator_pa
                            creator_widget, launcher_template, plain, run_child)
 
 GAME = "Plex Media"
-WORLD_VERSION = "0.4.0"
+WORLD_VERSION = "0.4.1"
 FILL = os.path.join(HERE, "fill_creator.js")
 DEFAULT_YAML = os.path.join(HERE, "fixtures", "options_creator_default.yaml")
 CUSTOM_YAML = os.path.join(HERE, "fixtures", "options_creator_custom.yaml")
@@ -97,6 +97,10 @@ LONG_STEPS = (
 	("type", "list_genre", "Sci-Fi & Fantasy"),
 	("type", "list_years", "1990-1999"),
 )
+
+# World 0.4.1's options (8.15, 8.16) as an untouched form exports them, in field order.
+AUDIOBOOK_OPTIONS = {"book_series_order": False, "list_books_per_series": 3, "book_progress": False,
+                     "book_progress_stages": 10}
 
 STATE = {"root": None, "update": False}
 
@@ -223,6 +227,19 @@ class H_CreatorFiles(SeedChecks, unittest.TestCase):
 		# (L572-596) shows no form for a falsy options_page and opens a browser for a URL.
 		self.assertIs(world.hidden, False)
 		self.assertIs(world.web.options_page, True)
+
+	def test_the_audiobook_options_are_a_checkbox_and_a_slider_each_in_their_groups(self):
+		import Utils
+		from worlds.AutoWorld import AutoWorldRegister
+
+		panel = creator_panel(AutoWorldRegister.world_types[GAME])
+		shown = {key: (group, creator_widget(option)) for group, options in panel.items() for key, option in options}
+		unlocks, picks = "Unlocks and goal", "Your list (the bot picks the titles)"
+		self.assertEqual({key: shown.get(key) for key in AUDIOBOOK_OPTIONS},
+		                 {"book_series_order": (unlocks, "toggle"), "list_books_per_series": (picks, "range"),
+		                  "book_progress": (unlocks, "toggle"), "book_progress_stages": (unlocks, "range")})
+		untouched = Utils.parse_yaml(self.exported[DEFAULT_YAML])[GAME]
+		self.assertEqual({key: untouched[key] for key in AUDIOBOOK_OPTIONS}, AUDIOBOOK_OPTIONS)
 
 	def test_the_fixtures_are_what_the_creator_exports(self):
 		for path, text in self.exported.items():

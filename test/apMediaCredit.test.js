@@ -731,3 +731,117 @@ test('trackHits gives Discovery\'s four hits in tr order, a new array each call'
 	assert.deepStrictEqual(credit.trackHits(MATRIX), []);
 	assert.deepStrictEqual(credit.trackHits(null), []);
 });
+
+// --- world 0.4.1: audiobook series order (8.15) and Book Progress (8.16) ------------------------
+
+const world5 = require('./helpers/apMediaWorld5.js');
+
+test('a series unit\'s books keep their se and sq, open one per copy in step order, and a Wild Ticket on one opens it alone', () => {
+	const index = credit.indexSlot(world5.world5());
+	const books = world5.SERIES_BOOKS.map((b) => index.byKey.get(b.key));
+	assert.deepStrictEqual(books.map((e) => [e.se, e.sq, e.u, e.s]), [1, 2, 3].map((n) => ['The Long Road', n, world5.SERIES_UNIT, n]));
+	const side = index.byKey.get(world5.SIDE.key);
+	assert.ok(!('se' in side) && !('sq' in side), 'the book with no number has a unit of its own and no series fields');
+	const copies = (n) => credit.unitCounts(Array.from({ length: n }, () => ({ item: world5.SERIES_UNIT })), index);
+	assert.deepStrictEqual(books.map((e) => credit.isUnlocked(e, copies(1), [])), [true, false, false]);
+	assert.strictEqual(credit.isUnlocked(books[2], copies(2), []), false);
+	assert.strictEqual(credit.isUnlocked(books[2], copies(3), []), true);
+	assert.deepStrictEqual(credit.redeemKeys(index, books[2], copies(1), []), [world5.THIRD.key]);
+	assert.deepStrictEqual(credit.redeemKeys(index, books[0], copies(1), []), [], 'an open book takes no ticket');
+	assert.strictEqual(credit.isUnlocked(books[1], copies(1), [world5.THIRD.key]), false, 'the book before it stays locked');
+	// slot_data gives every member of a unit its own step; two books sharing one stand for any
+	// unit whose peers an episode's ticket would open, which a book's never does.
+	const unit = BASE + 1001;
+	const twins = ['a', 'b'].map((w) => ({ k: 'book', id: `book:x/${w}`, w: `x/${w}`, t: w, au: 'X', se: 'S', sq: 2, d: 60 * MIN, pa: [], u: unit, s: 2, f: BASE + (w === 'a' ? 1 : 2), cp: [] }));
+	const twinIndex = credit.indexSlot(slot(twins));
+	assert.deepStrictEqual(credit.redeemKeys(twinIndex, twins[1], credit.unitCounts([{ item: unit }], twinIndex), []), ['book|book:x/b']);
+});
+
+test('index.bookProgress: null without a block, the block when its stages and item read, else why for the first that fails', () => {
+	assert.strictEqual(ix.bookProgress, null, 'an older seed');
+	assert.strictEqual(credit.indexSlot(world5.world5()).bookProgress, null, 'book_progress null');
+	const P = world5.BOOK_PROGRESS;
+	assert.deepStrictEqual(credit.indexSlot(world5.world5({ bookProgress: 4 })).bookProgress, { stages: 4, item: P, known: true, why: null });
+	const read = (block) => {
+		const sd = world5.world5();
+		sd.book_progress = block;
+		const bp = credit.indexSlot(sd).bookProgress;
+		return bp.known ? 'known' : bp.why;
+	};
+	assert.strictEqual(read({ stages: 2, item: P }), 'known');
+	assert.strictEqual(read({ stages: 20, item: P }), 'known');
+	// apMediaCredit.js keeps its own copy of the range, so it is held here to the one the world gives.
+	const range = contracts.OPTIONS.book_progress_stages;
+	assert.deepStrictEqual([range.min - 1, range.min, range.max, range.max + 1].map((stages) => read({ stages, item: P })),
+		[`stages ${range.min - 1}`, 'known', 'known', `stages ${range.max + 1}`], 'the range of Book Progress Stages');
+	assert.deepStrictEqual([1, 21, 2.5, '4', null, undefined].map((stages) => read({ stages, item: P })),
+		['stages 1', 'stages 21', 'stages 2.5', 'stages "4"', 'stages null', 'stages undefined']);
+	const ids = [0, -5, 'x', 2 ** 53, BASE + 1, BASE + 2, BASE + 3, BASE + 100, BASE + 101, BASE + 200, BASE + 206, world5.SERIES_UNIT, 1347001007];
+	assert.deepStrictEqual(ids.map((item) => read({ stages: 4, item })), ids.map((item) => `item ${typeof item === 'string' ? `"${item}"` : item}`));
+	assert.strictEqual(read({ stages: 30, item: 0 }), 'stages 30', 'the stages fail first');
+	assert.strictEqual(read(true), 'stages undefined', 'a block that is no object');
+	assert.strictEqual(read({ stages: 4, item: BASE + 999 }), 'known', 'an id the seed uses for nothing else');
+	assert.strictEqual(credit.unitCounts([{ item: P }, { item: P }], credit.indexSlot(world5.world5({ bookProgress: 4 }))).units.get(P), 2, 'counted among the units');
+});
+
+test('stageOf reads each id\'s stage from its row, openStage counts the Book Progress held, and idOpen needs both', () => {
+	const sd = world5.world5({ bookProgress: 4 });
+	const index = credit.indexSlot(sd);
+	const hobbit = index.byKey.get(world5.HOBBIT.key);
+	const pride = index.byKey.get(world5.PRIDE.key);
+	const stages = (entry, ids) => ids.map((id) => credit.stageOf(index, entry, id));
+	assert.deepStrictEqual(stages(hobbit, [...world5.HOBBIT.cps, world5.HOBBIT.finish]), [1, 2, 3, 3, 4]);
+	assert.deepStrictEqual(stages(pride, [...world5.PRIDE.cps, world5.PRIDE.finish]), [2, 3, 4, 4]);
+	assert.deepStrictEqual(credit.entryLocations(hobbit).checkpoints.map((cp) => cp.stage), [1, 2, 3, 3]);
+	assert.strictEqual(credit.stageOf(index, index.byKey.get('movie|plex://movie/5d7768b2'), BASE + 48), 1, 'a movie is in stage 1');
+
+	const odd = world5.world5({ bookProgress: 4 });
+	const rows = odd.entries.find((e) => e.w === world5.HOBBIT.workId).cp;
+	rows[0] = rows[0].slice(0, 2);
+	rows[1][2] = 9;
+	rows[2][2] = 0;
+	rows[3][2] = '2';
+	const oddIndex = credit.indexSlot(odd);
+	const oddHobbit = oddIndex.byKey.get(world5.HOBBIT.key);
+	assert.deepStrictEqual(world5.HOBBIT.cps.map((id) => credit.stageOf(oddIndex, oddHobbit, id)), [4, 4, 4, 4], 'a missing, too high or unreadable stage reads as the last');
+	assert.deepStrictEqual(credit.entryLocations(oddHobbit).checkpoints.map((cp) => ('stage' in cp ? cp.stage : 'none')), ['none', 9, 'none', 'none'], 'a row without a stage from 1 makes no stage key');
+
+	const held = (n, more = []) => credit.unitCounts([...Array.from({ length: n }, () => ({ item: world5.BOOK_PROGRESS })), ...more], index);
+	assert.deepStrictEqual([0, 1, 2, 3, 5].map((n) => credit.openStage(index, held(n))), [1, 2, 3, 4, 4]);
+	assert.strictEqual(credit.openStage(index, held(2).units), 3, 'from the units map too');
+	assert.strictEqual(credit.openStage(index, null), 1, 'an inventory not known yet');
+	const open = (n, entry, id, more = []) => credit.idOpen(index, entry, id, held(n, more), []);
+	const hobbitCopy = [{ item: world5.HOBBIT.unit }];
+	assert.deepStrictEqual(world5.HOBBIT.cps.map((id) => open(0, hobbit, id, hobbitCopy)), [true, false, false, false]);
+	assert.deepStrictEqual(world5.HOBBIT.cps.map((id) => open(1, hobbit, id, hobbitCopy)), [true, true, false, false]);
+	assert.deepStrictEqual([2, 3].map((n) => open(n, hobbit, world5.HOBBIT.finish, hobbitCopy)), [false, true]);
+	assert.strictEqual(open(0, hobbit, world5.HOBBIT.cps[0]), false, 'a locked book has nothing open');
+	assert.strictEqual(credit.idOpen(index, hobbit, world5.HOBBIT.cps[0], held(0), [world5.HOBBIT.key]), true, 'a Wild Ticket opens it to the stage reached');
+	const second = index.byKey.get(world5.SECOND.key);
+	assert.strictEqual(open(3, second, world5.SECOND.finish, [{ item: world5.SERIES_UNIT }]), false, 'a series\' later book waits for its copy');
+	assert.strictEqual(open(3, second, world5.SECOND.finish, [{ item: world5.SERIES_UNIT }, { item: world5.SERIES_UNIT }]), true);
+});
+
+test('a block this bot cannot read keeps a stage-1 checkpoint in stage 1, every other book id past every stage, and the open stage at 1', () => {
+	const sd = world5.world5({ bookProgress: 4 });
+	sd.book_progress.stages = 25;
+	const index = credit.indexSlot(sd);
+	assert.deepStrictEqual([index.bookProgress.known, index.bookProgress.why], [false, 'stages 25']);
+	const hobbit = index.byKey.get(world5.HOBBIT.key);
+	assert.deepStrictEqual([...world5.HOBBIT.cps, world5.HOBBIT.finish].map((id) => credit.stageOf(index, hobbit, id)), [1, Infinity, Infinity, Infinity, Infinity]);
+	const many = credit.unitCounts([...Array.from({ length: 3 }, () => ({ item: world5.BOOK_PROGRESS })), { item: world5.HOBBIT.unit }], index);
+	assert.strictEqual(credit.openStage(index, many), 1);
+	assert.deepStrictEqual([world5.HOBBIT.cps[0], world5.HOBBIT.cps[1], world5.HOBBIT.finish].map((id) => credit.idOpen(index, hobbit, id, many, [])), [true, false, false]);
+	assert.strictEqual(credit.stageOf(index, index.byKey.get('movie|plex://movie/5d7768b2'), BASE + 48), 1);
+});
+
+test('without a block every id is in stage 1 and idOpen is isUnlocked', () => {
+	const index = credit.indexSlot(world5.world5());
+	const hobbit = index.byKey.get(world5.HOBBIT.key);
+	assert.deepStrictEqual([...world5.HOBBIT.cps, world5.HOBBIT.finish].map((id) => credit.stageOf(index, hobbit, id)), [1, 1, 1, 1, 1]);
+	assert.strictEqual(credit.openStage(index, credit.unitCounts([], index)), 1);
+	const copy = credit.unitCounts([{ item: world5.HOBBIT.unit }], index);
+	assert.strictEqual(credit.idOpen(index, hobbit, world5.HOBBIT.finish, copy, []), true);
+	assert.strictEqual(credit.idOpen(index, hobbit, world5.HOBBIT.finish, credit.unitCounts([], index), []), false);
+	assert.strictEqual(credit.idOpen(ix, PRIDE, BASE + 12, credit.unitCounts([{ item: 1347001004 }], ix), []), true, 'an older seed');
+});

@@ -7,12 +7,18 @@
 #   {C, S, W, N_main, N_checkpoints, goal_count,
 #    FF, RC, F, T,                               Fast Forwards, Remote Controls, the filler slots and
 #                                                the traps among them
+#    BP, stages, S_books,                        world 0.4.1: the Book Progress, the stages every
+#                                                audiobook opens in (0 without), the books' own starts
+#    displaced,                                  with book_progress on only: how many fewer Wild
+#                                                Tickets, Fast Forwards and Remote Controls the list
+#                                                gets than with it off
 #    traps: {buffering: n, ...}                  by trap key, in TRAPS order
 #    snacks: {Popcorn: n, ...}                   by name, in SNACKS order; F - T in all
 #    units: [{key, steps, start, prefix}]        in order of first appearance in entries
-#    entries: [{key, unit, step, main, checkpoints}]}  in YAML order; main counts the entry's watch,
-#                                                     finish or track locations, checkpoints lists
-#                                                     its checkpoint minutes
+#    entries: [{key, unit, step, main, checkpoints, stages}]}  in YAML order; main counts the entry's
+#                                                watch, finish or track locations, checkpoints lists
+#                                                its checkpoint minutes, stages (a book's, while
+#                                                stages is above 0) the stage of each
 # test_pure.py fails when the file and plan.py disagree. After a deliberate change to plan.py, run
 #   py -3.13 -O -s -S -B apworld/tests/make_plan_cases.py
 # and commit the new file with the change.
@@ -57,6 +63,33 @@ def parts_of(pl, title, tracks, size):
 def book(work, title, author, parts):
 	pa = [[7000 + n, 8000 + n, d] for n, d in enumerate(parts, 1)]
 	return {"k": "book", "id": f"book:{work}", "w": work, "t": title, "au": author, "d": sum(parts), "pa": pa}
+
+
+def series_book(work, title, author, parts, series, number=None):
+	"""A book of a series as the bot writes one (world 0.4.1): se and sq after au, sq only with a number."""
+	entry = {"k": "book", "id": f"book:{work}", "w": work, "t": title, "au": author, "se": series}
+	if number is not None:
+		entry["sq"] = number
+	entry.update(d=sum(parts), pa=[[7000 + n, 8000 + n, d] for n, d in enumerate(parts, 1)])
+	return entry
+
+
+# Two series, listed out of their order, a book of one of them with no number and a book of none.
+TWO_SERIES = [
+	series_book("mara-holt/ash-tide", "Ash Tide", "Mara Holt", [5400000, 3600000], "The Ember Saga", 2),
+	series_book("ida-moss/road-two", "Road Two", "Ida Moss", [7200000], "The Long Road", 2),
+	series_book("mara-holt/kindling", "Kindling", "Mara Holt", [6600000], "The Ember Saga", 1),
+	series_book("mara-holt/ember-tales", "Ember Tales", "Mara Holt", [2700000], "The Ember Saga"),
+	series_book("ida-moss/road-one", "Road One", "Ida Moss", [4800000], "The Long Road", 1),
+	book("ida-moss/lantern", "Lantern", "Ida Moss", [3000000]),
+	series_book("mara-holt/wildfire", "Wildfire", "Mara Holt", [9000000], "The Ember Saga", 3),
+]
+# Audiobooks of 110, 160 and 878 minutes.
+THREE_BOOKS = [book("jane-austen/pride", "Pride", "Jane Austen", [6600000]),
+               book("j-r-r-tolkien/hobbit", "Hobbit", "J. R. R. Tolkien", [9600000]),
+               book("ann-lee/atlas", "Atlas", "Ann Lee", [26340000, 26340000])]
+# One copy and 12 places: room for 9 Book Progress beside a few audiobooks.
+ROOMY_ALBUM = album(50, "Band", "Roomy", [(f"Track {n}", 200000) for n in range(1, 13)])
 
 
 def show(sid, srk, name, episodes, rk=1000):
@@ -156,7 +189,42 @@ def cases():
 		  ROAD_AT_3[1]]),
 		("two playlists at 15 songs per unlock", {"songs_per_unlock": 15, "starting_unlocks": 1, "trap_percentage": 20},
 		 parts_of(40, "Road Trip", MIX_TRACKS * 3, 15) + parts_of(41, "Party", MIX_TRACKS[:4], 15)),
+		("book series: two series and a book with no number", {"book_series_order": True, "starting_unlocks": 2},
+		 TWO_SERIES),
+		("book series off: the same list", {"book_series_order": False, "starting_unlocks": 2}, TWO_SERIES),
+		# Two narrations of number 2 by title, then by list place; the astral title after U+FFFD, as Python
+		# orders code points and JS's < does not.
+		("book series: a tie by title and a 2.5", {"book_series_order": True, "timesanity_books": 20}, [
+			series_book("tie/b-narration", "B Narration", "Ann Lee", [4200000], "Tide", 2),
+			series_book("tie/closing", "Closing", "Ann Lee", [3600000], "Tide", 3),
+			series_book("tie/a-narration", "A Narration", "Ann Lee", [4500000], "Tide", 2),
+			series_book("tie/interlude", "Interlude", "Ann Lee", [1500000], "Tide", 2.5),
+			series_book("tie/opening", "Opening", "Ann Lee", [3900000], "Tide", 1),
+			series_book("tie/astral", chr(0x1F3AC) + " Cut", "Ann Lee", [2400000], "Tide", 4),
+			series_book("tie/fffd", chr(0xFFFD) + " Cut", "Ann Lee", [2400000], "Tide", 4),
+		]),
+		("book series: one series at starting_unlocks 3", {"book_series_order": True, "starting_unlocks": 3},
+		 [series_book(f"mara-holt/ember-{n}", f"Ember {n}", "Mara Holt", [3600000 * n], "The Ember Saga", n)
+		  for n in (4, 2, 1, 3)]),
+		# Book Progress (world 0.4.1). Two films leave room for 4 of the 9 asked for, so 5 stages.
+		("book progress: three books beside two movies, short of room", {"book_progress": True},
+		 [movie(1, "A Film", 6000000), movie(2, "Another Film", 5400000), *THREE_BOOKS]),
+		("book progress: three books alone, short of room", {"book_progress": True}, THREE_BOOKS),
+		("book progress: a series with Book Series Order", {"book_progress": True, "book_series_order": True,
+		                                                    "book_progress_stages": 5, "starting_unlocks": 1},
+		 [TWO_SERIES[0], TWO_SERIES[2], TWO_SERIES[3], TWO_SERIES[6], ROOMY_ALBUM, movie(3, "A Film", 7200000)]),
+		# A 100-minute book at 10 stages: minutes 10 to 80 in stages 1 to 8, minute 10 on the first seam, stage 9
+		# empty and the finish alone in stage 10.
+		("book progress: a seam and an empty stage 9", {"book_progress": True, "timesanity_books": 10},
+		 [book("ann-lee/seam", "Seam", "Ann Lee", [6000000]), ROOMY_ALBUM]),
+		("book progress: a zero-length book", {"book_progress": True, "book_progress_stages": 3},
+		 [book("ann-lee/empty", "Empty", "Ann Lee", [0]), movie(4, "A Film", 7200000)]),
+		("book progress on, no audiobook", {"book_progress": True}, SIX_FILMS[:3]),
 	]
+
+
+def _useful(plan):
+	return plan.wild + plan.fast_forwards + plan.remote_controls
 
 
 def build_cases():
@@ -164,8 +232,13 @@ def build_cases():
 	out = []
 	for name, options, entries in cases():
 		full = pure.plan.plan_options(options)
-		plan = pure.plan.plan_slot(pure.entries.parse_entries(entries), full)
-		out.append({"name": name, "options": full, "entries": entries, "expect": pure.plan.summary(plan)})
+		parsed = pure.entries.parse_entries(entries)
+		plan = pure.plan.plan_slot(parsed, full)
+		expect = pure.plan.summary(plan)
+		if full["book_progress"]:
+			# The builder's reply says how many of the three Book Progress takes the place of (owner question 20).
+			expect["displaced"] = _useful(pure.plan.plan_slot(parsed, {**full, "book_progress": False})) - _useful(plan)
+		out.append({"name": name, "options": full, "entries": entries, "expect": expect})
 	return out
 
 
@@ -189,8 +262,10 @@ def render(built):
 		lines.append(f'\t\t"options": {_one(case["options"])},')
 		_rows(lines, "entries", case["entries"], "\t\t", False)
 		lines.append('\t\t"expect": {')
-		for key in ("C", "S", "W", "N_main", "N_checkpoints", "goal_count", "FF", "RC", "F", "T"):
-			lines.append(f'\t\t\t"{key}": {expect[key]},')
+		for key in ("C", "S", "W", "N_main", "N_checkpoints", "goal_count", "FF", "RC", "F", "T", "BP", "stages", "S_books",
+		            "displaced"):
+			if key in expect:
+				lines.append(f'\t\t\t"{key}": {expect[key]},')
 		for key in ("traps", "snacks"):
 			lines.append(f'\t\t\t"{key}": {_one(expect[key])},')
 		_rows(lines, "units", expect["units"], "\t\t\t", False)
