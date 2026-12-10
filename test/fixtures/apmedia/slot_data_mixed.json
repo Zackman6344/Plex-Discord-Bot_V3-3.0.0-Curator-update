@@ -1,7 +1,7 @@
 {
 	"schema": 1,
 	"game": "Plex Media",
-	"world_version": "0.4.0",
+	"world_version": "0.4.1",
 	"builder": 1,
 	"generated_at": 1731300000,
 	"created_at": 1731200000,
@@ -12,6 +12,8 @@
 	"tv_unlock": "episodes",
 	"episodes_per_unlock": 3,
 	"songs_per_unlock": 0,
+	"book_series_order": false,
+	"book_progress": null,
 	"locked_watches": "bank",
 	"checkpoint_items": "filler_only",
 	"timesanity_strict": false,

@@ -11,9 +11,16 @@
 # its error, the snack deal, the item and trap options, the new slot_data keys and the reserved
 # names), world 0.4.0's songs per unlock (a playlist's parts on one unit, opened in part order, its
 # names, tags and slot_data key, the part too long for it, lists without it planning exactly as
-# world 0.3.0 planned them, and the bot's songs-mode game fixture being the slot_data it writes), that
-# constants.py and sanitize_text still mirror helpers/apMediaContracts.js, and that run.py loads and
-# runs every test file that holds scenarios.
+# world 0.3.0 planned them, and the bot's songs-mode game fixture being the slot_data it writes), lists
+# without wave 5's options planning exactly as world 0.4.0 did, excluded mains among them (wave 5's
+# keys held to their off values and left out), world 0.4.1's audiobook series order (a book's series
+# and number, the series key, a series' books on one unit in number order, its name, tag and
+# starting copies, the counts it leaves alone, its slot_data) and its audiobooks in stages (each
+# checkpoint's stage, the books' own starts, Book Progress's room before the useful items, what
+# exclusions take and the starts given back at none, Book Progress in a seed's items only while a
+# list holds one, the reserved names, slot_data's block and staged rows, the stage rule and the
+# goal counter's book share), that constants.py and sanitize_text still mirror
+# helpers/apMediaContracts.js, and that run.py loads and runs every test file that holds scenarios.
 # The option classes themselves import AP, so test_generate.py's A0 and A1 check them against these
 # tables.
 #
@@ -149,6 +156,17 @@ BAD = [
 	("episode", _set("sid", "s" * (ID_CAP + 1)), f"sid must be at most {ID_CAP} characters, not {ID_CAP + 1}"),
 	("book", lambda e: e.update(id="book:" + "w" * ID_CAP, w="w" * ID_CAP),
 	 f"id must be at most {ID_CAP} characters, not {ID_CAP + 5}"),
+	# World 0.4.1's series fields (8.15).
+	("book", _set("se", " "), "se is empty"),
+	("book", _set("se", 5), "se must be text, not 5"),
+	("book", lambda e: e.update(se="Saga", sq=True), "sq must be a number from 0 to 9999, not True"),
+	("book", lambda e: e.update(se="Saga", sq="2"), "sq must be a number from 0 to 9999, not '2'"),
+	("book", lambda e: e.update(se="Saga", sq=-1), "sq must be a number from 0 to 9999, not -1"),
+	("book", lambda e: e.update(se="Saga", sq=10000), "sq must be a number from 0 to 9999, not 10000"),
+	("book", lambda e: e.update(se="Saga", sq=9999.5), "sq must be a number from 0 to 9999, not 9999.5"),
+	("book", lambda e: e.update(se="Saga", sq=float("inf")), "sq must be a number from 0 to 9999, not inf"),
+	("book", lambda e: e.update(se="Saga", sq=float("nan")), "sq must be a number from 0 to 9999, not nan"),
+	("book", _set("sq", 2), "sq needs se, the series it numbers"),
 ]
 
 
@@ -424,6 +442,30 @@ def playlist(size, tracks, pl=40, title="Road Trip"):
 	return make_plan_cases.parts_of(pl, title, tracks, size or C.MIX_TRACKS)
 
 
+# What wave 5's releases add to a plan's summary and to slot_data, so far world 0.4.1's, at the values
+# a list without their options gets.
+WORLD5_SUMMARY = {"BP": 0, "stages": 0, "S_books": 0}
+WORLD5_SLOT_DATA = {"book_series_order": False, "book_progress": None}
+
+
+def strip_world5(summary, slot_data):
+	"""summary and slot_data without wave 5's keys, each held first to its value for a list without wave 5's
+	options, and no entry row with stages; an AssertionError names the first key that differs."""
+	summary, slot_data = dict(summary), dict(slot_data)
+	for where, table, values in (("summary", summary, WORLD5_SUMMARY), ("slot_data", slot_data, WORLD5_SLOT_DATA)):
+		for key, value in values.items():
+			if key not in table:
+				raise AssertionError(f"{where} has no {key}")
+			found = table.pop(key)
+			# 0 == False in Python, so the type is held too.
+			if found != value or type(found) is not type(value):
+				raise AssertionError(f"{where} {key} is {found!r}, not {value!r}")
+	staged = [row["key"] for row in summary["entries"] if "stages" in row]
+	if staged:
+		raise AssertionError(f"summary rows with stages: {staged}")
+	return summary, slot_data
+
+
 class SongsPerUnlockTest(unittest.TestCase):
 	def test_a_playlist_opens_part_by_part_at_1_3_and_15_songs(self):
 		for size, parts in ((1, 15), (3, 5), (15, 1)):
@@ -572,35 +614,365 @@ class SongsPerUnlockTest(unittest.TestCase):
 		self.assertEqual(len(frozen), 5)
 		info = P.entries.parse_list_info({"created_at": 1731200000, "label": "Frozen list"})
 		for seed in frozen:
-			plans = [P.plan.plan_slot(P.entries.parse_entries(slot["entries"]), P.plan.plan_options(slot["options"]))
-			         for slot in seed["slots"]]
-			registry = P.registry.Registry(list(enumerate(plans, 1)))
-			slot_data = []
-			for plan in plans:
-				data = P.slotdata.build_slot_data(plan, registry, info, "0.3.0", 1731300000)
-				self.assertEqual(data.pop("songs_per_unlock"), 0, seed["name"])
-				slot_data.append(data)
-			now = {"plans": [P.plan.summary(plan) for plan in plans], "unit_id": registry.unit_id,
-			       "location_name": registry.location_name, "location_id": registry.location_id,
-			       "package": P.datapackage.build_package(registry), "slot_data": slot_data}
 			with self.subTest(seed=seed["name"]):
+				plans = [P.plan.plan_slot(P.entries.parse_entries(slot["entries"]), P.plan.plan_options(slot["options"]))
+				         for slot in seed["slots"]]
+				registry = P.registry.Registry(list(enumerate(plans, 1)))
+				summaries, slot_data = [], []
+				for plan in plans:
+					data = P.slotdata.build_slot_data(plan, registry, info, "0.3.0", 1731300000)
+					self.assertEqual(data.pop("songs_per_unlock"), 0, seed["name"])
+					summary, data = strip_world5(P.plan.summary(plan), data)
+					summaries.append(summary)
+					slot_data.append(data)
+				now = {"plans": summaries, "unit_id": registry.unit_id,
+				       "location_name": registry.location_name, "location_id": registry.location_id,
+				       "package": P.datapackage.build_package(registry), "slot_data": slot_data}
 				self.assertEqual(registry.unit_name, seed["unit_name"])
 				for part, digest in seed["sha256"].items():
 					text = json.dumps(now[part], sort_keys=True, ensure_ascii=True, separators=(",", ":"))
 					self.assertEqual(hashlib.sha256(text.encode("ascii")).hexdigest(), digest,
 					                 f"{part} differs from world 0.3.0's")
 
+	def test_lists_without_the_0_5_0_options_plan_exactly_as_world_0_4_0_did(self):
+		# world_0_4_0_plans.json was written by world 0.4.0's own modules (8617ad8) before wave 5 changed
+		# any of them (freeze_plans.py). A slot's exclude_locations deal its pool again once the registry
+		# exists, as make_room_for_exclusions does in generation.
+		with open(os.path.join(purelib.HERE, "fixtures", "world_0_4_0_plans.json"), encoding="utf-8") as handle:
+			frozen = json.load(handle)["seeds"]
+		self.assertEqual(len(frozen), 9)
+		info = P.entries.parse_list_info({"created_at": 1731200000, "label": "Frozen list"})
+		for seed in frozen:
+			# The replay inside the subTest too, so a seed the world no longer plans lets the others report.
+			with self.subTest(seed=seed["name"]):
+				plans = [P.plan.plan_slot(P.entries.parse_entries(slot["entries"]), P.plan.plan_options(slot["options"]))
+				         for slot in seed["slots"]]
+				registry = P.registry.Registry(list(enumerate(plans, 1)))
+				for plan, slot in zip(plans, seed["slots"]):
+					excluded = set(slot.get("exclude_locations", ()))
+					count = sum(1 for pe in plan.entries for key, _n in pe.main if registry.location_name[key] in excluded)
+					if count:
+						P.plan.exclude_main(plan, count)
+				# stage_generate_early's second pass, after every slot's exclusions.
+				registry.count_progress(list(enumerate(plans, 1)))
+				stripped = [strip_world5(P.plan.summary(plan), P.slotdata.build_slot_data(plan, registry, info, "0.4.0",
+				                                                                         1731300000))
+				            for plan in plans]
+				now = {"plans": [summary for summary, _data in stripped], "unit_id": registry.unit_id,
+				       "location_name": registry.location_name, "location_id": registry.location_id,
+				       "package": P.datapackage.build_package(registry), "slot_data": [data for _summary, data in stripped]}
+				self.assertEqual(registry.unit_name, seed["unit_name"])
+				for part, digest in seed["sha256"].items():
+					text = json.dumps(now[part], sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+					self.assertEqual(hashlib.sha256(text.encode("ascii")).hexdigest(), digest,
+					                 f"{part} differs from world 0.4.0's")
+
+
+def series_book(work, number, title=None, author="Mara Holt", series="The Ember Saga", minutes=60):
+	"""A book as /apmedia yaml writes one of a series: se and sq after au; number None for one without a number."""
+	entry = {"k": "book", "id": f"book:{work}", "w": work, "t": title or f"Ember {number}", "au": author, "se": series}
+	if number is not None:
+		entry["sq"] = number
+	entry.update(d=minutes * 60000, pa=[[9000, 9500, minutes * 60000]])
+	return entry
+
+
+EMBER = "book-series|mara holt\nthe ember saga"
+
+
+class BookSeriesTest(unittest.TestCase):
+	def test_se_and_sq_parse_a_null_number_reads_as_none_and_sc_is_left_out(self):
+		parsed = P.entries.parse_entries([series_book("s/1", 1), series_book("s/2", 2.5),
+		                                  dict(series_book("s/3", None, series=" The  Ember\tSaga "), sq=None),
+		                                  dict(series_book("s/4", 4), sc=3), book("s/5", [60000])])
+		self.assertEqual([(e.get("se"), e.get("sq", "none")) for e in parsed],
+		                 [("The Ember Saga", 1), ("The Ember Saga", 2.5), ("The Ember Saga", "none"),
+		                  ("The Ember Saga", 4), (None, "none")])
+		self.assertEqual(list(parsed[0]), ["k", "id", "w", "t", "au", "se", "sq", "d", "pa"])
+		self.assertNotIn("sc", parsed[3])
+		self.assertEqual([P.entries.parse_entries([series_book("s/0", n)])[0]["sq"] for n in (0, 0.5, 9999)], [0, 0.5, 9999])
+
+	def test_unit_key_joins_a_numbered_series_book_only_with_the_option_on(self):
+		numbered, loose, alone = P.entries.parse_entries([series_book("s/1", 1), series_book("s/x", None),
+		                                                  book("s/9", [60000])])
+		self.assertEqual([P.plan.unit_key(e, False, 3, 0, True) for e in (numbered, loose, alone)],
+		                 [EMBER, "book|book:s/x", "book|book:s/9"])
+		self.assertEqual([P.plan.unit_key(e, False, 3, 0, False) for e in (numbered, loose, alone)],
+		                 ["book|book:s/1", "book|book:s/x", "book|book:s/9"])
+		self.assertEqual(P.plan.unit_key(numbered, True, 1, 3), "book|book:s/1")
+
+	def test_the_series_key_is_the_catalogs_norm_of_author_and_series(self):
+		key, norm = P.naming.series_key, P.naming.series_norm
+		self.assertEqual({key("Mara Holt", name) for name in ("The Expanse", "the expanse", "The Expanse.", " THE  EXPANSE! ")},
+		                 {"mara holt\nthe expanse"})
+		self.assertEqual({key("Ann", name) for name in ("Ender's Saga", "Ender" + chr(0x2019) + "s Saga", "Enders Saga")},
+		                 {"ann\nenders saga"})
+		self.assertEqual([norm(chr(0x130) + "stanbul"), norm(chr(0x212A) + "ing"), norm("Saga " + chr(0x2018) + "One"
+		                                                                                    + chr(0x2019))],
+		                 ["i stanbul", "king", "saga one"])
+		self.assertNotEqual(key("Ann", "Saga"), key("Bob", "Saga"))
+		kana = chr(0x3042), chr(0x3044), chr(0x3046)
+		self.assertNotEqual(key("Ann", kana[0]), key("Ann", kana[1]))
+		self.assertEqual(key("Ann", kana[0]), "ann\n" + kana[0])
+		# A | join would give author A|B with series C and author A with series B|C one key.
+		self.assertNotEqual(key(kana[0] + "|" + kana[1], kana[2]), key(kana[0], kana[1] + "|" + kana[2]))
+
+	def test_a_series_opens_in_number_order_whatever_the_list_order(self):
+		listed = [series_book("s/3", 3), series_book("s/1", 1), series_book("s/2.5", 2.5), series_book("s/2", 2),
+		          series_book("s/x", None), book("o/1", [60000])]
+		plan = plan_of(listed, book_series_order=True)
+		self.assertEqual([(u.key, u.kind, u.steps, u.prefix) for u in plan.units],
+		                 [(EMBER, "book", 4, [0, 1, 2, 3, 4]), ("book|book:s/x", "book", 1, [0, 1]),
+		                  ("book|book:o/1", "book", 1, [0, 1])])
+		self.assertEqual([pe.step for pe in plan.entries], [4, 1, 3, 2, 1, 1])
+		off = plan_of(listed)
+		self.assertEqual([u.key for u in off.units], [f"book|book:{e['w']}" for e in listed])
+		self.assertEqual([pe.step for pe in off.entries], [1] * 6)
+
+	def test_a_tie_on_a_number_goes_to_the_earlier_title_by_code_point_then_the_earlier_entry(self):
+		astral, replacement = chr(0x1F3AC) + " Cut", chr(0xFFFD) + " Cut"
+		listed = [series_book("t/b", 2, title="B"), series_book("t/1", 1), series_book("t/a", 2, title="A"),
+		          series_book("t/same2", 3, title="Same"), series_book("t/same1", 3, title="Same"),
+		          series_book("t/astral", 4, title=astral), series_book("t/fffd", 4, title=replacement)]
+		plan = plan_of(listed, book_series_order=True)
+		self.assertEqual({pe.entry["w"]: pe.step for pe in plan.entries},
+		                 {"t/1": 1, "t/a": 2, "t/b": 3, "t/same2": 4, "t/same1": 5, "t/fffd": 6, "t/astral": 7})
+
+	def test_starting_copies_deal_one_per_series_each_pass(self):
+		four = [series_book(f"s/{n}", n) for n in (1, 2, 3, 4)]
+		plan = plan_of(four, book_series_order=True, starting_unlocks=3)
+		self.assertEqual((plan.copies, plan.start, plan.units[0].start), (4, 3, 3))
+		self.assertEqual(open_entries(plan), ["book|book:s/1", "book|book:s/2", "book|book:s/3"])
+		three = [series_book(f"{s}/{n}", n, series=f"Saga {s}") for s in "abc" for n in (1, 2)]
+		plan = plan_of(three, book_series_order=True, starting_unlocks=3)
+		self.assertEqual([(u.steps, u.start) for u in plan.units], [(2, 1), (2, 1), (2, 1)])
+		self.assertEqual(open_entries(plan), ["book|book:a/1", "book|book:b/1", "book|book:c/1"])
+
+	def test_the_option_moves_no_count_only_units_and_steps(self):
+		# With Book Progress off; with it on each series takes one start where its books took one each (8.16).
+		counts = ("C", "S", "W", "FF", "RC", "F", "T", "traps", "snacks", "N_main", "N_checkpoints", "goal_count")
+		for name, options, entries in make_plan_cases.cases():
+			on = P.plan.summary(plan_of(entries, **{**options, "book_series_order": True, "book_progress": False}))
+			off = P.plan.summary(plan_of(entries, **{**options, "book_series_order": False, "book_progress": False}))
+			with self.subTest(case=name):
+				self.assertEqual({key: on[key] for key in counts}, {key: off[key] for key in counts})
+		staged = [plan_of(make_plan_cases.TWO_SERIES, book_progress=True, book_series_order=flag) for flag in (True, False)]
+		self.assertEqual([(plan.book_starts, plan.start) for plan in staged], [(4, 4), (7, 7)])
+
+	def test_a_series_unlock_is_named_for_its_series_in_books_and_tagged_by_its_first_listed_book(self):
+		ember = [series_book("ember/ash-tide", 2), series_book("ember/kindling", 1)]
+		first = [series_book("aaron/one", 1, author="Aaron Abbot")]
+		registry = registry_of(plan_of(ember + first, book_series_order=True))
+		aaron = "book-series|aaron abbot\nthe ember saga"
+		self.assertEqual(registry.unit_name, {aaron: "The Ember Saga: Next Book",
+		                                      EMBER: "The Ember Saga: Next Book [ember/ash-tide]"})
+		self.assertEqual(sorted(registry.item_groups()["Books"]), sorted(registry.unit_name.values()))
+		long = registry_of(plan_of([series_book("l/1", 1, series="S" * 150)], book_series_order=True))
+		self.assertEqual(long.unit_name[f"book-series|mara holt\n{'s' * 150}"], "S" * 99 + P.naming.ELLIPSIS + ": Next Book")
+
+	def test_two_lists_one_in_series_order_keep_separate_units_and_share_the_books_locations(self):
+		listed = [series_book("s/1", 1), series_book("s/2", 2)]
+		on, off = plan_of(listed, book_series_order=True), plan_of(listed)
+		registry = registry_of(on, off)
+		self.assertEqual(registry.unit_keys, [EMBER, "book|book:s/1", "book|book:s/2"])
+		info = P.entries.parse_list_info({})
+		data = [P.slotdata.build_slot_data(plan, registry, info, C.WORLD_VERSION, 0) for plan in (on, off)]
+		self.assertEqual([[e["f"] for e in d["entries"]] for d in data],
+		                 [[registry.location_id[f"book|book:s/{n}|f"] for n in (1, 2)]] * 2)
+		self.assertEqual([[(e["u"], e["s"]) for e in d["entries"]] for d in data],
+		                 [[(registry.unit_id[EMBER], 1), (registry.unit_id[EMBER], 2)],
+		                  [(registry.unit_id["book|book:s/1"], 1), (registry.unit_id["book|book:s/2"], 1)]])
+
+	def test_slot_data_says_the_option_and_gives_se_and_sq_to_a_series_units_books_alone(self):
+		listed = [series_book("s/2", 2), series_book("s/1", 1), series_book("s/x", None), book("o/1", [60000])]
+		info = P.entries.parse_list_info({})
+		plan = plan_of(listed, book_series_order=True)
+		data = P.slotdata.build_slot_data(plan, registry_of(plan), info, C.WORLD_VERSION, 0)
+		keys = list(data)
+		self.assertEqual((data["book_series_order"], keys.index("book_series_order")), (True, keys.index("songs_per_unlock") + 1))
+		self.assertEqual([list(e) for e in data["entries"]][:2], [["k", "id", "w", "t", "au", "se", "sq", "d", "pa", "u", "s", "f",
+		                                                           "cp"]] * 2)
+		self.assertEqual([(e.get("se"), e.get("sq")) for e in data["entries"]],
+		                 [("The Ember Saga", 2), ("The Ember Saga", 1), (None, None), (None, None)])
+		plan = plan_of(listed)
+		off = P.slotdata.build_slot_data(plan, registry_of(plan), info, C.WORLD_VERSION, 0)
+		self.assertIs(off["book_series_order"], False)
+		self.assertFalse(any("se" in e or "sq" in e for e in off["entries"]))
+
+
+def audiobook(work, minutes, title=None):
+	return book(work, [minutes * 60000], title=title or work.title(), author="Ann Lee")
+
+
+# Audiobooks of 110, 160 and 878 minutes, alone: 3 copies, all started, and 3 finishes of room.
+THREE_BOOKS = [audiobook("pride", 110), audiobook("hobbit", 160), audiobook("atlas", 878)]
+# One album of 12 tracks of 30 s or more: one copy and 12 places, room for 9 Book Progress beside a few books.
+ROOMY_ALBUM = album(70, [(f"Track {n}", 200000) for n in range(1, 13)])
+
+
+class BookProgressTest(unittest.TestCase):
+	def test_a_checkpoint_is_in_the_stage_its_time_reaches_one_on_a_seam_in_the_earlier(self):
+		stage = P.plan.stage_of
+		self.assertEqual([stage(m * 60000, 160 * 60000, 10) for m in (30, 60, 90, 120)], [2, 4, 6, 8])
+		self.assertEqual([stage(m * 60000, 110 * 60000, 10) for m in (30, 60, 90)], [3, 6, 9])
+		self.assertEqual([stage(m * 60000, 100 * 60000, 10) for m in (10, 20, 80)], [1, 2, 8])
+		self.assertEqual([stage(1, 100 * 60000, 10), stage(600001, 100 * 60000, 10)], [1, 2])
+
+	def test_a_list_with_room_stages_its_books_checkpoints_and_says_so_in_its_summary(self):
+		plan = plan_of([audiobook("hobbit", 160), audiobook("pride", 110), ROOMY_ALBUM], book_progress=True)
+		summary = P.plan.summary(plan)
+		self.assertEqual({key: summary[key] for key in ("C", "S", "BP", "stages", "S_books", "W", "FF", "RC")},
+		                 {"C": 3, "S": 3, "BP": 9, "stages": 10, "S_books": 2, "W": 2, "FF": 2, "RC": 1})
+		self.assertEqual([row.get("stages") for row in summary["entries"]], [[2, 4, 6, 8], [3, 6, 9], None])
+		self.assertEqual(list(summary)[10:13], ["BP", "stages", "S_books"])
+		# A seam: the 100-minute book's minute 10 ends stage 1 exactly at 10 stages.
+		seam = plan_of([audiobook("seam", 100), ROOMY_ALBUM], book_progress=True, timesanity_books=10)
+		self.assertEqual((seam.stages, seam.entries[0].stages), (10, [1, 2, 3, 4, 5, 6, 7, 8]))
+
+	def test_a_books_finish_is_in_the_last_stage_whatever_its_length(self):
+		zero = plan_of([book("zero", [0])], book_progress=True)
+		self.assertEqual((zero.progress, zero.stages), (1, 2))
+		self.assertEqual(P.plan.location_stages(zero, zero.entries[0]), {"book|book:zero|f": 2})
+		plan = plan_of([audiobook("pride", 110), ROOMY_ALBUM], book_progress=True)
+		self.assertEqual(P.plan.location_stages(plan, plan.entries[0]),
+		                 {"book|book:pride|f": 10, "book|book:pride|@30": 3, "book|book:pride|@60": 6,
+		                  "book|book:pride|@90": 9})
+		self.assertEqual(P.plan.location_stages(plan, plan.entries[1]), {})
+		self.assertEqual(P.plan.location_stages(plan_of([audiobook("pride", 110)]), plan.entries[0]), {})
+
+	def test_every_book_starts_with_a_copy_of_its_own_and_starting_unlocks_deal_the_rest(self):
+		alone = plan_of(THREE_BOOKS, book_progress=True)
+		self.assertEqual(([u.start for u in alone.units], alone.start, alone.book_starts), ([1, 1, 1], 3, 3))
+		mixed = plan_of([movie(1, "One"), movie(2, "Two"), *THREE_BOOKS], book_progress=True, starting_unlocks=1)
+		self.assertEqual(([u.start for u in mixed.units], mixed.start, mixed.book_starts), ([1, 0, 1, 1, 1], 4, 3))
+		series = [series_book(f"s/{n}", n) for n in (1, 2, 3)] + [movie(1, "Film")]
+		plan = plan_of(series, book_progress=True, book_series_order=True, starting_unlocks=2)
+		self.assertEqual([(u.key, u.start) for u in plan.units], [(EMBER, 1), ("movie|rk:1", 1)])
+		self.assertEqual(open_entries(plan), ["book|book:s/1", "movie|rk:1"])
+		off = plan_of(series, book_series_order=True, starting_unlocks=2)
+		self.assertEqual(([u.start for u in off.units], off.book_starts, off.progress, off.stages), ([1, 1], 0, 0, 0))
+
+	def test_book_progress_takes_its_room_before_the_useful_items_and_is_capped_by_it(self):
+		plan = plan_of(THREE_BOOKS, book_progress=True)
+		self.assertEqual((plan.progress, plan.stages, plan.wild, plan.fast_forwards), (3, 4, 0, 0))
+		plan = plan_of(THREE_BOOKS, book_progress=True, book_progress_stages=3)
+		self.assertEqual((plan.progress, plan.stages, plan.wild, plan.fast_forwards, plan.remote_controls), (2, 3, 1, 0, 0))
+		# The filler shrinks by the Book Progress, so every location still gets one item.
+		self.assertEqual(sum(pool_of(plan).values()), plan.main_count + plan.checkpoint_count)
+		self.assertEqual(plan.filler, plan.main_count + plan.checkpoint_count - 2 - 1)
+
+	def test_exclusions_lower_book_progress_with_its_stages_and_at_none_the_books_give_back_their_starts(self):
+		plan = plan_of(THREE_BOOKS, book_progress=True)
+		self.assertEqual((plan.progress, plan.stages, plan.entries[0].stages), (3, 4, [2, 3, 4]))
+		P.plan.exclude_main(plan, 1)
+		self.assertEqual((plan.progress, plan.stages, plan.entries[0].stages), (2, 3, [1, 2, 3]))
+		P.plan.exclude_main(plan, 3)
+		self.assertEqual((plan.progress, plan.stages, plan.start, plan.book_starts, plan.entries[0].stages),
+		                 (0, 0, 2, 0, []))
+		self.assertEqual([u.start for u in plan.units], [1, 1, 0])
+		self.assertNotIn("stages", P.plan.summary(plan)["entries"][0])
+		# The drop's deal gives the series two starts where the books took one, and Book Progress stays at none.
+		series = plan_of([series_book(f"s/{n}", n) for n in (1, 2, 3)], book_progress=True, book_series_order=True)
+		self.assertEqual((series.progress, series.start), (1, 1))
+		P.plan.exclude_main(series, 1)
+		self.assertEqual((series.progress, series.start, series.wild, series.book_starts), (0, 2, 1, 0))
+
+	def test_with_the_option_off_or_no_audiobook_nothing_changes(self):
+		for name, options, entries in make_plan_cases.cases():
+			if options.get("book_progress"):
+				continue
+			given = P.plan.summary(plan_of(entries, **options))
+			with self.subTest(case=name):
+				self.assertEqual(P.plan.summary(plan_of(entries, **{**options, "book_progress": False})), given)
+				if not any(entry["k"] == "book" for entry in entries):
+					self.assertEqual(P.plan.summary(plan_of(entries, **{**options, "book_progress": True})), given)
+
+	def test_book_progress_is_in_the_package_everything_and_books_only_while_a_list_holds_one(self):
+		staged = plan_of(THREE_BOOKS, book_progress=True)
+		plain = plan_of([movie(1, "Film")])
+		for plans, held in (((staged,), True), ((plain,), False), ((plain, staged), True)):
+			registry = registry_of(*plans)
+			package = P.datapackage.build_package(registry)
+			groups = package["item_name_groups"]
+			with self.subTest(plans=len(plans), held=held):
+				self.assertEqual("Book Progress" in package["item_name_to_id"], held)
+				self.assertEqual(["Book Progress" in groups[name] for name in ("Everything", "Books")], [held, held])
+				self.assertEqual(registry.fixed, C.fixed_items(progress=held))
+		self.assertEqual(P.datapackage.build_package(registry_of(staged))["item_name_to_id"]["Book Progress"],
+		                 C.BASE_ID + 103)
+
+	def test_a_list_whose_exclusions_take_its_book_progress_to_none_ships_none(self):
+		# The registry is built before make_room_for_exclusions, so it counts the Book Progress again after them.
+		plan = plan_of(THREE_BOOKS, book_progress=True)
+		registry = registry_of(plan)
+		self.assertTrue(registry.has_progress)
+		P.plan.exclude_main(plan, 3)
+		registry.count_progress([(1, plan)])
+		self.assertFalse(registry.has_progress)
+		self.assertNotIn("Book Progress", P.datapackage.build_package(registry)["item_name_to_id"])
+
+	def test_slot_data_holds_the_block_and_each_book_checkpoints_stage(self):
+		info = P.entries.parse_list_info({})
+		plan = plan_of([audiobook("pride", 110), ROOMY_ALBUM, movie(1, "Film", d=40 * 60000)], book_progress=True)
+		registry = registry_of(plan)
+		data = P.slotdata.build_slot_data(plan, registry, info, C.WORLD_VERSION, 0)
+		keys = list(data)
+		self.assertEqual((data["book_progress"], keys.index("book_progress")),
+		                 ({"stages": 10, "item": C.BASE_ID + 103}, keys.index("book_series_order") + 1))
+		pride, _album, film = data["entries"]
+		self.assertEqual(pride["cp"], [[30, registry.location_id["book|book:pride|@30"], 3],
+		                               [60, registry.location_id["book|book:pride|@60"], 6],
+		                               [90, registry.location_id["book|book:pride|@90"], 9]])
+		self.assertEqual(film["cp"], [[15, registry.location_id["movie|rk:1|@15"]], [30, registry.location_id["movie|rk:1|@30"]]])
+		self.assertEqual([u["start"] for u in data["units"]], [1, 1, 0])
+		plan = plan_of([audiobook("pride", 110), ROOMY_ALBUM])
+		off = P.slotdata.build_slot_data(plan, registry_of(plan), info, C.WORLD_VERSION, 0)
+		self.assertIsNone(off["book_progress"])
+		self.assertEqual([len(row) for row in off["entries"][0]["cp"]], [2, 2, 2])
+
+	def test_the_stage_rule_and_the_goal_counter_wait_for_book_progress(self):
+		class State:
+			def __init__(self, **held):
+				self.held = held
+
+			def has(self, name, player, count=1):
+				return player == 1 and self.held.get(name, 0) >= count
+
+		rule = P.rules.has_steps([("Series", 2), ("Book Progress", 3)], 1)
+		self.assertEqual([rule(State(Series=2, **{"Book Progress": 3})), rule(State(Series=1, **{"Book Progress": 3})),
+		                  rule(State(Series=2, **{"Book Progress": 2}))], [True, False, False])
+		info = {"Series": (3, [0, 1, 2, 3]), "Novel": (1, [0, 1]), "Film": (1, [0, 1])}
+		books = {"Series", "Novel"}
+
+		def change(name, added, **held):
+			return P.rules.counter_change(name, held, info, books, 2, added)
+
+		# A book's share waits for every Book Progress; the copy that brings the count to 2 adds them all.
+		self.assertEqual([change("Novel", True, Novel=1), change("Film", True, Film=1),
+		                  change("Book Progress", True, **{"Book Progress": 1, "Novel": 1, "Series": 2}),
+		                  change("Book Progress", True, **{"Book Progress": 2, "Novel": 1, "Series": 2}),
+		                  change("Book Progress", True, **{"Book Progress": 3, "Novel": 1, "Series": 2}),
+		                  change("Series", True, **{"Book Progress": 2, "Series": 3})], [0, 1, 0, 3, 0, 1])
+		self.assertEqual([change("Book Progress", False, **{"Book Progress": 1, "Novel": 1, "Series": 5}),
+		                  change("Book Progress", False, **{"Book Progress": 2, "Novel": 1, "Series": 2}),
+		                  change("Series", False, **{"Book Progress": 2, "Series": 2}),
+		                  change("Series", False, **{"Book Progress": 1, "Series": 2}), change("Film", False)],
+		                 [-4, 0, -1, 0, -1])
+		self.assertEqual(P.rules.counter_change("Film", {"Film": 1}, info, set(), 0, True), 1)
+
 
 # Every item that is not an unlock, with its id as an offset from BASE_ID. Popcorn and Wild Ticket
-# keep the ids world 0.2.0 gave them; 0.3.0 appended the rest.
+# keep the ids world 0.2.0 gave them; 0.3.0 appended the rest, and 0.4.1 Book Progress in a free id.
 FIXED = [
 	("Popcorn", 1), ("Wild Ticket", 2), ("Nachos", 3), ("Large Soda", 4), ("Candy Bar", 5), ("Hot Dog", 6),
-	("Soft Pretzel", 7), ("Ice Cream Sandwich", 8), ("Fast Forward", 100), ("Remote Control", 101),
+	("Soft Pretzel", 7), ("Ice Cream Sandwich", 8), ("Fast Forward", 100), ("Remote Control", 101), ("Book Progress", 103),
 	("Buffering", 200), ("Rights Expired", 201), ("Commercial Break", 202), ("Shuffle Mode", 203), ("Rewind", 204),
 	("Intermission", 205), ("Slow Motion", 206),
 ]
+# World 0.4.0's 17, which a seed none of whose lists holds a Book Progress still ships.
+FIXED_0_4 = [row for row in FIXED if row[0] != "Book Progress"]
 SNACK_NAMES = [name for name, _offset in FIXED[:1] + FIXED[2:8]]
-TRAP_NAMES = [name for name, _offset in FIXED[10:]]
+TRAP_NAMES = [name for name, _offset in FIXED[11:]]
 TRAP_KEYS = ["buffering", "rights_expired", "commercial_break", "shuffle_mode", "rewind", "intermission", "slow_motion"]
 # The game options of world 0.2.0, in its order. 0.3.0 writes the item and trap options after them.
 OPTIONS_0_2 = ["starting_unlocks", "goal_percent", "tv_unlock", "episodes_per_unlock", "locked_watches",
@@ -624,6 +996,13 @@ DESIGNED_ITEM_OPTIONS = {
 }
 # World 0.4.0 appended songs per unlock. Off by default, so a YAML without it plans as 0.3.0 did.
 OPTIONS_0_4 = {"songs_per_unlock": {"type": "range", "min": 0, "max": 15, "default": 0}}
+# Wave 5's releases append theirs in ship order, so far world 0.4.1's audiobook series order and audiobooks
+# in stages. Off by default, so a YAML without them plans as 0.4.0 did.
+OPTIONS_0_5 = {
+	"book_series_order": {"type": "toggle", "default": False},
+	"book_progress": {"type": "toggle", "default": False},
+	"book_progress_stages": {"type": "range", "min": 2, "max": 20, "default": 10},
+}
 # 6 watches and 30 checkpoints; at the defaults 3 unlocks, 2 Wild Tickets and 1 Fast Forward leave 30 filler slots.
 SIX_FILMS = make_plan_cases.SIX_FILMS
 NO_TRAPS = make_plan_cases.NO_TRAPS
@@ -632,7 +1011,8 @@ NO_TRAPS = make_plan_cases.NO_TRAPS
 def pool_of(plan):
 	"""The pool create_items makes from plan: unlock copies by unit key, every other item by name."""
 	pool = {unit.key: unit.steps - unit.start for unit in plan.units}
-	pool.update({"Wild Ticket": plan.wild, "Fast Forward": plan.fast_forwards, "Remote Control": plan.remote_controls})
+	pool.update({"Book Progress": plan.progress, "Wild Ticket": plan.wild, "Fast Forward": plan.fast_forwards,
+	             "Remote Control": plan.remote_controls})
 	pool.update({C.TRAPS[key]["name"]: count for key, count in plan.traps.items()})
 	pool.update(plan.snacks)
 	return pool
@@ -643,11 +1023,14 @@ class PoolTest(unittest.TestCase):
 		table = C.static_item_table()
 		items = list(table.items())
 		fixed = [(name, C.BASE_ID + offset) for name, offset in FIXED]
-		self.assertEqual(len(table), C.MAX_UNLOCKS + 17)
-		self.assertEqual(items[:17], fixed)
-		self.assertEqual(items[17:], [(f"Unlock {i}", C.BASE_ID + 1000 + i) for i in range(1, C.MAX_UNLOCKS + 1)])
+		self.assertEqual(len(table), C.MAX_UNLOCKS + 18)
+		self.assertEqual(items[:18], fixed)
+		self.assertEqual(items[18:], [(f"Unlock {i}", C.BASE_ID + 1000 + i) for i in range(1, C.MAX_UNLOCKS + 1)])
 		self.assertEqual(len(set(table.values())), len(table))
-		self.assertEqual(list(C.fixed_items().items()), fixed)
+		self.assertEqual(list(C.fixed_items(progress=True).items()), fixed)
+		self.assertEqual(list(C.fixed_items(progress=False).items()),
+		                 [(name, C.BASE_ID + offset) for name, offset in FIXED_0_4])
+		self.assertEqual((C.BOOK_PROGRESS, C.BOOK_PROGRESS_ID), ("Book Progress", C.BASE_ID + 103))
 		self.assertTrue(all(C.BASE_ID < code < C.unlock_id(1) for _name, code in fixed))
 		locations = list(C.static_location_table().items())
 		self.assertEqual(len(locations), C.MAX_CHECKS)
@@ -669,19 +1052,22 @@ class PoolTest(unittest.TestCase):
 	def test_the_item_and_trap_options_are_the_designed_table(self):
 		keys = list(C.OPTIONS)
 		self.assertEqual(keys[:len(OPTIONS_0_2)], OPTIONS_0_2)
-		self.assertEqual(keys[len(OPTIONS_0_2):], list(DESIGNED_ITEM_OPTIONS) + list(OPTIONS_0_4))
+		self.assertEqual(keys[len(OPTIONS_0_2):], list(DESIGNED_ITEM_OPTIONS) + list(OPTIONS_0_4) + list(OPTIONS_0_5))
 		self.assertEqual({key: C.OPTIONS[key] for key in DESIGNED_ITEM_OPTIONS}, DESIGNED_ITEM_OPTIONS)
 		self.assertEqual({key: C.OPTIONS[key] for key in OPTIONS_0_4}, OPTIONS_0_4)
+		self.assertEqual({key: C.OPTIONS[key] for key in OPTIONS_0_5}, OPTIONS_0_5)
 		self.assertEqual(C.OPTIONS["songs_per_unlock"]["max"], C.MIX_TRACKS)
 		self.assertEqual([key for key in keys if key.endswith("_weight")], [f"{key}_weight" for key in TRAP_KEYS])
 		defaults = P.plan.plan_options({})
-		self.assertEqual({key: defaults[key] for key in DESIGNED_ITEM_OPTIONS},
-		                 {key: spec["default"] for key, spec in DESIGNED_ITEM_OPTIONS.items()})
+		self.assertEqual({key: defaults[key] for key in [*DESIGNED_ITEM_OPTIONS, *OPTIONS_0_5]},
+		                 {key: spec["default"] for key, spec in {**DESIGNED_ITEM_OPTIONS, **OPTIONS_0_5}.items()})
 
 	def test_the_pool_fills_every_location(self):
 		variants = ({}, {"trap_percentage": 100}, {"trap_percentage": 37, "snack_variety": False},
 		            {"wild_tickets": 20, "fast_forwards": 10, "remote_controls": 10, "trap_percentage": 50},
-		            {"wild_tickets": 0, "fast_forwards": 0, "remote_controls": 0, "starting_unlocks": 50})
+		            {"wild_tickets": 0, "fast_forwards": 0, "remote_controls": 0, "starting_unlocks": 50},
+		            {"book_progress": True, "book_progress_stages": 20, "wild_tickets": 20, "starting_unlocks": 1},
+		            {"book_progress": True, "book_series_order": True, "trap_percentage": 30})
 		for name, options, entries in make_plan_cases.cases():
 			for variant in variants:
 				plan = plan_of(entries, **{**options, **variant})
@@ -703,7 +1089,8 @@ class PoolTest(unittest.TestCase):
 			self.assertEqual((plan.wild, plan.fast_forwards, plan.remote_controls), given, asked)
 		for name, options, entries in make_plan_cases.cases():
 			plan = plan_of(entries, **{**options, "wild_tickets": 20, "fast_forwards": 10, "remote_controls": 10})
-			room = plan.main_count - (plan.copies - plan.start)
+			# Book Progress takes its room first (owner question 20).
+			room = plan.main_count - (plan.copies - plan.start) - plan.progress
 			with self.subTest(case=name):
 				self.assertEqual(plan.wild + plan.fast_forwards + plan.remote_controls, min(40, room))
 				self.assertEqual(plan.wild, min(20, room))
@@ -908,8 +1295,18 @@ class RegistryTest(unittest.TestCase):
 		other = registry_of(plan_of([movie(n, f"Film {n}", y=None) for n in range(1, 7)] + [movie(9, "Film", y=1989)]))
 		self.assertEqual(other.unit_id, registry.unit_id)
 		self.assertEqual(other.location_id, registry.location_id)
-		for name in [*C.fixed_items(), *C.ITEM_GROUPS]:
+		for name in [*C.fixed_items(progress=True), *C.ITEM_GROUPS]:
 			self.assertIn(name.casefold(), P.registry.RESERVED, name)
+
+	def test_world_0_4_1_reserves_book_progress_and_six_names_of_later_releases(self):
+		# 8.1 (5)'s seven: a yearless movie named like one is renamed once, in 0.4.1, not again release by release.
+		titles = ["Book Progress", "Film Reel", "Plex Media Unlocked Time", "Easter Eggs", "Reviews", "box sets",
+		          "Listening"]
+		registry = registry_of(plan_of([movie(n, title, y=None) for n, title in enumerate(titles, 1)]))
+		self.assertEqual([registry.unit_name[f"movie|rk:{n}"] for n in range(1, 8)],
+		                 [f"{title} [{n}]" for n, title in enumerate(titles, 1)])
+		self.assertEqual([registry.location_name[f"movie|rk:{n}|w"] for n in (1, 2)], ["Watch Book Progress",
+		                                                                            "Watch Film Reel"])
 
 	def test_a_suffix_that_collides_again_keeps_growing(self):
 		plan = plan_of([movie(1, "Twin", y=None), movie(2, "Twin [7]", y=None), movie(7, "Twin", y=None)])
@@ -1040,7 +1437,7 @@ class OutputTest(unittest.TestCase):
 		self.assertEqual(list(package), ["item_name_groups", "item_name_to_id", "location_name_groups",
 		                                 "location_name_to_id"])
 		items, locations = package["item_name_to_id"], package["location_name_to_id"]
-		self.assertEqual(list(items.items())[:17], [(name, C.BASE_ID + offset) for name, offset in FIXED])
+		self.assertEqual(list(items.items())[:17], [(name, C.BASE_ID + offset) for name, offset in FIXED_0_4])
 		self.assertEqual(len(items), 17 + len(self.registry.unit_keys))
 		self.assertEqual(len(set(items.values())), len(items))
 		self.assertEqual(len(set(locations.values())), len(locations))
@@ -1109,6 +1506,8 @@ DESIGNED_LIST_OPTIONS = {
 	"list_unwatched": {"type": "toggle", "default": True},
 	"list_max_episodes": {"type": "range", "min": 1, "max": 500, "default": 24},
 	"list_label": TEXT,
+	# World 0.4.1's (8.15), appended in ship order.
+	"list_books_per_series": {"type": "range", "min": 1, "max": 50, "default": 3},
 }
 # The types AP 0.6.8's Options Creator gives a widget (OptionsCreator.create_option); test_generate.py's
 # A1 runs its dispatch on the real classes.
@@ -1117,7 +1516,7 @@ CREATOR_TYPES = ("named_range", "range", "toggle", "choice", "text")
 LIST_SETTINGS = {"list_preset": "none", "list_movies": 7, "list_shows": 2, "list_albums": 0, "list_books": 1,
                  "list_titles": "Alien; show: Lost S1-2", "list_playlist": "Road Trip", "list_collection": "Pixar",
                  "list_genre": "Horror", "list_years": "1990-1999", "list_unwatched": False, "list_max_episodes": 6,
-                 "list_label": "Mixed Fan's list"}
+                 "list_label": "Mixed Fan's list", "list_books_per_series": 7}
 
 
 class ListSettingsTest(unittest.TestCase):
@@ -1180,14 +1579,36 @@ SAMPLES = [
 ]
 
 
+# (author, series): spellings of one series, the apostrophes, U+0130 and U+212A, names only in kana, one
+# series name under two authors, the two kana pairs a | join would give one key, and text not yet cleaned.
+SERIES_SAMPLES = [
+	["Mara Holt", "The Expanse"], ["Mara Holt", "the expanse"], ["Mara Holt", "The Expanse."],
+	["Ann", "Ender's Saga"], ["Ann", "Ender" + chr(0x2019) + "s Saga"], ["Ann", chr(0x2018) + "Quoted" + chr(0x2019)],
+	["Ann", chr(0x130) + "stanbul Nights"], [chr(0x212A) + "ate Kay", "Saga"], ["Ann", chr(0x3042) + chr(0x3044)],
+	["Ann", chr(0x3046)], ["Ann", "Saga"], ["Bob", "Saga"], [chr(0x3042) + "|" + chr(0x3044), chr(0x3046)],
+	[chr(0x3042), chr(0x3044) + "|" + chr(0x3046)], ["  Mara" + chr(9) + "Holt ", "The" + chr(1) + "Expanse"],
+	[" " + chr(0x3042) + " ", "x"], ["", ""],
+]
+# (at ms, duration ms, stages) for the twin's stageOf: seams, a millisecond either side, and durations past
+# 2^53 / 20, where at * stages + duration - 1 in doubles rounds (each still a safe integer, so JSON carries it).
+STAGE_SAMPLES = [
+	[600000, 6000000, 10], [599999, 6000000, 10], [600001, 6000000, 10], [1800000, 9600000, 10], [1, 6000000, 10],
+	[5940000, 6600000, 2], [450000000000000, 10 ** 15, 20], [500000000000000, 10 ** 15, 20],
+	[2 ** 52 + 1, 2 ** 53 - 1, 20], [123456789012345, 987654321098765, 19],
+]
+
+
 class MirrorTest(unittest.TestCase):
 	def test_constants_and_sanitiser_match_the_js_contracts(self):
 		payload = json.dumps(json.dumps(SAMPLES))
-		units = [episode(1, 1, 1), movie(2, "M"), album(3, [("S", 60000)]), mix(4, 2, [("S", 60000)])]
+		units = [episode(1, 1, 1), movie(2, "M"), album(3, [("S", 60000)]), mix(4, 2, [("S", 60000)]),
+		         series_book("m/1", 1), series_book("m/x", None), book("m/9", [60000])]
+		pairs = json.dumps(json.dumps(SERIES_SAMPLES))
 		js = run_node(
 			"const c = require('./helpers/apMediaContracts.js');\n"
 			f"const samples = JSON.parse({payload});\n"
 			f"const units = JSON.parse({json.dumps(json.dumps(units))});\n"
+			f"const pairs = JSON.parse({pairs});\n"
 			"const out = {GAME: c.GAME, APWORLD_NAME: c.APWORLD_NAME, WORLD_VERSION: c.WORLD_VERSION,\n"
 			"  MIN_AP_VERSION: c.MIN_AP_VERSION, BUILDER_VERSION: c.BUILDER_VERSION, SLOT_DATA_SCHEMA: c.SLOT_DATA_SCHEMA,\n"
 			"  BASE_ID: c.BASE_ID, UNLOCK_OFFSET: c.UNLOCK_OFFSET, MAX_UNLOCKS: c.MAX_UNLOCKS, MAX_CHECKS: c.MAX_CHECKS,\n"
@@ -1200,7 +1621,11 @@ class MirrorTest(unittest.TestCase):
 			"  sanitized: samples.map(c.sanitizeText),\n"
 			"  units: units.map((e) => [c.entryKey(e), c.unitKey(e), c.unitKey(e, {tvUnlock: 'season'}),\n"
 			"    c.unitKey(e, {episodesPerUnlock: 5}), c.unitKey(e, {songsPerUnlock: 3}), c.unitKey(e, {songsPerUnlock: 1}),\n"
-			"    c.unitKey(e, {tvUnlock: 'season', songsPerUnlock: 0})])};\n"
+			"    c.unitKey(e, {tvUnlock: 'season', songsPerUnlock: 0}), c.unitKey(e, {bookSeriesOrder: true})]),\n"
+			"  series_norms: pairs.map(([author, series]) => [c.seriesNorm(author), c.seriesNorm(series)]),\n"
+			"  series_keys: pairs.map(([author, series]) => c.seriesKey(author, series)),\n"
+			f"  stages: JSON.parse({json.dumps(json.dumps(STAGE_SAMPLES))}).map(([at, d, n]) =>\n"
+			"    require('./helpers/apMediaPlan.js').stageOf(at, d, n))};\n"
 			"process.stdout.write(JSON.stringify(out));\n"
 		)
 		mine = {
@@ -1209,10 +1634,10 @@ class MirrorTest(unittest.TestCase):
 			"SLOT_DATA_SCHEMA": C.SLOT_DATA_SCHEMA, "BASE_ID": C.BASE_ID, "UNLOCK_OFFSET": C.UNLOCK_OFFSET,
 			"MAX_UNLOCKS": C.MAX_UNLOCKS, "MAX_CHECKS": C.MAX_CHECKS,
 			"IDS": {"popcorn": C.POPCORN_ID, "wildTicket": C.WILD_TICKET_ID, "fastForward": C.FAST_FORWARD_ID,
-			        "remoteControl": C.REMOTE_CONTROL_ID},
+			        "remoteControl": C.REMOTE_CONTROL_ID, "bookProgress": C.BOOK_PROGRESS_ID},
 			"NAMES": {"popcorn": C.POPCORN, "wildTicket": C.WILD_TICKET, "fastForward": C.FAST_FORWARD,
-			          "remoteControl": C.REMOTE_CONTROL, "victory": C.VICTORY, "goalLocation": C.GOAL_LOCATION,
-			          "counter": C.COUNTER},
+			          "remoteControl": C.REMOTE_CONTROL, "bookProgress": C.BOOK_PROGRESS, "victory": C.VICTORY,
+			          "goalLocation": C.GOAL_LOCATION, "counter": C.COUNTER},
 			# In order: the pool deals snacks in this order, and a tie in the trap split goes to the earlier trap.
 			"SNACKS": list(C.SNACKS.items()),
 			"TRAPS": [[key, trap["name"], trap["id"]] for key, trap in C.TRAPS.items()],
@@ -1222,7 +1647,8 @@ class MirrorTest(unittest.TestCase):
 			           "minTrackMs": C.MIN_TRACK_MS, "checkpointCut": C.CHECKPOINT_CUT,
 			           "copiesPerStart": C.COPIES_PER_START, "mixTracks": C.MIX_TRACKS,
 			           "slotNameMax": C.SLOT_NAME_MAX, "titleMax": C.TITLE_MAX, "warnCopies": C.WARN_COPIES,
-			           "warnLocations": C.WARN_LOCATIONS, "warnHoursToGoal": C.WARN_HOURS_TO_GOAL},
+			           "warnLocations": C.WARN_LOCATIONS, "warnHoursToGoal": C.WARN_HOURS_TO_GOAL,
+			           "seriesNumberMax": C.SERIES_NUMBER_MAX},
 			"OPTIONS": C.OPTIONS,
 			"LIST_OPTIONS": C.LIST_OPTIONS,
 			"PRESETS": C.PRESETS,
@@ -1231,7 +1657,10 @@ class MirrorTest(unittest.TestCase):
 			"sanitized": [P.naming.sanitize_text(sample) for sample in SAMPLES],
 			"units": [[P.entries.entry_key(e), P.plan.unit_key(e, False, 3), P.plan.unit_key(e, True, 3),
 			           P.plan.unit_key(e, False, 5), P.plan.unit_key(e, False, 3, 3), P.plan.unit_key(e, False, 3, 1),
-			           P.plan.unit_key(e, True, 3, 0)] for e in units],
+			           P.plan.unit_key(e, True, 3, 0), P.plan.unit_key(e, False, 3, 0, True)] for e in units],
+			"series_norms": [[P.naming.series_norm(author), P.naming.series_norm(series)] for author, series in SERIES_SAMPLES],
+			"series_keys": [P.naming.series_key(author, series) for author, series in SERIES_SAMPLES],
+			"stages": [P.plan.stage_of(at, duration, stages) for at, duration, stages in STAGE_SAMPLES],
 		}
 		mine = _lists(mine)
 		for key in mine:
@@ -1245,9 +1674,10 @@ class MirrorTest(unittest.TestCase):
 			spec = C.LIST_OPTIONS[f"list_{kind}"]
 			with self.subTest(kind=kind):
 				self.assertEqual({"min": spec["min"], "max": spec["max"]}, js["ranges"][kind])
-		episodes = C.LIST_OPTIONS["list_max_episodes"]
-		self.assertEqual({"min": episodes["min"], "max": episodes["max"], "default": episodes["default"]},
-		                 js["ranges"]["maxEpisodes"])
+		for key, bot in (("list_max_episodes", "maxEpisodes"), ("list_books_per_series", "booksPerSeries")):
+			spec = C.LIST_OPTIONS[key]
+			with self.subTest(setting=key):
+				self.assertEqual({"min": spec["min"], "max": spec["max"], "default": spec["default"]}, js["ranges"].get(bot))
 		self.assertEqual(C.LIST_OPTIONS["list_preset"]["default"], js["preset"])
 
 	def test_the_manifest_carries_the_world_version(self):

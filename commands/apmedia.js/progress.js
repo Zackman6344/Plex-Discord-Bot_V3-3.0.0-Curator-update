@@ -2,7 +2,9 @@
 // title whose checkpoints a gap holds back (the ones /apmedia status counts) and up to five open titles
 // to watch next. The owner may name any slot; on someone else's the reply leaves out the commands the
 // game's sentences give, since redeem, ff, snackbar buy and switch take only the caller's own slots.
-// A title another player's collect checked says so, with the checkpoints it still has to earn.
+// A title another player's collect checked says so, with the checkpoints it still has to earn. An
+// audiobook of a seed with Book Progress (world 0.4.1) says how far its stages are open and what waits
+// for them, and a pick whose next check waits for a stage comes after every title that earns now.
 //
 //   !apmedia progress                     what to watch next on the only linked slot
 //   !apmedia progress <title>             one title in full
@@ -16,6 +18,7 @@ const ICONS = { ready: '\u{1F513}', locked: '\u{1F512}', done: '\u2705' };
 const STATES = { ready: 'open', locked: 'locked', done: 'done' };
 const NOTE = '\u{1F6A7}';
 const HINT = '\u{1F4A1}';
+const BOOK = '\u{1F4D6}';
 const EXPIRED = '\u26d4';
 const HINTS_SHOWN = 3;
 const COMMAND = '(`+)[^`]*apmedia [\\s\\S]*?\\1(?!`)';
@@ -53,10 +56,25 @@ function collectLine(left) {
 
 function waitingLine(w) {
 	const parts = [];
+	const staged = Number(w.staged) || 0;
 	if (w.pending > 0) parts.push(`${common.plural(w.pending, 'check')} to send`);
-	if (w.banked > 0) parts.push(`${w.banked} banked until it unlocks`);
+	if (w.banked - staged > 0) parts.push(`${w.banked - staged} banked until it unlocks`);
+	if (staged > 0) parts.push(`${staged} waiting for Book Progress`);
 	if (w.held > 0) parts.push(`${w.held} held by a trap`);
 	return parts.length ? `> Waiting: ${joinAnd(parts)}.` : null;
+}
+
+/** A pick's hint, named last: the priority one, else the first. */
+function hintTail(hints) {
+	const h = hints.find((x) => x.priority) || hints[0];
+	return h ? `${DOT}${HINT} hinted for ${common.slot(h.receiver)}${h.priority ? ' (priority)' : ''}` : '';
+}
+
+/** An open audiobook whose next check, or with none left its unearned finish, waits for a stage still closed. */
+function waitsForStage(s) {
+	const st = s.stages;
+	const next = s.checkpoints && s.checkpoints.next;
+	return !!st && (next ? next.stage > st.open : st.open < st.of && !!st.finishWaits);
 }
 
 /** A game sentence with each `<p>apmedia ...` command and the words that lead to it cut out. */
@@ -85,6 +103,7 @@ function progressText(out, own = true) {
 			? `> Checkpoints: ${cp.earned} of ${cp.total} earned; the next is at ${duration(cp.next.atMs)}.`
 			: `> Checkpoints: ${cp.total} of ${cp.total} earned.`);
 	}
+	if (text.stage) lines.push(`> ${BOOK} ${text.stage}`);
 	if (s.collected) lines.push(collectLine(s.collectedLeft));
 	if (s.tracks) lines.push(`> Tracks: ${s.tracks.done} of ${s.tracks.total} done.`);
 	if (s.heard) {
@@ -105,10 +124,17 @@ function progressText(out, own = true) {
 function pickLine(s) {
 	const head = `\u2022 ${common.bold(s.title)}${DOT}${duration(s.runtimeMs)}`;
 	const next = s.checkpoints && s.checkpoints.next;
+	const hints = Array.isArray(s.hints) ? s.hints : [];
+	// Ranked after every title that earns now, hinted or not, so the wait leads and a hint comes last.
+	if (waitsForStage(s)) {
+		const wait = next
+			? `next check at ${duration(next.atMs)}, banked until stage ${next.stage} opens`
+			: `${duration(s.distanceMs)} to finish, its finish banked until the last stage opens`;
+		return `${head}${DOT}${wait}${hintTail(hints)}`;
+	}
 	if (s.heard && s.heard.heldBack && s.heard.heldBack.length && s.heard.gap) {
 		return `${head}${DOT}${NOTE} held back by a gap from ${clock(s.heard.gap.fromMs)} to ${clock(s.heard.gap.toMs)}`;
 	}
-	const hints = Array.isArray(s.hints) ? s.hints : [];
 	if (hints.length) {
 		const h = hints.find((x) => x.priority) || hints[0];
 		return `${head}${DOT}${HINT} hinted for ${common.slot(h.receiver)}${h.priority ? ' (priority)' : ''}${next ? `${DOT}next check at ${duration(next.atMs)}` : ''}`;

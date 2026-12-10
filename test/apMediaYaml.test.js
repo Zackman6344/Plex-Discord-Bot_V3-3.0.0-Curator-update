@@ -21,9 +21,11 @@
 // Harness: the real createPms client over the fetch stand-in in
 // test/fixtures/apmediaPlex/fakePms.js, serving the invented library in
 // test/fixtures/apmediaPlex/library.js, with that file's catalog, longForm and bookmarks fakes, a
-// fixed clock and a seeded random. No network. The mirror test loads constants.py alone in an
-// isolated Python 3.13 (py -3.13 -I), never Archipelago, and skips when the py launcher is missing;
-// the missing-package test runs the reader in a child Node that cannot resolve yaml.
+// fixed clock and a seeded random; world 0.4.1's audiobook series tests use a catalog and bookmarks
+// of their own, built in this file, since library.js holds no series. No network. The mirror test
+// loads constants.py alone in an isolated Python 3.13 (py -3.13 -I), never Archipelago, and skips
+// when the py launcher is missing; the missing-package test runs the reader in a child Node that
+// cannot resolve yaml.
 
 const test = require('node:test');
 const assert = require('node:assert');
@@ -137,7 +139,7 @@ test('renderYaml writes the exact spec layout', () => {
 		'requires:',
 		'  version: 0.6.8',
 		'  game:',
-		'    Plex Media: 0.4.0',
+		'    Plex Media: 0.4.1',
 		'Plex Media:',
 		'  starting_unlocks: 3',
 		'  goal_percent: 80',
@@ -165,6 +167,9 @@ test('renderYaml writes the exact spec layout', () => {
 		'  intermission_weight: 1',
 		'  slow_motion_weight: 1',
 		'  songs_per_unlock: 0',
+		'  book_series_order: false',
+		'  book_progress: false',
+		'  book_progress_stages: 10',
 		'  list_preset: movies',
 		'  list_movies: preset',
 		'  list_shows: preset',
@@ -178,6 +183,7 @@ test('renderYaml writes the exact spec layout', () => {
 		'  list_unwatched: true',
 		'  list_max_episodes: 24',
 		'  list_label: ""',
+		'  list_books_per_series: 3',
 		`  list_info: {"builder":1,"created_at":${created},"label":"Zack's list","slot":"Zack","account":1,"discord":"1234"}`,
 		'  entries:',
 		'    - {"k":"movie","id":"plex://movie/abc","rk":123,"g":"plex://movie/abc","t":"The Matrix","y":1999,"d":8160000}',
@@ -956,9 +962,10 @@ const ITEM_PARAMS = Object.freeze({
 	rightsExpiredWeight: 2, commercialBreakWeight: 1, shuffleModeWeight: 1, rewindWeight: 1, intermissionWeight: 1, slowMotionWeight: 1,
 });
 const CREATOR_PARAMS = Object.freeze({
-	name: 'Zack', preset: 'mixed', movies: 6, shows: 2, albums: 4, books: 1, titles: 'Alien; Aliens', unwatched: true, maxEpisodes: 24,
+	name: 'Zack', preset: 'mixed', movies: 6, shows: 2, albums: 4, books: 1, titles: 'Alien; Aliens', unwatched: true, maxEpisodes: 24, booksPerSeries: 3,
 	startingUnlocks: 3, tvUnlock: 'episodes', episodesPerUnlock: 3, songsPerUnlock: 0, lockedWatches: 'bank', checkpointItems: 'filler_only',
-	strict: false, timeMovies: 15, timeEpisodes: 10, timeAlbums: 0, timeBooks: 30, wildTickets: 2, ...ITEM_PARAMS,
+	strict: false, timeMovies: 15, timeEpisodes: 10, timeAlbums: 0, timeBooks: 30, wildTickets: 2, bookSeriesOrder: false, bookProgress: false, bookStages: 10,
+	...ITEM_PARAMS,
 });
 const CREATOR_KEPT = Object.freeze([
 	['progression_balancing', 50], ['accessibility', 'full'], ['goal_percent', 'random'], ['local_items', []], ['non_local_items', []],
@@ -1003,6 +1010,9 @@ test('an Options Creator YAML: the list settings become params, a random game op
 		'  intermission_weight: 1',
 		'  slow_motion_weight: 1',
 		'  songs_per_unlock: 0',
+		'  book_series_order: false',
+		'  book_progress: false',
+		'  book_progress_stages: 10',
 		'  list_preset: mixed',
 		'  list_movies: preset',
 		'  list_shows: 2',
@@ -1016,6 +1026,7 @@ test('an Options Creator YAML: the list settings become params, a random game op
 		'  list_unwatched: true',
 		'  list_max_episodes: 24',
 		'  list_label: ""',
+		'  list_books_per_series: 3',
 		'  progression_balancing: 50',
 		'  accessibility: "full"',
 		'  local_items: []',
@@ -1045,7 +1056,7 @@ test('a count at preset or -1 follows list_preset, none makes it 0 and a number 
 	assert.deepStrictEqual(counts({ list_preset: undefined, list_shows: undefined }), ['movies', 15, 0, 0, 0], 'a missing setting is its default');
 
 	const bare = readPlayerYaml(['name: Kim', 'game: Plex Media', 'Plex Media:', '  goal_percent: 70', ''].join('\n'));
-	assert.deepStrictEqual(bare.params, { name: 'Kim', preset: 'movies', movies: 15, shows: 0, albums: 0, books: 0, unwatched: true, maxEpisodes: 24, goalPercent: 70, songsPerUnlock: 0, passthrough: [] });
+	assert.deepStrictEqual(bare.params, { name: 'Kim', preset: 'movies', movies: 15, shows: 0, albums: 0, books: 0, unwatched: true, maxEpisodes: 24, booksPerSeries: 3, goalPercent: 70, songsPerUnlock: 0, passthrough: [] });
 	assert.deepStrictEqual(readPlayerYaml('name: Kim\ngame: Plex Media\nPlex Media:\n').params.movies, 15, 'an empty Plex Media: is all defaults');
 });
 
@@ -1063,14 +1074,14 @@ test('readPlayerYaml refuses what it cannot use, saying which setting and how to
 	refuses(`${creatorYaml()}---\nname: Ben\ngame: Plex Media\nPlex Media: {}\n`, 'The file holds 2 YAML documents (split by ---), and the bot takes one player per file.');
 	refuses('- a\n- b\n', 'The file is not a player YAML: it needs name, game and Plex Media at the top.');
 	refuses('x'.repeat(FILE_MAX_BYTES + 1), 'The file is over 8 MB, the most the bot reads.');
-	refuses(creatorYaml().replace('  wild_tickets: 2', '  wild_tickets: 2\n  wild_tickets: 3'), 'The file could not be read at line 27: a key is given twice.');
-	refuses(creatorYaml().replace('  wild_tickets: 2', '\twild_tickets: 2'), /^The file could not be read at line 26: /);
+	refuses(creatorYaml().replace('  wild_tickets: 2', '  wild_tickets: 2\n  wild_tickets: 3'), 'The file could not be read at line 28: a key is given twice.');
+	refuses(creatorYaml().replace('  wild_tickets: 2', '\twild_tickets: 2'), /^The file could not be read at line 27: /);
 	// Archipelago's loader refuses a key beside its "+" twin in any mapping. It compares Python's str()
 	// of each key with the text keys before it, so 1 after "+1" clashes and "+1" after 1 does not.
-	refuses(creatorYaml({ '+local_items': '[Wild Ticket]' }), 'The file could not be read at line 53: it gives both `local_items` and `+local_items`, which Archipelago refuses together.');
-	refuses(creatorYaml({ start_inventory: '{"+Wild Ticket": 1, Wild Ticket: 1}' }), 'The file could not be read at line 48: it gives both `+Wild Ticket` and `Wild Ticket`, which Archipelago refuses together.');
-	refuses(creatorYaml({ blob: '{"+1": a, 1: b}' }), 'The file could not be read at line 53: it gives both `+1` and `1`, which Archipelago refuses together.');
-	refuses(creatorYaml({ blob: '{"+True": a, yes: b}' }), 'The file could not be read at line 53: it gives both `+True` and `yes`, which Archipelago refuses together.');
+	refuses(creatorYaml({ '+local_items': '[Wild Ticket]' }), 'The file could not be read at line 57: it gives both `local_items` and `+local_items`, which Archipelago refuses together.');
+	refuses(creatorYaml({ start_inventory: '{"+Wild Ticket": 1, Wild Ticket: 1}' }), 'The file could not be read at line 52: it gives both `+Wild Ticket` and `Wild Ticket`, which Archipelago refuses together.');
+	refuses(creatorYaml({ blob: '{"+1": a, 1: b}' }), 'The file could not be read at line 57: it gives both `+1` and `1`, which Archipelago refuses together.');
+	refuses(creatorYaml({ blob: '{"+True": a, yes: b}' }), 'The file could not be read at line 57: it gives both `+True` and `yes`, which Archipelago refuses together.');
 	for (const blob of ['{1: a, "+1": b}', '{"+1": a, 1.0: b}']) {
 		assert.strictEqual(readPlayerYaml(creatorYaml({ blob })).passthrough.length, 11, `Archipelago reads ${blob}`);
 	}
@@ -1095,9 +1106,9 @@ test('readPlayerYaml refuses what it cannot use, saying which setting and how to
 	// 13 aliases in all, but x1 holds two uses of x0 and is used 11 times: 22 copies of x0.
 	const nested = { a: '&x0 1', b: '&x1 [*x0, *x0]', ...Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`c${i}`, '*x1'])) };
 	refuses(creatorYaml(nested), 'The file repeats values through aliases (*name) more than 20 times: write them out instead.', 'a repeat inside a repeat');
-	refuses(creatorYaml({ blob: '*nope' }), 'The file could not be read at line 53: the alias `*nope` has no anchor `&nope` above it.');
-	refuses(creatorYaml({ a: '*x', b: '&x 1' }), 'The file could not be read at line 53: the alias `*x` has no anchor `&x` above it.', 'an anchor after its alias');
-	refuses(creatorYaml({ a: '*`<@&1>`' }), /^The file could not be read at line 53: the alias `\*'<@&1>'` has no anchor `&'<@&1>'` above it\.$/, 'an alias name is shown as code');
+	refuses(creatorYaml({ blob: '*nope' }), 'The file could not be read at line 57: the alias `*nope` has no anchor `&nope` above it.');
+	refuses(creatorYaml({ a: '*x', b: '&x 1' }), 'The file could not be read at line 57: the alias `*x` has no anchor `&x` above it.', 'an anchor after its alias');
+	refuses(creatorYaml({ a: '*`<@&1>`' }), /^The file could not be read at line 57: the alias `\*'<@&1>'` has no anchor `&'<@&1>'` above it\.$/, 'an alias name is shown as code');
 	refuses(creatorYaml({ '""': '4' }), 'The Plex Media settings have a setting with no name: take that line out.');
 
 	refuses(creatorYaml({}, { top: ['A Link to the Past: {}'] }), 'The file has `A Link to the Past` at the top, and the bot takes one player per file: name, description, game, requires and Plex Media only.');
@@ -1207,12 +1218,12 @@ test('a lone CR ends a line, as it does for Archipelago; a raw NEL, U+2028, U+20
 	assert.deepStrictEqual(hints.find(([key]) => key === 'start_hints'), ['start_hints', ['Wild Ticket']], 'after a CR in a comment comes a setting');
 	const hex = (code) => `U+${code.toString(16).toUpperCase().padStart(4, '0')}`;
 	for (const code of [0x85, 0x2028, 0x2029]) {
-		const broken = `The file could not be read at line 53: it holds an invisible line break (${hex(code)}), which Archipelago would split the line at: delete it.`;
+		const broken = `The file could not be read at line 57: it holds an invisible line break (${hex(code)}), which Archipelago would split the line at: delete it.`;
 		assert.throws(() => readPlayerYaml(`${creatorYaml()}  notes: "a${c(code)}b"\n`), (err) => err.message === broken, hex(code));
 		assert.throws(() => readPlayerYaml(`${creatorYaml()}  # a note${c(code)}  extra: 1\n`), (err) => err.message === broken, `${hex(code)} in a comment`);
 	}
 	for (const code of [0x07, 0x1b, 0x7f, 0x9f, 0xfffe, 0xffff]) {
-		const refused = `The file could not be read at line 53: it holds an invisible control character (${hex(code)}), which Archipelago refuses: delete it.`;
+		const refused = `The file could not be read at line 57: it holds an invisible control character (${hex(code)}), which Archipelago refuses: delete it.`;
 		assert.throws(() => readPlayerYaml(`${creatorYaml()}  notes: "a${c(code)}b"\n`), (err) => err.message === refused, hex(code));
 	}
 	const escaped = readPlayerYaml(`${creatorYaml()}  notes: "a${c(92)}u0085b${c(92)}Lc"\n`).passthrough;
@@ -1232,7 +1243,7 @@ test('keys repeat and meet their "+" twins as Archipelago\'s loader has them: tr
 
 	// A Python dict holds True and 1, False, 0 and 0.0, and every null as one key. PyYAML makes every
 	// .nan one shared float, which a dict finds by itself, and two equal dates are one key too.
-	refuses(creatorYaml({ timesanity_albums: '{off: 1, 0: 1, 30: 2}' }), twice(31), 'a weighted timer with off and 0');
+	refuses(creatorYaml({ timesanity_albums: '{off: 1, 0: 1, 30: 2}' }), twice(35), 'a weighted timer with off and 0');
 	// Those keys are told apart for one file at a time: a key kept in the global symbol registry would
 	// stay in the bot's memory for as long as it runs, one for every big number or date anyone sends.
 	const registry = Symbol.for;
@@ -1242,15 +1253,15 @@ test('keys repeat and meet their "+" twins as Archipelago\'s loader has them: tr
 		return registry(key);
 	};
 	try {
-		refuses(creatorYaml({ blob: '{12345678901234567890: a, 1.0e+30: b, 2001-01-01: c, .nan: d, .NaN: e}' }), twice(53), 'one .nan repeats the other');
-		refuses(creatorYaml({ blob: '{1152921504606846976: a, 1152921504606846976.0: b}' }), twice(53), 'a big float repeats the int it equals');
-		refuses(creatorYaml({ blob: '{2001-01-01: a, 2001-01-01: b}' }), twice(53), 'two equal dates');
+		refuses(creatorYaml({ blob: '{12345678901234567890: a, 1.0e+30: b, 2001-01-01: c, .nan: d, .NaN: e}' }), twice(57), 'one .nan repeats the other');
+		refuses(creatorYaml({ blob: '{1152921504606846976: a, 1152921504606846976.0: b}' }), twice(57), 'a big float repeats the int it equals');
+		refuses(creatorYaml({ blob: '{2001-01-01: a, 2001-01-01: b}' }), twice(57), 'two equal dates');
 	} finally {
 		Symbol.for = registry;
 	}
 	assert.strictEqual(registered, 0);
 	for (const blob of ['{1: a, yes: b}', '{true: a, 1.0: b}', '{false: a, 0.0: b}', '{~: a, null: b}', '{.nan: 1, .NaN: 2}', '{2001-01-31: a, 2001-01-31: b}']) {
-		refuses(creatorYaml({ blob }), twice(53), blob);
+		refuses(creatorYaml({ blob }), twice(57), blob);
 	}
 	for (const blob of ['{off: 1, "0": 1}', '{true: 1, false: 1}', '{.nan: 1, .inf: 2}', '{1: a, "+1": b}', '{"+1": a, 1.0: b}', '{~: a, "+None": b}', '{1.0: a, "+1.0": b}',
 		'{2001-01-31: a, 2001-01-30: b}', '{2001-01-31: a, "2001-01-31": b}']) parses(blob);
@@ -1264,27 +1275,27 @@ test('keys repeat and meet their "+" twins as Archipelago\'s loader has them: tr
 	for (const [blob, a, b] of [['{"+None": a, ~: b}', '+None', '~'], ['{"+1.0": a, 1.0: b}', '+1.0', '1.0'], ['{"+1.5": a, 1.5: b}', '+1.5', '1.5'],
 		['{"+-0.0": a, -0.0: b}', '+-0.0', '-0.0'], ['{"+1e+16": a, 1.0e+16: b}', '+1e+16', '1.0e+16'], ['{"+inf": a, .inf: b}', '+inf', '.inf'],
 		['{"+90.0": a, 1:30.0: b}', '+90.0', '1:30.0'], ['{"+1e-05": a, 0.00001: b}', '+1e-05', '0.00001']]) {
-		refuses(creatorYaml({ blob }), twins(53, a, b), blob);
+		refuses(creatorYaml({ blob }), twins(57, a, b), blob);
 	}
 	// An alias used as a key is the key it names.
-	refuses(creatorYaml({ anch: '&p "+dkey"', extra: '{dkey: 1, *p : 2}' }), twins(54, 'dkey', '+dkey'));
-	refuses(creatorYaml({ anch: '&d local_items', '*d ': '[Wild Ticket]' }), twice(54), 'an alias key repeating a setting');
-	refuses(creatorYaml({ blob: '{&k dkey: 1, *k : 2}' }), twice(53));
-	refuses(creatorYaml({ a1: '&k fresh', a2: '&k local_items', '*k ': '[x]' }), 'The file could not be read at line 54: it names the anchor `&k` a second time, '
+	refuses(creatorYaml({ anch: '&p "+dkey"', extra: '{dkey: 1, *p : 2}' }), twins(58, 'dkey', '+dkey'));
+	refuses(creatorYaml({ anch: '&d local_items', '*d ': '[Wild Ticket]' }), twice(58), 'an alias key repeating a setting');
+	refuses(creatorYaml({ blob: '{&k dkey: 1, *k : 2}' }), twice(57));
+	refuses(creatorYaml({ a1: '&k fresh', a2: '&k local_items', '*k ': '[x]' }), 'The file could not be read at line 58: it names the anchor `&k` a second time, '
 		+ 'which Archipelago refuses: rename one.', 'Archipelago\'s loader refuses an anchor named twice');
 	assert.ok(readPlayerYaml(creatorYaml({ anch: '&u fresh_key', '*u ': '1' })).passthrough.some(([key, value]) => key === 'fresh_key' && value === 1));
 
 	// Archipelago's loader builds no << merge, no bare = and no bare ! tag, and !!omap and !!pairs are lists of pairs to it.
-	const at53 = (what) => `The file could not be read at line 53: ${what}.`;
-	refuses(creatorYaml({ blob: '{<<: {a: 1}, b: 2}' }), at53('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
-	refuses(creatorYaml({ blob: '=' }), at53('it has a bare =, which Archipelago cannot read: put it in quotes'));
-	refuses(creatorYaml({ blob: '[a, <<]' }), at53('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
+	const at57 = (what) => `The file could not be read at line 57: ${what}.`;
+	refuses(creatorYaml({ blob: '{<<: {a: 1}, b: 2}' }), at57('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
+	refuses(creatorYaml({ blob: '=' }), at57('it has a bare =, which Archipelago cannot read: put it in quotes'));
+	refuses(creatorYaml({ blob: '[a, <<]' }), at57('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
 	assert.deepStrictEqual(readPlayerYaml(creatorYaml({ blob: '"="', blob2: '\'<<\'' })).passthrough.slice(-2), [['blob', '='], ['blob2', '<<']], 'quoted, both are text');
-	for (const blob of ['! 1', '! "1"', '{! yes: a}']) refuses(creatorYaml({ blob }), at53('it tags a value with a bare !, which the bot does not read: take the ! out'), blob);
+	for (const blob of ['! 1', '! "1"', '{! yes: a}']) refuses(creatorYaml({ blob }), at57('it tags a value with a bare !, which the bot does not read: take the ! out'), blob);
 	for (const blob of ['!!omap [{a: 1}, {b: 2}]', '!!pairs [{a: 1}, {a: 2}]']) {
-		refuses(creatorYaml({ blob }), at53('it uses !!omap or !!pairs, which the bot does not copy: write a mapping or a list instead'), blob);
+		refuses(creatorYaml({ blob }), at57('it uses !!omap or !!pairs, which the bot does not copy: write a mapping or a list instead'), blob);
 	}
-	refuses(creatorYaml({ blob: '!!float 16' }), at53('it uses a !tag the bot does not read'));
+	refuses(creatorYaml({ blob: '!!float 16' }), at57('it uses a !tag the bot does not read'));
 
 	// A float key stays a float, so Python's str() of it after its "+" twin stays 1.0.
 	const { PyFloat } = _internal;
@@ -1302,15 +1313,15 @@ test('keys repeat and meet their "+" twins as Archipelago\'s loader has them: tr
 	assert.throws(() => flowValue(new Map([[String.fromCharCode(92).repeat(500), 1]]), '`x`'), longKey, 'a backslash is written as two');
 	assert.throws(() => flowValue(new Map([[String.fromCodePoint(0x1f600).repeat(500), 1]]), '`x`'), longKey, 'the package counts an emoji as two');
 	assert.throws(() => yamlKey('k'.repeat(1001)), /^Error: The setting name `k+.` is more than 1000 characters as the bot writes it \(an emoji counts as two\)/);
-	refuses(`${creatorYaml()}  "${'k'.repeat(1023)}": 1\n`, 'The file could not be read at line 53: a key runs past 1,024 characters (an emoji counts as two), more than the bot reads.');
+	refuses(`${creatorYaml()}  "${'k'.repeat(1023)}": 1\n`, 'The file could not be read at line 57: a key runs past 1,024 characters (an emoji counts as two), more than the bot reads.');
 
 	// A key that is not text is shown as the file spells it.
 	refuses(creatorYaml({ '2001-01-01': 'x' }), 'The Plex Media settings have `2001-01-01` where a setting name goes.');
 	refuses(creatorYaml({ '.inf': 'x' }), 'The Plex Media settings have `.inf` where a setting name goes.');
-	refuses(`${creatorYaml()}  ? [a, b]\n  : 1\n`, 'The file could not be read at line 53: it uses a list or a mapping as a key, which Archipelago cannot read.');
+	refuses(`${creatorYaml()}  ? [a, b]\n  : 1\n`, 'The file could not be read at line 57: it uses a list or a mapping as a key, which Archipelago cannot read.');
 	refuses(creatorYaml({ list_titles: '{[Alien]: 0, Heat: 1}' }), 'The file could not be read at line 12: it uses a list or a mapping as a key, which Archipelago cannot read.', 'a choice that is never rolled');
 	refuses(creatorYaml({}, { top: ['requires:', '  ? {a: 1}', '  : 1'] }), 'The file could not be read at line 5: it uses a list or a mapping as a key, which Archipelago cannot read.', 'in a part the bot rewrites');
-	refuses(creatorYaml({ anchor: '&k [a]', blob: '{*k : 1}' }), 'The file could not be read at line 54: it uses a list or a mapping as a key, which Archipelago cannot read.', 'an alias of a list');
+	refuses(creatorYaml({ anchor: '&k [a]', blob: '{*k : 1}' }), 'The file could not be read at line 58: it uses a list or a mapping as a key, which Archipelago cannot read.', 'an alias of a list');
 	refuses(creatorYaml({}, { top: ['2001-01-01: x'] }), 'The file has `2001-01-01` at the top, and the bot takes one player per file: name, description, game, requires and Plex Media only.');
 	refuses(creatorYaml().replace('game: Plex Media', 'game: 2001-01-01'), 'The file\'s game is `2001-01-01`, and the bot fills in Plex Media lists only.');
 	refuses(creatorYaml({ blob: '{2001-01-01: a}' }), '`blob` uses a date as a key, which the bot does not copy: put it in quotes.');
@@ -1551,7 +1562,7 @@ test('the plando a file requires stays in the finished file, so Archipelago stil
 	const read = readPlayerYaml(requires('items, bosses'));
 	assert.strictEqual(read.params.plando, 'items, bosses');
 	const lines = renderYaml(listDoc(validateParams(read.params), { createdAt: 1794398400, entries: [] })).split('\n');
-	assert.deepStrictEqual(lines.slice(lines.indexOf('requires:'), lines.indexOf('Plex Media:')),['requires:', '  version: 0.6.8', '  plando: "items, bosses"', '  game:', '    Plex Media: 0.4.0']);
+	assert.deepStrictEqual(lines.slice(lines.indexOf('requires:'), lines.indexOf('Plex Media:')),['requires:', '  version: 0.6.8', '  plando: "items, bosses"', '  game:', '    Plex Media: 0.4.1']);
 	assert.strictEqual(readPlayerYaml(creatorYaml()).params.plando, undefined);
 	assert.strictEqual(readPlayerYaml(requires('\'\'')).params.plando, '', 'an empty text asks for nothing, as in Archipelago');
 	const refuses = (text, message) => assert.throws(() => readPlayerYaml(text), (err) => err.message === message, message);
@@ -1603,10 +1614,10 @@ test('a list the bot wrote belongs to its person while it keeps the slot it was 
 
 test('Archipelago\'s loader refuses an anchor named twice, a list or a mapping as a key and a key left empty without "?", which the package reads anyway', () => {
 	const refuses = (text, message) => assert.throws(() => readPlayerYaml(text), (err) => err.message === message, message);
-	const at53 = (what) => `The file could not be read at line 53: ${what}.`;
-	refuses(creatorYaml({ a: '&x 1', b: '&x 2' }), 'The file could not be read at line 54: it names the anchor `&x` a second time, which Archipelago refuses: rename one.');
-	refuses(creatorYaml({ blob: '{: b}' }), at53('it has a : with no key before it, which Archipelago cannot read: give it a key'));
-	refuses(`${creatorYaml()}  blob:\n    : b\n`, 'The file could not be read at line 54: it has a : with no key before it, which Archipelago cannot read: give it a key.');
+	const at57 = (what) => `The file could not be read at line 57: ${what}.`;
+	refuses(creatorYaml({ a: '&x 1', b: '&x 2' }), 'The file could not be read at line 58: it names the anchor `&x` a second time, which Archipelago refuses: rename one.');
+	refuses(creatorYaml({ blob: '{: b}' }), at57('it has a : with no key before it, which Archipelago cannot read: give it a key'));
+	refuses(`${creatorYaml()}  blob:\n    : b\n`, 'The file could not be read at line 58: it has a : with no key before it, which Archipelago cannot read: give it a key.');
 	const explicit = readPlayerYaml(`${creatorYaml()}  blob:\n    ?\n    : b\n`).passthrough.find(([key]) => key === 'blob')[1];
 	assert.deepStrictEqual(explicit, new Map([[null, 'b']]), 'with a "?" an empty key is null to Archipelago too');
 	for (const text of [`${creatorYaml()}  blob:\n    ?   \n    : b\n`, creatorYaml({ blob: '{?   : b}' }), `${creatorYaml()}  blob:\n    ?${' '.repeat(45)}\n    : b\n`, creatorYaml({ blob: `{?${'\t'.repeat(45)}: b}` })]) {
@@ -1615,13 +1626,13 @@ test('Archipelago\'s loader refuses an anchor named twice, a list or a mapping a
 	assert.strictEqual(readPlayerYaml(creatorYaml({ blob: '{"": b}' })).passthrough.find(([key]) => key === 'blob')[1].get(''), 'b', 'a quoted empty key is text');
 	// Tagged as text, << and = are text to Archipelago; the package merges at a key << anyway.
 	assert.deepStrictEqual(readPlayerYaml(creatorYaml({ blob: '!!str <<', blob2: '!!str =' })).passthrough.slice(-2), [['blob', '<<'], ['blob2', '=']]);
-	refuses(creatorYaml({ blob: '{!!str <<: x}' }), at53('it tags a << key, which the bot does not read: write "<<" in quotes instead'));
-	refuses(creatorYaml({ blob: '{!!merge <<: {a: 1}}' }), at53('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
-	refuses(creatorYaml({ blob: '! <<' }), at53('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
+	refuses(creatorYaml({ blob: '{!!str <<: x}' }), at57('it tags a << key, which the bot does not read: write "<<" in quotes instead'));
+	refuses(creatorYaml({ blob: '{!!merge <<: {a: 1}}' }), at57('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
+	refuses(creatorYaml({ blob: '! <<' }), at57('it uses a << merge, which Archipelago cannot read: write the keys out instead'));
 	// In octal and in minutes and seconds, an int key is the number Python's str() writes.
-	refuses(creatorYaml({ blob: '{"+8": a, 010: b}' }), at53('it gives both `+8` and `010`, which Archipelago refuses together'));
-	refuses(creatorYaml({ blob: '{"+90": a, 1:30: b}' }), at53('it gives both `+90` and `1:30`, which Archipelago refuses together'));
-	refuses(creatorYaml({ blob: '{"+2001-01-31": a, 2001-01-31: b}' }), at53('it gives both `+2001-01-31` and `2001-01-31`, which Archipelago refuses together'));
+	refuses(creatorYaml({ blob: '{"+8": a, 010: b}' }), at57('it gives both `+8` and `010`, which Archipelago refuses together'));
+	refuses(creatorYaml({ blob: '{"+90": a, 1:30: b}' }), at57('it gives both `+90` and `1:30`, which Archipelago refuses together'));
+	refuses(creatorYaml({ blob: '{"+2001-01-31": a, 2001-01-31: b}' }), at57('it gives both `+2001-01-31` and `2001-01-31`, which Archipelago refuses together'));
 });
 
 test('a quote or a bracket left open is named at the line it opens, and an indented quote\'s next line is said to be the cause too', () => {
@@ -1630,13 +1641,13 @@ test('a quote or a bracket left open is named at the line it opens, and an inden
 	refuses(creatorYaml({ list_titles: '"Alien; Aliens' }), `The file could not be read at line 12: ${open}.`);
 	refuses(creatorYaml({ list_titles: '\'Alien; Aliens' }), `The file could not be read at line 12: ${open}.`);
 	refuses(creatorYaml({ list_titles: '"Alien;\nAliens"' }), `The file could not be read at line 12: ${open}.`);
-	refuses(`${creatorYaml()}  blob: {\n    "Sword": 1,\n    "Bow: 1\n  }\n`, `The file could not be read at line 55: ${open}.`);
+	refuses(`${creatorYaml()}  blob: {\n    "Sword": 1,\n    "Bow: 1\n  }\n`, `The file could not be read at line 59: ${open}.`);
 	// A bracket left open inside the file's mappings is noticed at the next line not indented past its key.
-	refuses(creatorYaml({ local_items: '[Sword, Bow' }), `The file could not be read at line 46: ${open}.`);
-	refuses(creatorYaml({ start_inventory: '{Sword: 1' }), `The file could not be read at line 48: ${open}.`);
-	refuses(creatorYaml({ exclude_locations: '[\n      "Cave",\n      "Tower"' }), `The file could not be read at line 51: ${open}.`);
-	refuses(creatorYaml({ start_hints: '[[a, b], [c' }), `The file could not be read at line 49: ${open}.`);
-	refuses(creatorYaml({ start_hints: '[\n      [a, b],\n      [c' }), `The file could not be read at line 49: ${open}.`, 'the outermost bracket left open');
+	refuses(creatorYaml({ local_items: '[Sword, Bow' }), `The file could not be read at line 50: ${open}.`);
+	refuses(creatorYaml({ start_inventory: '{Sword: 1' }), `The file could not be read at line 52: ${open}.`);
+	refuses(creatorYaml({ exclude_locations: '[\n      "Cave",\n      "Tower"' }), `The file could not be read at line 55: ${open}.`);
+	refuses(creatorYaml({ start_hints: '[[a, b], [c' }), `The file could not be read at line 53: ${open}.`);
+	refuses(creatorYaml({ start_hints: '[\n      [a, b],\n      [c' }), `The file could not be read at line 53: ${open}.`, 'the outermost bracket left open');
 });
 
 test('a file of millions of lines is refused or read about as fast as the fullest list the bot writes', () => {
@@ -1679,7 +1690,7 @@ test('a file of millions of lines is refused or read about as fast as the fulles
 		assert.ok(Math.min(ms, time(text)[0]) < realMs * 3 + 50, `${what}: ${Math.round(ms)} ms, the list the bot wrote ${Math.round(realMs)} ms`);
 	}
 	const crOnly = creatorYaml({ notes: '"a\u0001b"' }).replace(/\n/g, '\r');
-	assert.throws(() => readPlayerYaml(crOnly), (err) => /^The file could not be read at line 53: /.test(err.message), 'a lone CR counts as a line');
+	assert.throws(() => readPlayerYaml(crOnly), (err) => /^The file could not be read at line 57: /.test(err.message), 'a lone CR counts as a line');
 });
 
 test('a list the bot built before it saved its list settings is refused until the command says what to pick, and keeps its label', () => {
@@ -1687,7 +1698,7 @@ test('a list the bot built before it saved its list settings is refused until th
 	const movie = (rk) => ({ k: 'movie', id: `rk:${rk}`, rk, t: `Film ${rk}`, y: 2000, d: 6000000 });
 	// The layout of a 0.1.0 list: the game options, list_info and the entries, and no list settings.
 	const old = (label) => renderYaml({ name: 'Zack', label, createdAt: 1794398400, options: { goal_percent: 60 }, entries: [movie(1), movie(2), movie(3)] })
-		.replace(/^ {2}(?:list_(?!info)|songs_per_unlock:).*\n/gm, '').replace(`${contracts.GAME}: ${contracts.WORLD_VERSION}`, `${contracts.GAME}: 0.1.0`);
+		.replace(/^ {2}(?:list_(?!info)|songs_per_unlock:|book_).*\n/gm, '').replace(`${contracts.GAME}: ${contracts.WORLD_VERSION}`, `${contracts.GAME}: 0.1.0`);
 	const text = old('Album club');
 	assert.ok(!/^ {2}list_(?!info)/m.test(text) && /^ {2}list_info: .*"label":"Album club"/m.test(text) && /^ {4}- /m.test(text), text);
 	const noInfo = text.replace(/^ {2}list_info: .*\n/m, '');
@@ -1704,7 +1715,7 @@ test('a list the bot built before it saved its list settings is refused until th
 
 	const music = readPlayerYaml(text, { preset: 'music' });
 	assert.deepStrictEqual(music.params, {
-		name: 'Zack', preset: 'music', unwatched: true, maxEpisodes: 24, label: 'Album club', startingUnlocks: 3, goalPercent: 60, tvUnlock: 'episodes',
+		name: 'Zack', preset: 'music', unwatched: true, maxEpisodes: 24, booksPerSeries: 3, label: 'Album club', startingUnlocks: 3, goalPercent: 60, tvUnlock: 'episodes',
 		episodesPerUnlock: 3, lockedWatches: 'bank', checkpointItems: 'filler_only', strict: false, timeMovies: 15, timeEpisodes: 10, timeAlbums: 0, timeBooks: 30,
 		wildTickets: 2, ...ITEM_PARAMS, songsPerUnlock: 0, passthrough: [],
 	});
@@ -1807,6 +1818,7 @@ test('validateParams takes preset none, refuses a list that picks nothing, and r
 	const DEFAULTS = {
 		list_preset: 'movies', list_movies: 'preset', list_shows: 'preset', list_albums: 'preset', list_books: 'preset',
 		list_titles: '', list_playlist: '', list_collection: '', list_genre: '', list_years: '', list_unwatched: true, list_max_episodes: 24, list_label: '',
+		list_books_per_series: 3,
 	};
 	assert.deepStrictEqual(list({}), DEFAULTS);
 	assert.deepStrictEqual(list({
@@ -1870,6 +1882,9 @@ test('renderYaml writes the list settings it is given, then the copied settings 
 		'  intermission_weight: 1',
 		'  slow_motion_weight: 1',
 		'  songs_per_unlock: 0',
+		'  book_series_order: false',
+		'  book_progress: false',
+		'  book_progress_stages: 10',
 		'  list_preset: none',
 		'  list_movies: 3',
 		'  list_shows: preset',
@@ -1883,6 +1898,7 @@ test('renderYaml writes the list settings it is given, then the copied settings 
 		'  list_unwatched: false',
 		'  list_max_episodes: 24',
 		'  list_label: "Mine"',
+		'  list_books_per_series: 3',
 		'  progression_balancing: 50',
 		'  accessibility: "full"',
 		'  start_inventory: {"Wild Ticket": 2}',
@@ -2242,4 +2258,444 @@ test('a choice\'s number is its place in the table, as apworld/plex_media/option
 		assert.deepStrictEqual(numbers[classOf[key]], Object.fromEntries(spec.values.map((value, i) => [value, i])), key);
 		assert.deepStrictEqual(spec.values.map((value, i) => readPlayerYaml(creatorYaml({ [key]: String(i), list_titles: '\'Heat\'' })).params[param[key]]), spec.values, key);
 	}
+});
+
+// ---- world 0.4.1: audiobook series order (8.15) and audiobooks in stages (8.16) ------------------
+
+function seriesWork(n, id, title, author, series, sequence, minutes, kind = 'book') {
+	const part = {
+		ordinal: 1, albumRatingKey: '7100', trackRatingKey: String(71000 + n), title: 'Part 1', durationMs: minutes * 60000,
+		partKey: `/library/parts/${81000 + n}/1700000000/p1.mp3`,
+	};
+	return { id, kind, title, author, series, sequence, aliases: [], genres: ['Fantasy'], parts: [part] };
+}
+
+// The catalog keeps each narration as a work of its own, so Ash and Iron is the second Ember Saga
+// book twice; the reader's bookmarks have the first book finished and the second narration of the
+// second in progress, so the first by work id is the one the builder must pass over. Paper Boats is
+// finished whole, and The Long Count's numbers are out of range (12,000, and 0.0000005, which
+// JSON.stringify writes as 5e-7, text to PyYAML). A podcast carries its host as its series.
+const SERIES_WORKS = Object.freeze([
+	seriesWork(1, 'rowan-vale/ember-rising', 'Ember Rising', 'Rowan Vale', 'The Ember Saga', 1, 60),
+	seriesWork(2, 'rowan-vale/ash-and-iron', 'Ash and Iron', 'Rowan Vale', 'The Ember Saga', 2, 70),
+	seriesWork(3, 'rowan-vale/ash-and-iron-2', 'Ash and Iron', 'Rowan Vale', 'The Ember Saga', 2, 75),
+	seriesWork(4, 'rowan-vale/cinder-crown', 'Cinder Crown', 'Rowan Vale', 'The Ember Saga', 3, 80),
+	seriesWork(5, 'rowan-vale/smoke-road', 'Smoke Road', 'Rowan Vale', 'The Ember Saga', 4, 85),
+	seriesWork(6, 'rowan-vale/last-flame', 'The Last Flame', 'Rowan Vale', 'The Ember Saga', 5, 90),
+	seriesWork(7, 'rowan-vale/ember-tales', 'Ember Tales', 'Rowan Vale', 'The Ember Saga', null, 40),
+	seriesWork(8, 'mara-lin/high-tide', 'High Tide', 'Mara Lin', 'The Tide Duology', 1, 50),
+	seriesWork(9, 'mara-lin/low-tide', 'Low Tide', 'Mara Lin', 'The Tide Duology', 2, 55),
+	seriesWork(10, 'mara-lin/slack-water', 'Slack Water', 'Mara Lin', 'The Tide Duology', null, 30),
+	seriesWork(11, 'pip-moss/paper-boats', 'Paper Boats', 'Pip Moss', 'Paper Boats', 1, 45),
+	seriesWork(12, 'pip-moss/paper-kites', 'Paper Kites', 'Pip Moss', 'Paper Boats', 2, 45),
+	seriesWork(13, 'ivo-marsh/far-count', 'Far Count', 'Ivo Marsh', 'The Long Count', 12000, 65),
+	seriesWork(14, 'ivo-marsh/near-count', 'Near Count', 'Ivo Marsh', 'The Long Count', 0.0000005, 65),
+	seriesWork(15, 'host-two/ember-talk', 'Ember Talk', 'Host Two', 'Host Two', 3, 50, 'podcast'),
+	seriesWork(16, 'nell-ward/quiet-harbor', 'Quiet Harbor', 'Nell Ward', null, null, 95),
+	seriesWork(17, 'nell-ward/north-light', 'North Light', 'Nell Ward', null, null, 100),
+]);
+
+/** The catalog of SERIES_WORKS, or of the works whose ids are given. */
+function seriesCatalog(ids = null) {
+	const works = ids ? SERIES_WORKS.filter((w) => ids.includes(w.id)) : [...SERIES_WORKS];
+	return {
+		works: () => works,
+		work: (id) => works.find((w) => w.id === id) || null,
+		findWorks: (text) => works.filter((w) => w.title.toLowerCase().includes(String(text).toLowerCase())),
+	};
+}
+
+/** Reader 42's bookmarks, and reader 43's, who has finished the third Ember Saga book as well. */
+function seriesBookmarks() {
+	const marks = {
+		42: [
+			{ workId: 'rowan-vale/ember-rising', finished: true },
+			{ workId: 'rowan-vale/ash-and-iron-2', finished: false },
+			{ workId: 'pip-moss/paper-boats', finished: true },
+			{ workId: 'pip-moss/paper-kites', finished: true },
+		],
+		43: [
+			{ workId: 'rowan-vale/ember-rising', finished: true },
+			{ workId: 'rowan-vale/ash-and-iron-2', finished: false },
+			{ workId: 'rowan-vale/cinder-crown', finished: true },
+		],
+	};
+	return { forUser: (userId) => marks[String(userId)] || [] };
+}
+
+function seriesSetup({ ids = null, seed = 7 } = {}) {
+	const lib = buildLibrary({});
+	const plex = createFakePlex(lib);
+	const pms = createPms({ loadConfig: () => ({ hostname: 'localhost', port: '32400', https: false, token: TOKEN, homeOwnerToken: '' }), fetchImpl: plex.fetch });
+	const builder = createBuilder({
+		pms, catalogStore: seriesCatalog(ids), longForm: fakeLongForm(lib), bookmarks: seriesBookmarks(), now: () => NOW_MS, random: seeded(seed),
+	});
+	return { lib, plex, builder };
+}
+
+test('series: names an audiobook series, with no year or season read after it; a title that begins with Series: reads as one', () => {
+	const { parseTitle } = _internal;
+	assert.deepStrictEqual(parseTitle('series: The Ember Saga'), { query: 'series: The Ember Saga', text: 'The Ember Saga', kind: 'series', seasons: null, year: null });
+	assert.deepStrictEqual(parseTitle('SERIES :Dune (1965)'), { query: 'SERIES :Dune (1965)', text: 'Dune (1965)', kind: 'series', seasons: null, year: null });
+	assert.deepStrictEqual(parseTitle('series: Lost S1-2'), { query: 'series: Lost S1-2', text: 'Lost S1-2', kind: 'series', seasons: null, year: null });
+	assert.strictEqual(parseTitle('Series: of Unfortunate Events').kind, 'series');
+	assert.deepStrictEqual([parseTitle('book: Series: of Unfortunate Events').kind, parseTitle('book: Series: of Unfortunate Events').text], ['book', 'Series: of Unfortunate Events'],
+		'such a title takes another prefix in front, as one that begins with Book: does');
+	assert.throws(() => parseTitle('series:'), /^Error: titles: `series:` names no title\.$/);
+});
+
+// The catalog's own search is the fallback for book: and for names without a prefix; a series named
+// by one of its books' titles is no series, and taking that book as a near match would list it.
+test('series: never takes a book of that title, through the catalog\'s own search either', async () => {
+	const { builder } = seriesSetup();
+	const out = await builder.build({ name: 'Reader', discordUserId: '42', unwatched: false, titles: 'series: Ember Rising; book: Quiet Harbor' });
+	assert.deepStrictEqual(entriesOf(out.yaml).map((e) => e.w), ['nell-ward/quiet-harbor']);
+	assert.deepStrictEqual(out.summary.misses.map((m) => m.query), ['series: Ember Rising']);
+	assert.ok(!out.summary.warnings.some((w) => /Nearest matches taken/.test(w)), out.summary.warnings.join(' | '));
+});
+
+test('world 0.4.1: with Book Progress the reply\'s start part names the audiobooks open to stage 1, and its items line the Book Progress first', () => {
+	const base = { entries: 6, counts: { movie: 3, book: 3 }, locations: 40, hours: 12, hoursToGoal: 9.6, startOpen: 2, goalCount: 4, warnings: [], misses: [] };
+	const lines = (over) => summaryLines({ ...base, ...over }, 'Zack');
+	assert.strictEqual(lines({ startBooks: 3, stages: 4, bookProgress: 3 })[1], 'Starts with 2 open, and 3 audiobooks to stage 1 of 4; goal: finish 4 of 6 (about 9.6 h).');
+	assert.strictEqual(lines({ startOpen: 0, startBooks: 1, stages: 2, bookProgress: 1 })[1], 'Starts with 1 audiobook open to stage 1 of 2; goal: finish 4 of 6 (about 9.6 h).');
+	assert.strictEqual(lines({ startBooks: 0, stages: 0, bookProgress: 0 })[1], 'Starts with 2 open; goal: finish 4 of 6 (about 9.6 h).', 'no stages, as with Book Progress off');
+	assert.strictEqual(lines({})[1], 'Starts with 2 open; goal: finish 4 of 6 (about 9.6 h).', 'a summary that does not count them');
+	assert.strictEqual(lines({ bookProgress: 9, fastForwards: 2, remoteControls: 1, snacks: 24 })[2], 'Items: 9 Book Progress, 2 Fast Forwards, 1 Remote Control, 24 snacks.');
+	assert.strictEqual(lines({ bookProgress: 1 })[2], 'Items: 1 Book Progress.');
+	assert.strictEqual(lines({ bookProgress: 0, snacks: 3 })[2], 'Items: 3 snacks.');
+});
+
+test('world 0.4.1: the file\'s second line starts as the reply does, and the room, displaced and nearly-all-open warnings read the plan\'s numbers', () => {
+	const { startPart, roomWarning, displacedWarning, startsOpenWarning } = _internal;
+	assert.strictEqual(`starts with ${startPart(2, 3, 4)}`, 'starts with 2 open, and 3 audiobooks to stage 1 of 4');
+	assert.strictEqual(`starts with ${startPart(0, 1, 10)}`, 'starts with 1 audiobook open to stage 1 of 10');
+	assert.strictEqual(`starts with ${startPart(5, 0, 0)}`, 'starts with 5 open');
+	assert.strictEqual(`starts with ${startPart(5, undefined, undefined)}`, 'starts with 5 open', 'a plan without stages');
+	assert.strictEqual(roomWarning(3, 10), 'The list has room for 3 Book Progress, so its audiobooks open in 4 stages, fewer than the 10 asked for.');
+	assert.strictEqual(roomWarning(1, 20), 'The list has room for 1 Book Progress, so its audiobooks open in 2 stages, fewer than the 20 asked for.');
+	assert.strictEqual(roomWarning(0, 10), 'The list has no room for a Book Progress, so its audiobooks open whole as they unlock, as with Book Progress off.');
+	assert.strictEqual(displacedWarning(2), 'Book Progress takes the place of 2 of the Wild Tickets, Fast Forwards and Remote Controls the file asks for.');
+	assert.strictEqual(displacedWarning(1), 'Book Progress takes the place of 1 of the Wild Tickets, Fast Forwards and Remote Controls the file asks for.');
+	assert.strictEqual(startsOpenWarning(0), 'Almost everything starts open: fewer than 2 unlocks are left for the multiworld to find.');
+	assert.strictEqual(startsOpenWarning(2), 'Almost everything starts open: fewer than 2 unlocks and Book Progress items are left for the multiworld to find.');
+});
+
+const EMBER_NUMBERED = Object.freeze(SERIES_WORKS.filter((w) => w.series === 'The Ember Saga' && w.sequence !== null).map((w) => w.id));
+const TIDE = Object.freeze(SERIES_WORKS.filter((w) => w.series === 'The Tide Duology').map((w) => w.id));
+
+test('world 0.4.1: an audiobook entry carries its series and number after au, the series alone for a book with no number in range, a podcast neither', async () => {
+	const { builder } = seriesSetup();
+	const out = await builder.build({
+		name: 'Reader', discordUserId: '42', unwatched: false,
+		titles: 'book: Cinder Crown; book: Ember Tales; book: Far Count; book: Near Count; book: Ember Talk; book: Quiet Harbor',
+	});
+	const lines = out.yaml.split('\n').filter((l) => l.startsWith('    - '));
+	assert.deepStrictEqual(lines, [
+		'    - {"k":"book","id":"book:rowan-vale/cinder-crown","w":"rowan-vale/cinder-crown","t":"Cinder Crown","au":"Rowan Vale","se":"The Ember Saga","sq":3,"d":4800000,"pa":[[71004,81004,4800000]]}',
+		'    - {"k":"book","id":"book:rowan-vale/ember-tales","w":"rowan-vale/ember-tales","t":"Ember Tales","au":"Rowan Vale","se":"The Ember Saga","d":2400000,"pa":[[71007,81007,2400000]]}',
+		'    - {"k":"book","id":"book:ivo-marsh/far-count","w":"ivo-marsh/far-count","t":"Far Count","au":"Ivo Marsh","se":"The Long Count","d":3900000,"pa":[[71013,81013,3900000]]}',
+		'    - {"k":"book","id":"book:ivo-marsh/near-count","w":"ivo-marsh/near-count","t":"Near Count","au":"Ivo Marsh","se":"The Long Count","d":3900000,"pa":[[71014,81014,3900000]]}',
+		'    - {"k":"book","id":"book:host-two/ember-talk","w":"host-two/ember-talk","t":"Ember Talk","au":"Host Two","d":3000000,"pa":[[71015,81015,3000000]]}',
+		'    - {"k":"book","id":"book:nell-ward/quiet-harbor","w":"nell-ward/quiet-harbor","t":"Quiet Harbor","au":"Nell Ward","d":5700000,"pa":[[71016,81016,5700000]]}',
+	]);
+	entriesOf(out.yaml);
+	// With the option off too, so a list a hand edit, a roll or a trigger turns on still plans its series.
+	assert.match(out.yaml, /\n {2}book_series_order: false\n/);
+	const plain = await seriesSetup().builder.build({ name: 'Reader', discordUserId: '42', unwatched: false, titles: 'book: Cinder Crown', bookSeriesOrder: 'true' });
+	assert.ok(plain.yaml.includes('"se":"The Ember Saga","sq":3,'));
+});
+
+test('world 0.4.1: with Book Series Order a random audiobook pick is a run of a series in order from the first unfinished number, one narration a number, List: Books per Series long', async () => {
+	const run = async (over) => entriesOf((await seriesSetup({ ids: EMBER_NUMBERED }).builder.build({
+		name: 'Reader', discordUserId: '42', preset: 'none', books: 1, bookSeriesOrder: 'true', ...over,
+	})).yaml).map((e) => e.w);
+	assert.deepStrictEqual(await run({}), ['rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road'],
+		'from the second number, in the narration in progress, three at the default');
+	assert.deepStrictEqual(await run({ discordUserId: '43' }), ['rowan-vale/ash-and-iron-2', 'rowan-vale/smoke-road', 'rowan-vale/last-flame'],
+		'a number finished after the first unfinished one is left out');
+	assert.deepStrictEqual(await run({ unwatched: false }), ['rowan-vale/ember-rising', 'rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown'],
+		'unwatched off: from the lowest number');
+	assert.deepStrictEqual(await run({ discordUserId: '44' }), ['rowan-vale/ember-rising', 'rowan-vale/ash-and-iron', 'rowan-vale/cinder-crown'],
+		'no narration in progress: the first by work id');
+	assert.deepStrictEqual(await run({ booksPerSeries: '5' }), ['rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road', 'rowan-vale/last-flame']);
+	assert.deepStrictEqual(await run({ booksPerSeries: '1' }), ['rowan-vale/ash-and-iron-2']);
+	assert.deepStrictEqual((await run({ bookSeriesOrder: 'false', books: 9 })).sort(), EMBER_NUMBERED.filter((id) => id !== 'rowan-vale/ember-rising').sort(),
+		'with the option off, one book a pick as before, both narrations among them');
+});
+
+test('world 0.4.1: with Book Series Order List: Audiobooks counts picks, a series once, and says so when too few fit', async () => {
+	const build = (ids, over) => seriesSetup({ ids }).builder.build({ name: 'Reader', discordUserId: '42', preset: 'none', bookSeriesOrder: 'true', ...over });
+	const two = await build([...EMBER_NUMBERED, 'mara-lin/high-tide', 'mara-lin/low-tide'], { books: 2 });
+	assert.deepStrictEqual(entriesOf(two.yaml).map((e) => e.w).sort(),
+		['mara-lin/high-tide', 'mara-lin/low-tide', 'rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road'], 'two picks, each a run');
+	const few = await build([...EMBER_NUMBERED, 'nell-ward/quiet-harbor'], { books: 5 });
+	assert.ok(few.summary.warnings.includes('Only 2 of 5 audiobooks or series fit the filters.'), few.summary.warnings.join(' | '));
+	const off = await build([...EMBER_NUMBERED, 'nell-ward/quiet-harbor'], { books: 9, bookSeriesOrder: 'false' });
+	assert.ok(off.summary.warnings.includes('Only 6 of 9 books fit the filters.'), off.summary.warnings.join(' | '));
+	const held = await build(EMBER_NUMBERED, { books: 2, titles: 'book: Cinder Crown' });
+	assert.deepStrictEqual(entriesOf(held.yaml).map((e) => e.w), ['rowan-vale/cinder-crown'], 'a series the list holds a numbered book of is not drawn again');
+	assert.ok(held.summary.warnings.includes('Only 1 of 2 audiobooks or series fit the filters.'), held.summary.warnings.join(' | '));
+});
+
+test('world 0.4.1: series: puts every number of a series on the list in order, one narration each, then its books with no number', async () => {
+	const titles = async (text, over = {}) => {
+		const out = await seriesSetup().builder.build({ name: 'Reader', discordUserId: '42', titles: text, ...over });
+		return { ids: entriesOf(out.yaml).map((e) => e.w), out };
+	};
+	const whole = await titles('series: The Ember Saga', { bookSeriesOrder: 'true' });
+	assert.deepStrictEqual(whole.ids, ['rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road', 'rowan-vale/last-flame', 'rowan-vale/ember-tales'],
+		'from the first unfinished number, no cap, the book with no number last');
+	assert.deepStrictEqual(whole.out.summary.misses, []);
+	assert.deepStrictEqual((await titles('series: The Ember Saga', { bookSeriesOrder: 'false' })).ids, whole.ids, 'the same books in the same order with the option off');
+	assert.deepStrictEqual((await titles('series: The Ember Saga', { unwatched: false })).ids,
+		['rowan-vale/ember-rising', 'rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road', 'rowan-vale/last-flame', 'rowan-vale/ember-tales']);
+	assert.deepStrictEqual((await titles('book: Ash and Iron; series: The Ember Saga')).ids,
+		['rowan-vale/ash-and-iron', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road', 'rowan-vale/last-flame', 'rowan-vale/ember-tales'],
+		'a number the list holds, in either narration, is not added again');
+	assert.deepStrictEqual((await titles('series: The Ember Saga; book: Ash and Iron')).ids,
+		['rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown', 'rowan-vale/smoke-road', 'rowan-vale/last-flame', 'rowan-vale/ember-tales', 'rowan-vale/ash-and-iron'],
+		'a book: piece after it keeps the dedup by entry, so it can add the other narration');
+	const twice = await titles('series: The Tide Duology; series: The Tide Duology');
+	assert.deepStrictEqual(twice.ids, ['mara-lin/high-tide', 'mara-lin/low-tide', 'mara-lin/slack-water']);
+	assert.deepStrictEqual([twice.out.summary.misses, twice.out.summary.warnings.filter((w) => /Tide/.test(w))], [[], []], 'a series with nothing to add says nothing');
+});
+
+test('world 0.4.1: series: finished whole is left out with a warning; a miss, a near name and a name without the prefix read as for any title', async () => {
+	const build = (text) => seriesSetup().builder.build({ name: 'Reader', discordUserId: '42', titles: `${text}; book: Quiet Harbor` });
+	const done = await build('series: Paper Boats');
+	assert.deepStrictEqual(entriesOf(done.yaml).map((e) => e.w), ['nell-ward/quiet-harbor']);
+	assert.ok(done.summary.warnings.includes('Paper Boats: every book of it is finished, so it was left out. To keep it, turn unwatched off.'), done.summary.warnings.join(' | '));
+	assert.deepStrictEqual(done.summary.misses, []);
+	const miss = await build('series: Ember Rising');
+	assert.deepStrictEqual(miss.summary.misses, [{ query: 'series: Ember Rising', didYouMean: ['the series The Ember Saga by Rowan Vale'] }]);
+	const near = await build('series: Ember');
+	assert.deepStrictEqual(entriesOf(near.yaml).map((e) => e.w).slice(0, 2), ['rowan-vale/ash-and-iron-2', 'rowan-vale/cinder-crown']);
+	assert.ok(near.summary.warnings.includes('Nearest matches taken: "Ember" as the series The Ember Saga by Rowan Vale.'), near.summary.warnings.join(' | '));
+	const bare = await build('The Ember Saga');
+	assert.deepStrictEqual(entriesOf(bare.yaml).map((e) => e.w), ['nell-ward/quiet-harbor'], 'a name without series: never matches a series');
+	assert.deepStrictEqual(bare.summary.misses.map((m) => m.query), ['The Ember Saga']);
+});
+
+test('world 0.4.1: a named series counts toward List: Audiobooks as one for its numbers and one for each book with no number', async () => {
+	const build = (over) => seriesSetup({ ids: [...TIDE, 'nell-ward/quiet-harbor', 'nell-ward/north-light'] }).builder.build({
+		name: 'Reader', discordUserId: '42', preset: 'none', titles: 'series: The Tide Duology', books: 3, ...over,
+	});
+	const on = entriesOf((await build({ bookSeriesOrder: 'true' })).yaml).map((e) => e.w);
+	assert.deepStrictEqual(on.slice(0, 3), ['mara-lin/high-tide', 'mara-lin/low-tide', 'mara-lin/slack-water']);
+	assert.strictEqual(on.length, 4, `exactly one random pick: ${on.join(', ')}`);
+	assert.deepStrictEqual(entriesOf((await build({})).yaml).map((e) => e.w), on.slice(0, 3), 'with the option off its three books fill the three');
+});
+
+// The first number in two narrations listed against work id order, a second book of another genre, a
+// third whose lowest work id has no running time, and two books with no number listed against title
+// order. Reader 45 finished one narration of the first number and is partway through the other;
+// reader 46 has no bookmarks.
+const ISLES = Object.freeze([
+	seriesWork(31, 'ada-rook/isle-one-b', 'Isle One', 'Ada Rook', 'The Glass Isles', 1, 60),
+	seriesWork(32, 'ada-rook/isle-one-a', 'Isle One', 'Ada Rook', 'The Glass Isles', 1, 60),
+	{ ...seriesWork(33, 'ada-rook/isle-two', 'Isle Two', 'Ada Rook', 'The Glass Isles', 2, 60), genres: ['Horror'] },
+	seriesWork(34, 'ada-rook/isle-three-1', 'Isle Three', 'Ada Rook', 'The Glass Isles', 3, 60),
+	seriesWork(37, 'ada-rook/isle-three-0', 'Isle Three', 'Ada Rook', 'The Glass Isles', 3, 0),
+	seriesWork(35, 'ada-rook/a-zephyr', 'Zephyr Tales', 'Ada Rook', 'The Glass Isles', null, 30),
+	seriesWork(36, 'ada-rook/z-amber', 'Amber Tales', 'Ada Rook', 'The Glass Isles', null, 30),
+]);
+
+test('world 0.4.1: a number in two narrations takes the one in progress, else the lowest work id, and either finished counts it finished; books with no number go by title; a run keeps to the genre', async () => {
+	const build = (over, works = ISLES) => {
+		const lib = buildLibrary({});
+		const plex = createFakePlex(lib);
+		const pms = createPms({ loadConfig: () => ({ hostname: 'localhost', port: '32400', https: false, token: TOKEN, homeOwnerToken: '' }), fetchImpl: plex.fetch });
+		const catalogStore = { works: () => works, work: (id) => works.find((w) => w.id === id) || null };
+		const marks = [{ workId: 'ada-rook/isle-one-a', finished: true }, { workId: 'ada-rook/isle-one-b', finished: false }];
+		const bookmarks = { forUser: (userId) => (String(userId) === '45' ? marks : []) };
+		return createBuilder({ pms, catalogStore, longForm: fakeLongForm(lib), bookmarks, now: () => NOW_MS, random: seeded(7) }).build({ name: 'Reader', ...over });
+	};
+	const ids = async (over, works) => entriesOf((await build(over, works)).yaml).map((e) => e.w);
+	const rest = ['ada-rook/isle-two', 'ada-rook/isle-three-1', 'ada-rook/z-amber', 'ada-rook/a-zephyr'];
+	assert.deepStrictEqual(await ids({ discordUserId: '46', titles: 'series: The Glass Isles' }), ['ada-rook/isle-one-a', ...rest],
+		'no narration in progress: the lowest work id with a running time, whatever the catalog order; then Amber Tales before Zephyr Tales');
+	assert.deepStrictEqual(await ids({ discordUserId: '45', unwatched: false, titles: 'series: The Glass Isles' }), ['ada-rook/isle-one-b', ...rest],
+		'the narration in progress, never the finished one');
+	assert.deepStrictEqual(await ids({ discordUserId: '45', titles: 'series: The Glass Isles' }), rest, 'one narration finished counts the number finished');
+	const numbered = ISLES.filter((w) => w.sequence !== null);
+	assert.deepStrictEqual(await ids({ discordUserId: '46', preset: 'none', books: 1, bookSeriesOrder: 'true', genre: 'Fantasy' }, numbered),
+		['ada-rook/isle-one-a', 'ada-rook/isle-three-1'], 'a book of the series outside the genre leaves the run');
+	const named = await build({ discordUserId: '46', titles: 'series: Ada Rook The Glass Isles' });
+	assert.deepStrictEqual([named.summary.misses, named.summary.warnings.filter((w) => /Nearest/.test(w))], [[], []], 'the author and the series name it exactly');
+});
+
+test('world 0.4.1: the reply names each audiobook series after the playlists, the two sharing five lines and one count line', () => {
+	const { summaryHead } = require('../helpers/apMediaYaml.js');
+	const base = { entries: 9, counts: { book: 9 }, locations: 30, hours: 9, hoursToGoal: 7.2, startOpen: 3, goalCount: 7, warnings: [], misses: [] };
+	const head = (over) => summaryHead({ ...base, ...over });
+	const ember = { title: 'The Ember Saga', books: 4, from: 2, loose: 1 };
+	assert.strictEqual(head({ series: [ember] })[1], '`The Ember Saga`: 4 books in series order from Book 2, one per unlock; 1 more with no number opens on its own.');
+	assert.strictEqual(head({ series: [{ ...ember, loose: 3 }] })[1], '`The Ember Saga`: 4 books in series order from Book 2, one per unlock; 3 more with no number open on their own.');
+	assert.strictEqual(head({ series: [{ title: 'Tide', books: 1, from: 0.5, loose: 0 }] })[1], '`Tide`: 1 book in series order from Book 0.5, one per unlock.');
+	assert.strictEqual(head({ series: [] }).length, 3, 'no series, no line');
+	const cut = (n) => ({ title: `Mix ${n}`, parts: 2, songs: 3, tracks: 6 });
+	const many = (n, make) => Array.from({ length: n }, (_, i) => make(i + 1));
+	const named = (n) => ({ ...ember, title: `Saga ${n}` });
+	assert.deepStrictEqual(head({ playlists: many(4, cut), series: many(2, named) }).slice(1, -2),
+		['`Mix 1` opens 3 songs per unlock, in 2 parts.', '`Mix 2` opens 3 songs per unlock, in 2 parts.', '`Mix 3` opens 3 songs per unlock, in 2 parts.',
+			'`Mix 4` opens 3 songs per unlock, in 2 parts.', '`Saga 1`: 4 books in series order from Book 2, one per unlock; 1 more with no number opens on its own.',
+			'And 1 more series.'], 'playlists first, five lines between them');
+	assert.strictEqual(head({ playlists: many(6, cut), series: many(1, named) }).slice(-3)[0], 'And 1 more playlist and 1 more series.');
+	assert.strictEqual(head({ series: many(7, named) }).slice(-3)[0], 'And 2 more series.');
+	assert.strictEqual(head({ playlists: many(7, cut) }).slice(-3)[0], 'And 2 more playlists.');
+	assert.strictEqual(head({ playlists: many(5, cut), series: many(3, named) }).length, 9, 'no more lines than five playlists and a count');
+	const long = head({ series: [{ title: 'S'.repeat(100), books: 12, from: 2.5, loose: 3 }] })[1];
+	assert.ok(long.startsWith(`\`${'S'.repeat(59)}${String.fromCharCode(0x2026)}\`: `) && long.length <= 160, `the name cut at 60: ${long.length}: ${long}`);
+});
+
+test('world 0.4.1: the summary holds a row for each series unit, only while Book Series Order plans them', async () => {
+	const build = (over) => seriesSetup().builder.build({ name: 'Reader', discordUserId: '42', titles: 'series: The Ember Saga; series: The Tide Duology', ...over });
+	const on = await build({ bookSeriesOrder: 'true' });
+	assert.deepStrictEqual(on.summary.series, [
+		{ title: 'The Ember Saga', books: 4, from: 2, loose: 1 },
+		{ title: 'The Tide Duology', books: 2, from: 1, loose: 1 },
+	]);
+	assert.strictEqual(summaryLines(on.summary, 'Reader')[1], '`The Ember Saga`: 4 books in series order from Book 2, one per unlock; 1 more with no number opens on its own.');
+	assert.deepStrictEqual((await build({})).summary.series, [], 'with the option off every book is its own unlock');
+	const third = await build({ bookSeriesOrder: 'true', titles: 'book: Cinder Crown; series: The Ember Saga' });
+	assert.deepStrictEqual(third.summary.series, [{ title: 'The Ember Saga', books: 4, from: 2, loose: 1 }], 'from the number it opens first, not the one listed first');
+});
+
+test('world 0.4.1: Book Series Order and List: Books per Series reach the file; List: Books per Series is held to 1-50', async () => {
+	const out = await seriesSetup().builder.build({ name: 'Reader', discordUserId: '42', titles: 'book: Quiet Harbor', bookSeriesOrder: 'true', booksPerSeries: '5' });
+	assert.match(out.yaml, /\n {2}songs_per_unlock: 3\n {2}book_series_order: true\n/);
+	assert.match(out.yaml, /\n {2}list_label: ""\n {2}list_books_per_series: 5\n/);
+	assert.throws(() => validateParams({ name: 'Reader', booksPerSeries: '0' }), /^Error: booksPerSeries must be a whole number from 1 to 50\.$/);
+	assert.throws(() => validateParams({ name: 'Reader', booksPerSeries: '51' }), /^Error: booksPerSeries must be a whole number from 1 to 50\.$/);
+	const p = validateParams({ name: 'Reader' });
+	assert.deepStrictEqual([p.booksPerSeries, p.list.list_books_per_series, p.options.book_series_order], [3, 3, false]);
+});
+
+// ---- world 0.4.1: Book Progress (8.16) through the builder ---------------------------------------
+
+const BOOK_PROGRESS_ROOM = 'The list has room for 3 Book Progress, so its audiobooks open in 4 stages, fewer than the 10 asked for.';
+const DISPLACED_TWO = 'Book Progress takes the place of 2 of the Wild Tickets, Fast Forwards and Remote Controls the file asks for.';
+const ownPlaces = (n) => `This list cannot hold its own ${n} Book Progress before ${n === 1 ? 'it opens' : 'they open'} its audiobooks: `
+	+ `Generate places ${n === 1 ? 'it' : 'them'} in other games' worlds, and a seed of this list alone fails to generate.`;
+
+test('world 0.4.1: Book Progress on three audiobooks alone: the start, the items and the second line, with the room and displaced warnings', async () => {
+	const out = await setup().builder.build({ name: 'Reader', preset: 'books', unwatched: false, discordUserId: '42', bookProgress: 'true' });
+	const s = out.summary;
+	assert.deepStrictEqual([s.bookProgress, s.stages, s.startBooks, s.startOpen], [3, 4, 3, 0]);
+	const lines = summaryLines(s, 'Reader');
+	assert.strictEqual(lines[1], 'Starts with 3 audiobooks open to stage 1 of 4; goal: finish 2 of 3 (about 3.3 h).');
+	assert.strictEqual(lines[2], 'Items: 3 Book Progress, 7 snacks.');
+	assert.strictEqual(out.yaml.split('\n')[1], '# 3 entries (3 books), 10 locations, about 5 h; starts with 3 audiobooks open to stage 1 of 4; goal: finish 2 of 3');
+	assert.match(out.yaml, /\n {2}book_progress: true\n {2}book_progress_stages: 10\n/);
+	assert.ok(s.warnings.includes(BOOK_PROGRESS_ROOM), s.warnings.join(' | '));
+	assert.ok(s.warnings.includes(DISPLACED_TWO), s.warnings.join(' | '));
+	assert.ok(s.warnings.includes(ownPlaces(3)), 'the finishes need every Book Progress, and under filler_only nothing else can hold one');
+	assert.ok(!s.warnings.some((w) => w.startsWith('Almost everything starts open')), 'its 3 Book Progress are left for the multiworld to find');
+	const off = await setup().builder.build({ name: 'Reader', preset: 'books', unwatched: false, discordUserId: '42' });
+	assert.ok(off.summary.warnings.includes('Almost everything starts open: fewer than 2 unlocks are left for the multiworld to find.'));
+	assert.ok(!off.summary.warnings.some((w) => /Book Progress/.test(w)), off.summary.warnings.join(' | '));
+	assert.strictEqual(off.yaml.split('\n')[1], '# 3 entries (3 books), 10 locations, about 5 h; starts with 2 open; goal: finish 2 of 3');
+});
+
+test('world 0.4.1: Book Progress beside other titles: the start names both, and the warnings follow the plan', async () => {
+	const movies = await setup().builder.build({ name: 'Mixer', preset: 'movies', titles: 'book: Second Book', accountId: 5, discordUserId: '42', bookProgress: 'true' });
+	const lines = summaryLines(movies.summary, 'Mixer');
+	assert.match(lines[1], /^Starts with 3 open, and 1 audiobook to stage 1 of 5; goal: finish 12 of 16 \(about [\d.]+ h\)\.$/);
+	assert.match(lines[2], /^Items: 4 Book Progress, \d+ snacks\.$/);
+	assert.ok(movies.summary.warnings.includes('The list has room for 4 Book Progress, so its audiobooks open in 5 stages, fewer than the 10 asked for.'), movies.summary.warnings.join(' | '));
+	assert.ok(movies.summary.warnings.includes('Book Progress takes the place of 3 of the Wild Tickets, Fast Forwards and Remote Controls the file asks for.'));
+	assert.ok(movies.summary.warnings.includes(ownPlaces(4)), 'three started watches for 4: a movie in the pool opens one watch for the copy it costs');
+	const album = await setup().builder.build({
+		name: 'Mixer', titles: 'album: Abbey Road; book: The Glass Road; book: Second Book; book: Third Book', unwatched: false, discordUserId: '42', bookProgress: 'true',
+	});
+	assert.match(summaryLines(album.summary, 'Mixer')[1], /^Starts with 1 open, and 3 audiobooks to stage 1 of 10; goal: finish 3 of 4 /);
+	assert.ok(!album.summary.warnings.some((w) => /Book Progress/.test(w)), `room for all 9, and nothing displaced: ${album.summary.warnings.join(' | ')}`);
+	const films = await setup().builder.build({ name: 'Zack', titles: 'movie: Alien; movie: Heat', bookProgress: 'true' });
+	assert.ok(!films.summary.warnings.some((w) => /Book Progress/.test(w)), `no audiobook, no room warning: ${films.summary.warnings.join(' | ')}`);
+	assert.match(films.yaml.split('\n')[1], /; starts with 1 open; goal: finish 1 of 2$/);
+	const pair = await setup().builder.build({ name: 'Zack', titles: 'movie: Alien; book: Second Book', bookProgress: 'true', bookStages: '2' });
+	assert.ok(pair.summary.warnings.includes('Almost everything starts open: fewer than 2 unlocks and Book Progress items are left for the multiworld to find.'), pair.summary.warnings.join(' | '));
+});
+
+test('world 0.4.1: Book Progress and Book Progress Stages reach the file; the stages are held to 2-20', async () => {
+	const out = await setup().builder.build({ name: 'Reader', preset: 'books', unwatched: false, discordUserId: '42', bookProgress: 'true', bookStages: '5' });
+	assert.match(out.yaml, /\n {2}book_series_order: false\n {2}book_progress: true\n {2}book_progress_stages: 5\n/);
+	assert.ok(out.summary.warnings.includes('The list has room for 3 Book Progress, so its audiobooks open in 4 stages, fewer than the 5 asked for.'), out.summary.warnings.join(' | '));
+	for (const raw of ['1', '21']) assert.throws(() => validateParams({ name: 'Reader', bookStages: raw }), /^Error: bookStages must be a whole number from 2 to 20\.$/);
+	const p = validateParams({ name: 'Reader' });
+	assert.deepStrictEqual([p.options.book_progress, p.options.book_progress_stages], [false, 10]);
+});
+
+// A roll or a trigger can turn Book Progress on or raise its stages after the bot wrote the list, so the
+// warnings take the worst the file can give, and the rest of the reply the plan at the file's values.
+test('world 0.4.1: Book Progress left random or set by a trigger is warned at its worst with the roll sentence; the start and items keep the file\'s values', async () => {
+	const books = { list_preset: 'books', list_shows: 'preset', list_titles: '\'\'', list_unwatched: 'false' };
+	const build = (over) => setup().builder.build({ ...readPlayerYaml(creatorYaml({ ...books, ...over })).params, accountId: 5, discordUserId: '42' });
+	const trigger = (set) => `[{option_category: Plex Media, option_name: tv_unlock, option_result: episodes, options: {Plex Media: {${set}}}}]`;
+	const roll = (n) => ` That is at ${n} stages with Book Progress on, which a roll or a trigger in your file can give.`;
+	const progress = (out) => out.summary.warnings.filter((w) => /Book Progress/.test(w) && !w.startsWith('Almost everything starts open'));
+
+	const random = await build({ book_progress: 'random' });
+	assert.deepStrictEqual(progress(random), [`${BOOK_PROGRESS_ROOM}${roll(10)}`, `${DISPLACED_TWO}${roll(10)}`, `${ownPlaces(3)}${roll(10)}`]);
+	assert.deepStrictEqual(summaryLines(random.summary, 'Zack').slice(1, 3), ['Starts with 2 open; goal: finish 2 of 3 (about 3.3 h).', 'Items: 7 snacks.'],
+		'the start and items as the file reads them: Book Progress planned off');
+	assert.deepStrictEqual(progress(await build({ book_progress: 'false', triggers: trigger('book_progress: true') })), progress(random), 'a trigger that turns it on');
+	assert.deepStrictEqual(progress(await build({ book_progress: '{true: 0, false: 1, \'off\': 1}' })), [], 'a roll that can only be off');
+
+	const stages = await build({ book_progress: 'true', book_progress_stages: 'random-range-2-6' });
+	assert.deepStrictEqual(progress(stages), [
+		`The list has room for 3 Book Progress, so its audiobooks open in 4 stages, fewer than the 6 asked for.${roll(6)}`, `${DISPLACED_TWO}${roll(6)}`, `${ownPlaces(3)}${roll(6)}`,
+	], 'judged at the highest roll alone, never at the default the reply plans');
+	assert.match(summaryLines(stages.summary, 'Zack')[1], /^Starts with 3 audiobooks open to stage 1 of 4; /);
+	const raised = await build({ book_progress: 'true', book_progress_stages: '2', triggers: trigger('book_progress_stages: {2: 1, 3: 1}') });
+	assert.deepStrictEqual(progress(raised), [`Book Progress takes the place of 1 of the Wild Tickets, Fast Forwards and Remote Controls the file asks for.${roll(3)}`,
+		`${ownPlaces(2)}${roll(3)}`]);
+	assert.deepStrictEqual(progress(await build({ book_progress: 'true', book_progress_stages: '2' })), [ownPlaces(1)], 'at the file\'s 2 stages nothing is displaced, and no roll');
+});
+
+// The final review's C2 and C3 lists, each a seed that stops at Generate's fill alone: no place is open for
+// the first copy in the pool or the first Book Progress. The Glass Coast with a 70-minute novella generates.
+const OWN_PLACES_WORKS = Object.freeze([
+	seriesWork(51, 'ann-writer/prequel-novella', 'Prequel Novella', 'Ann Writer', 'The Glass Coast', 0.5, 50),
+	seriesWork(52, 'ann-writer/first-tide', 'First Tide', 'Ann Writer', 'The Glass Coast', 1, 600),
+	seriesWork(53, 'ann-writer/second-tide', 'Second Tide', 'Ann Writer', 'The Glass Coast', 2, 600),
+	seriesWork(54, 'tina-lark/tiny-one', 'Tiny One', 'Tina Lark', 'Tiny Series', 1, 20),
+	seriesWork(55, 'tina-lark/tiny-two', 'Tiny Two', 'Tina Lark', 'Tiny Series', 2, 130),
+	seriesWork(56, 'tina-lark/tiny-three', 'Tiny Three', 'Tina Lark', 'Tiny Series', 3, 20),
+	seriesWork(57, 'ann-vale/short-a', 'Short A', 'Ann Vale', null, null, 170),
+	seriesWork(58, 'ann-vale/short-b', 'Short B', 'Ann Vale', null, null, 170),
+	seriesWork(59, 'ann-vale/short-c', 'Short C', 'Ann Vale', null, null, 170),
+	seriesWork(60, 'ann-vale/short-d', 'Short D', 'Ann Vale', null, null, 170),
+	seriesWork(61, 'kai-moor/long-road-one', 'Long Road One', 'Kai Moor', 'Long Road', 1, 120),
+	seriesWork(62, 'kai-moor/long-road-two', 'Long Road Two', 'Kai Moor', 'Long Road', 2, 480),
+	seriesWork(63, 'kai-moor/long-road-three', 'Long Road Three', 'Kai Moor', 'Long Road', 3, 480),
+	seriesWork(64, 'dee-lane/dip-one', 'Dip One', 'Dee Lane', 'Dip Series', 1, 20),
+	seriesWork(65, 'dee-lane/dip-two', 'Dip Two', 'Dee Lane', 'Dip Series', 2, 20),
+	seriesWork(66, 'dee-lane/dip-three', 'Dip Three', 'Dee Lane', 'Dip Series', 3, 300),
+]);
+
+test('world 0.4.1: the own-places warning shows for a list whose first copy or Book Progress finds no open place, and not once the first book holds a stage-1 checkpoint', async () => {
+	const build = (titles, over = {}, works = OWN_PLACES_WORKS) => {
+		const lib = buildLibrary({});
+		const plex = createFakePlex(lib);
+		const pms = createPms({ loadConfig: () => ({ hostname: 'localhost', port: '32400', https: false, token: TOKEN, homeOwnerToken: '' }), fetchImpl: plex.fetch });
+		const catalogStore = {
+			works: () => works,
+			work: (id) => works.find((w) => w.id === id) || null,
+			findWorks: (text) => works.filter((w) => w.title.toLowerCase().includes(String(text).toLowerCase())),
+		};
+		return createBuilder({ pms, catalogStore, longForm: fakeLongForm(lib), bookmarks: { forUser: () => [] }, now: () => NOW_MS, random: seeded(7) }).build({
+			name: 'Reader', unwatched: false, titles, bookSeriesOrder: 'true', bookProgress: 'true', checkpointItems: 'anything', ...over,
+		});
+	};
+	const own = (out) => [out.summary.bookProgress, out.summary.stages, out.summary.warnings.filter((w) => w.startsWith('This list cannot hold'))];
+	assert.deepStrictEqual(own(await build('series: The Glass Coast')), [1, 2, [ownPlaces(1)]], 'the novella\'s one checkpoint is in stage 2');
+	assert.deepStrictEqual(own(await build('series: Tiny Series')), [1, 2, [ownPlaces(1)]], 'the first book holds no stage-1 place, so the second book\'s copy has nowhere to sit');
+	assert.deepStrictEqual(own(await build('book: Short A; book: Short B; book: Short C; book: Short D; series: Long Road')), [5, 6, [ownPlaces(5)]],
+		'each started book\'s first checkpoint is in stage 2');
+	assert.deepStrictEqual(own(await build('movie: Up; series: Dip Series', { timeMovies: 'off' })), [2, 3, [ownPlaces(2)]],
+		'the watch holds the second book\'s copy, which opens nothing, and the third book\'s copy has nowhere to go');
+	const longer = OWN_PLACES_WORKS.map((w) => (w.id === 'ann-writer/prequel-novella' ? seriesWork(51, w.id, w.title, w.author, w.series, w.sequence, 70) : w));
+	assert.deepStrictEqual(own(await build('series: The Glass Coast', {}, longer)), [1, 2, []], 'a 70-minute novella holds a stage-1 checkpoint for First Tide\'s copy');
 });

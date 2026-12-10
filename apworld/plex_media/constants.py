@@ -8,7 +8,7 @@
 
 GAME = "Plex Media"
 APWORLD_NAME = "plex_media"
-WORLD_VERSION = "0.4.0"
+WORLD_VERSION = "0.4.1"
 MIN_AP_VERSION = "0.6.8"
 BUILDER_VERSION = 1
 SLOT_DATA_SCHEMA = 1
@@ -22,11 +22,14 @@ POPCORN_ID = BASE_ID + 1
 WILD_TICKET_ID = BASE_ID + 2
 FAST_FORWARD_ID = BASE_ID + 100
 REMOTE_CONTROL_ID = BASE_ID + 101
+# World 0.4.1. BASE_ID + 102 stays free for a later release's Film Reel.
+BOOK_PROGRESS_ID = BASE_ID + 103
 
 POPCORN = "Popcorn"
 WILD_TICKET = "Wild Ticket"
 FAST_FORWARD = "Fast Forward"
 REMOTE_CONTROL = "Remote Control"
+BOOK_PROGRESS = "Book Progress"
 VICTORY = "Victory"
 GOAL_LOCATION = "Plex Media Goal"
 # A state counter for the goal rule, never an item in the pool.
@@ -85,6 +88,8 @@ CHECKPOINT_CUT = 0.9
 # Starting copies are at least ceil(copies / 50), so a long list never opens with one title.
 COPIES_PER_START = 50
 MIX_TRACKS = 15
+# A book's number in its series (sq): whole or a fraction such as 2.5, from 0 to this.
+SERIES_NUMBER_MAX = 9_999
 SLOT_NAME_MAX = 16
 TITLE_MAX = 100
 WARN_COPIES = 600
@@ -93,7 +98,10 @@ WARN_HOURS_TO_GOAL = 50
 
 # The YAML option table, in the order the YAML writes it. entries and list_info come after these.
 # songs_per_unlock (world 0.4.0) must default to 0: a YAML without it then plans as world 0.3.0 did,
-# and the !ap next worker rebuilds every seed made before it with this apworld.
+# and the !ap next worker rebuilds every seed made before it with this apworld. Each later release
+# appends its options in ship order (world 0.4.1: book_series_order, book_progress and
+# book_progress_stages), and each must default to what leaves a YAML planning as the release before
+# did, for the same reason.
 OPTIONS = {
 	"starting_unlocks": {"type": "range", "min": 1, "max": 50, "default": 3},
 	"goal_percent": {"type": "range", "min": 1, "max": 100, "default": 80},
@@ -121,6 +129,9 @@ OPTIONS = {
 	"intermission_weight": {"type": "range", "min": 0, "max": 10, "default": 1},
 	"slow_motion_weight": {"type": "range", "min": 0, "max": 10, "default": 1},
 	"songs_per_unlock": {"type": "range", "min": 0, "max": MIX_TRACKS, "default": 0},
+	"book_series_order": {"type": "toggle", "default": False},
+	"book_progress": {"type": "toggle", "default": False},
+	"book_progress_stages": {"type": "range", "min": 2, "max": 20, "default": 10},
 }
 
 # The list settings, in the order the YAML writes them (after OPTIONS): what the bot picks from the
@@ -143,6 +154,7 @@ LIST_OPTIONS = {
 	"list_unwatched": {"type": "toggle", "default": True},
 	"list_max_episodes": {"type": "range", "min": 1, "max": 500, "default": 24},
 	"list_label": {"type": "text", "default": ""},
+	"list_books_per_series": {"type": "range", "min": 1, "max": 50, "default": 3},
 }
 
 # What each list_preset gives the counts left at preset; a kind left out is 0. The bot applies these
@@ -172,16 +184,23 @@ def check_name(j):
 	return f"Check {j}"
 
 
-def fixed_items():
-	"""Every item that is not an unlock, name to id: Popcorn and Wild Ticket first, then the rest by id."""
+def fixed_items(progress):
+	"""Every item that is not an unlock, name to id: Popcorn and Wild Ticket first, then the rest by id.
+
+	Book Progress only with progress: a seed none of whose lists holds one ships world 0.4.0's items, so its
+	data package stays byte for byte the one 0.4.0 made."""
 	table = {POPCORN: POPCORN_ID, WILD_TICKET: WILD_TICKET_ID, **SNACKS}
-	for item in (*USEFUL.values(), *TRAPS.values()):
+	for item in USEFUL.values():
 		table[item["name"]] = item["id"]
+	if progress:
+		table[BOOK_PROGRESS] = BOOK_PROGRESS_ID
+	for trap in TRAPS.values():
+		table[trap["name"]] = trap["id"]
 	return table
 
 
 def static_item_table():
-	table = fixed_items()
+	table = fixed_items(progress=True)
 	for i in range(1, MAX_UNLOCKS + 1):
 		table[unlock_name(i)] = unlock_id(i)
 	return table

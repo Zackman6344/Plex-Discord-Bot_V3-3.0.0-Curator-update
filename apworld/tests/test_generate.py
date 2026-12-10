@@ -10,26 +10,34 @@
 # per unlock, a single unit of 600 steps, through generation and the !ap next worker inside 120 s,
 # and, beyond the SPEC's list, (f) two Plex lists naming one item link, which the world must warn
 # about and leave empty while the multiworld still generates, (h) a list with every list_* setting
-# changed, which must give the same seed as the list without them, and (i) a playlist at 3 songs per
+# changed, which must give the same seed as the list without them, (i) a playlist at 3 songs per
 # unlock (world 0.4.0) beside the same playlist in whole parts on another list, which the !ap next
-# worker must rebuild and verify too. A1 runs the Archipelago Options Creator's own rules
+# worker must rebuild and verify too, (j) world 0.4.1's audiobook series order and Book Progress at 4
+# stages on one list, beside a list that shares a movie, a season and the series' second book with
+# neither, and (l) Book Progress on a list with a series and movies and on one of two audiobooks
+# alone with checkpoints open to anything, and on a list whose own exclusions take all of it, which
+# leaves the seed without any. A1 runs the Archipelago Options Creator's own rules
 # (OptionsCreator.py in AP 0.6.8) on the world's options: its groups, a widget for every option,
 # what it exports for an untouched form, and that such a YAML, like the Launcher's own template,
-# stops at the "no titles yet" message until the bot fills it in. Every seed must ship a data
-# package of real names that passes archipelago.gg's upload check, name ids by title in MultiServer
-# (a !hint for a title resolves), put every slot_data id in that slot's own locations or starting
-# items, show titles in its spoiler, keep excluded locations to filler and traps, place exactly the
-# plan's useful items, traps and snacks and say so in slot_data's pool, and give each location the
-# rule of its own unit and step. (c) is generated again in a child process under another
-# PYTHONHASHSEED and must come out identical, and the bot's own !ap next worker must rebuild (c) and
-# (f) and verify every slot, and pick (f)'s yamls out of a Players folder that has moved on.
+# stops at the "no titles yet" message until the bot fills it in; it also holds world 0.4.0's field
+# order, which Generate rolls random options in, with each later field after it. Every seed must
+# ship a data package of real names that passes archipelago.gg's upload check, name ids by title in
+# MultiServer (a !hint for a title resolves), put every slot_data id in that slot's own locations or
+# starting items, show titles in its spoiler, keep excluded locations to filler and traps, place
+# exactly the plan's useful items, traps, snacks and Book Progress and say so in slot_data, give each
+# location the rule of its own unit, step and stage, and count a goal title only once it is in logic.
+# (c), (j) and (l) are generated again in a child process under another PYTHONHASHSEED and must come
+# out identical, and the bot's own !ap next worker must rebuild (c), (f), (j) and (l) and verify every
+# slot, pick (f)'s yamls out of a Players folder that has moved on, and open (l)'s second stage for a
+# Book Progress handed out by /send.
 #
 # Harness: unittest, run by run.py after it builds dist/plex_media.apworld with node
 # scripts/build-apworld.js; prepare() loads Archipelago through ap_harness into a temp root that
 # run.py removes afterwards (outputs embed host.yaml's server_options). Generations run one at a time
 # because the PC runs hot. Bare assert is never used: -O strips it. Golden files are compared, or
 # rewritten when run.py gets --update-golden: fixtures/builder1_mixed.expect.json pins builder 1's
-# ids and names, test/fixtures/apmedia/slot_data_mixed.json is scenario (b)'s slot_data for the JS side.
+# ids and names, test/fixtures/apmedia/slot_data_mixed.json is scenario (b)'s slot_data for the JS
+# side, and test/fixtures/apmedia/slot_data_world5.json is (j)'s first list's.
 
 import collections
 import copy
@@ -48,13 +56,16 @@ sys.path.insert(0, HERE)
 import ap_harness  # noqa: E402
 
 GAME = "Plex Media"
-WORLD_VERSION = "0.4.0"
+WORLD_VERSION = "0.4.1"
 CHILD = os.path.join(HERE, "ap_child.py")
 FIXTURE_YAML = os.path.join(HERE, "fixtures", "builder1_mixed.yaml")
 FIXTURE_EXPECT = os.path.join(HERE, "fixtures", "builder1_mixed.expect.json")
 GOLDEN_SLOT_DATA = os.path.join(REPO, "test", "fixtures", "apmedia", "slot_data_mixed.json")
+GOLDEN_WORLD5 = os.path.join(REPO, "test", "fixtures", "apmedia", "slot_data_world5.json")
 FIXED_GENERATED_AT = 1731300000
 PLACEHOLDER = re.compile(r"\b(?:Unlock|Check) [0-9]+\b")
+BOOK_PROGRESS = "Book Progress"
+BOOK_PROGRESS_ID = 1347000103
 
 STATE = {"root": None, "apworld": None, "update": False, "warnings": None}
 # The NamedRanges whose 0 is named off; songs_per_unlock (world 0.4.0) defaults to it, as the albums timer does.
@@ -226,6 +237,20 @@ def slot_location_ids(entry):
 	return ids
 
 
+def slot_stages(data):
+	"""Location id to stage, read from slot_data alone as the bot reads it (world 0.4.1): while book_progress
+	is not null a book's cp rows carry their stage and its finish is in the last. Missing ids are stage 1."""
+	block = data.get("book_progress")
+	if not block:
+		return {}
+	stages = {}
+	for entry in data["entries"]:
+		if entry["k"] == "book":
+			stages.update((row[1], row[2]) for row in entry["cp"])
+			stages[entry["f"]] = block["stages"]
+	return stages
+
+
 class SeedChecks:
 	"""What every scenario's seed must pass; each subclass makes cls.seed in setUpClass."""
 
@@ -261,8 +286,13 @@ class SeedChecks:
 			data = {key: value for key, value in sorted(data.items())}
 			self.assertEqual(data_package_checksum(data), original, game)
 		units = {world.registry.unit_name[unit.key] for world in self.seed.worlds for unit in world.plan.units}
-		constants = sys.modules[type(self.seed.worlds[0]).__module__ + ".constants"]
-		self.assertEqual(set(package["item_name_to_id"]), set(constants.fixed_items()) | units)
+		registry = self.seed.worlds[0].registry
+		# Book Progress only while some list of the seed holds one once its exclusions are dealt.
+		used = any(world.plan.progress for world in self.seed.worlds)
+		self.assertEqual(BOOK_PROGRESS in registry.fixed, used)
+		self.assertEqual(set(package["item_name_to_id"]), set(registry.fixed) | units)
+		for group in ("Books", "Everything"):
+			self.assertEqual(BOOK_PROGRESS in package["item_name_groups"][group], used, group)
 		locations = set()
 		for world in self.seed.worlds:
 			locations |= set(md["locations"][world.player])
@@ -325,6 +355,13 @@ class SeedChecks:
 			                                "fast_forwards": world.plan.fast_forwards,
 			                                "remote_controls": world.plan.remote_controls, "wild_tickets": world.plan.wild})
 			self.assertEqual(sum(start.values()), world.plan.start)
+			# Every Book Progress goes through the fill, none to the start, and the block says how many stages.
+			self.assertEqual((placed[BOOK_PROGRESS_ID], start[BOOK_PROGRESS_ID]), (world.plan.progress, 0))
+			block = data["book_progress"]
+			self.assertEqual(block, {"stages": world.plan.stages, "item": BOOK_PROGRESS_ID} if world.plan.progress else None)
+			for entry in data["entries"]:
+				width = 3 if block and entry["k"] == "book" else 2
+				self.assertEqual({len(row) for row in entry["cp"]} - {width}, set(), entry["id"])
 
 	def test_spoiler_shows_titles_not_placeholders(self):
 		spoiler = self.seed.spoiler
@@ -355,18 +392,28 @@ class SeedChecks:
 				if filler_only:
 					_code, _receiver, flags = md["locations"][world.player][location.address]
 					self.assertEqual(flags & 0b011, 0, location.name)
+		# Book Progress is progression, so no EXCLUDED location of any game holds one.
+		for location in self.seed.multiworld.get_locations():
+			if location.progress_type == LocationProgressType.EXCLUDED and location.item is not None:
+				self.assertNotEqual((location.item.game, location.item.name), (GAME, BOOK_PROGRESS), location.name)
 
-	def test_rules_use_their_own_unit_and_step(self):
+	def test_rules_use_their_own_unit_step_and_stage(self):
 		from BaseClasses import CollectionState
 
 		for world in self.seed.worlds:
 			state = CollectionState(self.seed.multiworld)
 			player = world.player
+			# The stage the bot reads from slot_data, so the bot's gate and the world's rule open it together.
+			stages = slot_stages(plain(self.seed.md["slot_data"][player]))
 			for location, pe in world.placed:
 				unit = world.registry.unit_name[pe.unit]
-				state.prog_items[player] = collections.Counter({unit: pe.step - 1})
+				stage = stages.get(location.address, 1)
+				state.prog_items[player] = collections.Counter({unit: pe.step - 1, BOOK_PROGRESS: stage - 1})
 				self.assertFalse(location.access_rule(state), location.name)
-				state.prog_items[player] = collections.Counter({unit: pe.step})
+				if stage > 1:
+					state.prog_items[player] = collections.Counter({unit: pe.step, BOOK_PROGRESS: stage - 2})
+					self.assertFalse(location.access_rule(state), location.name)
+				state.prog_items[player] = collections.Counter({unit: pe.step, BOOK_PROGRESS: stage - 1})
 				self.assertTrue(location.access_rule(state), location.name)
 			counter = "Plex Media Unlocked Entries"
 			state.prog_items[player] = collections.Counter({counter: world.plan.goal_count - 1})
@@ -383,17 +430,32 @@ class SeedChecks:
 		full = self.seed.multiworld.get_all_state(perform_sweep=False)
 		for world in self.seed.worlds:
 			player = world.player
+			plan = world.plan
+			everything = len(plan.entries)
+			# With Book Progress an audiobook counts once its finish is in logic, which needs every Book Progress.
+			books = [unit for unit in plan.units if unit.kind == "book"] if plan.progress else []
 			self.assertEqual(start.prog_items[player][counter],
-			                 sum(unit.prefix[unit.start] for unit in world.plan.units))
-			self.assertEqual(full.prog_items[player][counter], len(world.plan.entries))
-			unit = max(world.plan.units, key=lambda u: (u.steps, u.key))
-			name = world.registry.unit_name[unit.key]
-			item = next(item for item in self.seed.multiworld.itempool if item.player == player and item.name == name)
-			full.remove(item)
-			self.assertEqual(full.prog_items[player][counter],
-			                 len(world.plan.entries) - (unit.prefix[unit.steps] - unit.prefix[unit.steps - 1]))
-			full.collect(item, True)
-			self.assertEqual(full.prog_items[player][counter], len(world.plan.entries))
+			                 sum(unit.prefix[unit.start] for unit in plan.units if unit not in books))
+			self.assertEqual(full.prog_items[player][counter], everything)
+			# A list whose every unit starts (audiobooks alone under Book Progress) has no copy in the pool.
+			pooled = [unit for unit in plan.units if unit.steps > unit.start]
+			if pooled:
+				unit = max(pooled, key=lambda u: (u.steps, u.key))
+				name = world.registry.unit_name[unit.key]
+				item = next(item for item in self.seed.multiworld.itempool if item.player == player and item.name == name)
+				full.remove(item)
+				self.assertEqual(full.prog_items[player][counter],
+				                 everything - (unit.prefix[unit.steps] - unit.prefix[unit.steps - 1]))
+				full.collect(item, True)
+				self.assertEqual(full.prog_items[player][counter], everything)
+			if plan.progress:
+				item = next(item for item in self.seed.multiworld.itempool
+				            if item.player == player and item.name == BOOK_PROGRESS)
+				full.remove(item)
+				self.assertEqual(full.prog_items[player][counter],
+				                 everything - sum(unit.prefix[unit.steps] for unit in books))
+				full.collect(item, True)
+				self.assertEqual(full.prog_items[player][counter], everything)
 
 
 class A0_BuiltApworld(unittest.TestCase):
@@ -417,7 +479,8 @@ class A0_BuiltApworld(unittest.TestCase):
 		self.assertEqual(os.path.normcase(str(world.zip_path)), os.path.normcase(loaded))
 		with open(loaded, "rb") as installed, open(STATE["apworld"], "rb") as built:
 			self.assertEqual(installed.read(), built.read())
-		self.assertEqual(len(world.item_name_to_id), 20017)
+		# The class table always holds Book Progress (world 0.4.1); a seed's own package only when a list does.
+		self.assertEqual(len(world.item_name_to_id), 20018)
 		groups = {name: set(members) for name, members in world.item_name_groups.items() if name != "Everything"}
 		self.assertEqual(groups, {
 			"Snacks": {"Popcorn", "Nachos", "Large Soda", "Candy Bar", "Hot Dog", "Soft Pretzel", "Ice Cream Sandwich"},
@@ -633,6 +696,20 @@ LIST_GROUP = "Your list (the bot picks the titles)"
 ITEMS_GROUP = "Items and traps"
 NO_TITLES = ("this YAML has no titles yet. Attach it to /apmedia yaml in Discord, and the bot picks them from the "
              "Plex library.")
+# PlexMediaOptions' own fields as world 0.4.0 has them, in its order (accessibility stays where AP's common
+# options put it). Generate rolls a world's options in type_hints order from the seeded random, and the !ap next
+# worker runs Generate again on an old seed, so an older YAML with random options rolls the same values only
+# while these keep their places.
+FIELDS_0_4_0 = ["starting_unlocks", "goal_percent", "tv_unlock", "episodes_per_unlock", "songs_per_unlock",
+                "locked_watches", "checkpoint_items", "timesanity_strict", "timesanity_movies", "timesanity_episodes",
+                "timesanity_albums", "timesanity_books", "wild_tickets", "snack_variety", "fast_forwards",
+                "remote_controls", "snack_bar_trades", "snack_bar_price", "trap_percentage", "buffering_weight",
+                "rights_expired_weight", "commercial_break_weight", "shuffle_mode_weight", "rewind_weight",
+                "intermission_weight", "slow_motion_weight", "list_preset", "list_movies", "list_shows", "list_albums",
+                "list_books", "list_titles", "list_playlist", "list_collection", "list_genre", "list_years",
+                "list_unwatched", "list_max_episodes", "list_label", "entries", "list_info"]
+# Each later release appends its fields after list_info, in ship order (D51): world 0.4.1's four first.
+FIELDS_LATER = ["book_series_order", "list_books_per_series", "book_progress", "book_progress_stages"]
 
 
 class A1_OptionsCreator(unittest.TestCase):
@@ -645,6 +722,15 @@ class A1_OptionsCreator(unittest.TestCase):
 		world = AutoWorldRegister.world_types[GAME]
 		return world, sys.modules[world.__module__ + ".constants"]
 
+	def test_the_0_4_0_fields_keep_their_order_and_later_ones_follow_list_info(self):
+		from Options import PerGameCommonOptions
+
+		world, _constants = self.loaded()
+		fields = list(world.options_dataclass.type_hints)
+		common = list(PerGameCommonOptions.type_hints)
+		self.assertEqual([key for key in fields if key not in common], FIELDS_0_4_0 + FIELDS_LATER)
+		self.assertEqual(fields[:len(common)], common, "AP's common options first, as world 0.4.0 has them")
+
 	def test_every_game_and_list_option_gets_a_widget_in_its_group(self):
 		world, constants = self.loaded()
 		panel = creator_panel(world)
@@ -654,7 +740,8 @@ class A1_OptionsCreator(unittest.TestCase):
 		self.assertEqual(names[LIST_GROUP], list(constants.LIST_OPTIONS))
 		self.assertEqual(names["Unlocks and goal"], ["starting_unlocks", "goal_percent", "tv_unlock",
 		                                             "episodes_per_unlock", "songs_per_unlock", "locked_watches",
-		                                             "wild_tickets"])
+		                                             "wild_tickets", "book_series_order", "book_progress",
+		                                             "book_progress_stages"])
 		self.assertEqual(names["Timesanity"], ["checkpoint_items", "timesanity_strict", "timesanity_movies",
 		                                       "timesanity_episodes", "timesanity_albums", "timesanity_books"])
 		self.assertEqual(names[ITEMS_GROUP], ["snack_variety", "fast_forwards", "remote_controls", "snack_bar_trades",
@@ -684,7 +771,8 @@ class A1_OptionsCreator(unittest.TestCase):
 		self.assertEqual(untouched, {"list_preset": "movies", "list_movies": "preset", "list_shows": "preset",
 		                             "list_albums": "preset", "list_books": "preset", "list_titles": "",
 		                             "list_playlist": "", "list_collection": "", "list_genre": "", "list_years": "",
-		                             "list_unwatched": True, "list_max_episodes": 24, "list_label": ""})
+		                             "list_unwatched": True, "list_max_episodes": 24, "list_label": "",
+		                             "list_books_per_series": 3})
 		for key in ("list_movies", "list_shows", "list_albums", "list_books"):
 			option = hints[key]
 			# data/optionscreator.kv puts the slider at min(max(default, start), end) for a number default,
@@ -789,6 +877,11 @@ class A_FixtureSolo(SeedChecks, unittest.TestCase):
 		package = md["datapackage"][GAME]
 		data = plain(md["slot_data"][1])
 		data.pop("generated_at")
+		# Wave 5's keys at the values a list without their options gets, and the version back at the file's,
+		# so builder1_mixed.expect.json stays builder 1's proof byte for byte.
+		self.assertEqual((data.pop("book_series_order"), data.pop("book_progress")), (False, None))
+		self.assertEqual(data["world_version"], WORLD_VERSION)
+		data["world_version"] = "0.4.0"
 		problem = golden(FIXTURE_EXPECT, {
 			"item_name_to_id": package["item_name_to_id"],
 			"location_name_to_id": package["location_name_to_id"],
@@ -905,17 +998,35 @@ def run_child(mode, players, target, *rest, hashseed=None):
 		return json.load(handle)
 
 
-def check_worker(test, seed, games):
-	"""The bot's !ap next worker rebuilds the seed, puts its placements back and verifies every slot."""
-	child = run_child("worker", seed.players, seed.zip)
+def check_worker(test, seed, games, received=None):
+	"""The bot's !ap next worker rebuilds the seed, puts its placements back and verifies every slot. With
+	received ({slot: [[item, location, flags]]}, the room tracker's form) it also answers every slot against
+	those items, in the child's "received" answers."""
+	rest = []
+	if received is not None:
+		rest.append(os.path.join(seed.folder, "received.json"))
+		write_text(rest[0], json.dumps(received))
+	child = run_child("worker", seed.players, seed.zip, *rest)
 	test.assertEqual(child["games"], games)
 	for slot, (ok, reason) in child["verified"].items():
 		test.assertTrue(ok, f"slot {slot}: {reason}")
 	test.assertEqual(child["injected"]["missing"], 0)
-	for answer in child["answers"]:
+	for answer in child["answers"] + child.get("received", []):
 		test.assertTrue(answer["verified"], answer)
 		test.assertGreater(answer["now"], 0, answer)
 	return child
+
+
+def check_regeneration(test, label):
+	"""test.seed generated again in a child process under another PYTHONHASHSEED comes out identical."""
+	seed = test.seed
+	mine = ap_harness.seed_digest(seed.md)
+	hashseed = "1" if os.environ.get("PYTHONHASHSEED") != "1" else "2"
+	child = run_child("regen", seed.players, os.path.join(seed.folder, "regen"), str(seed.seed), hashseed=hashseed)
+	test.assertEqual(child["hashseed"], hashseed)
+	test.assertEqual(child["digest"], mine)
+	sys.stderr.write(f"\n({label}) PYTHONHASHSEED={hashseed} child: locations {mine['locations'][:12]}, "
+	                 f"package {mine['checksum'][:12]}, slot_data {mine['slot_data'][:12]}, all equal\n")
 
 
 class C_SharedTitles(SeedChecks, unittest.TestCase):
@@ -1045,14 +1156,7 @@ class C_SharedTitles(SeedChecks, unittest.TestCase):
 		                                        "trap_percentage 0, would help)")
 
 	def test_regenerates_identically_under_another_hash_seed(self):
-		mine = ap_harness.seed_digest(self.seed.md)
-		hashseed = "1" if os.environ.get("PYTHONHASHSEED") != "1" else "2"
-		child = run_child("regen", self.seed.players, os.path.join(self.seed.folder, "regen"), str(self.seed.seed),
-		                  hashseed=hashseed)
-		self.assertEqual(child["hashseed"], hashseed)
-		self.assertEqual(child["digest"], mine)
-		sys.stderr.write(f"\n(c) PYTHONHASHSEED={hashseed} child: locations {mine['locations'][:12]}, "
-		                 f"package {mine['checksum'][:12]}, slot_data {mine['slot_data'][:12]}, all equal\n")
+		check_regeneration(self, "c")
 
 	def test_the_ap_next_worker_rebuilds_and_verifies_every_slot(self):
 		child = check_worker(self, self.seed, {"1": GAME, "2": GAME, "3": "ChecksFinder"})
@@ -1286,7 +1390,7 @@ class I_PlaylistSongs(SeedChecks, unittest.TestCase):
 LIST_SETTINGS = {"list_preset": "none", "list_movies": 7, "list_shows": 2, "list_albums": 0, "list_books": 1,
                  "list_titles": "Alien; show: Lost S1-2", "list_playlist": "Road Trip", "list_collection": "Pixar",
                  "list_genre": "Horror", "list_years": "1990-1999", "list_unwatched": False, "list_max_episodes": 6,
-                 "list_label": "Renamed list"}
+                 "list_label": "Renamed list", "list_books_per_series": 7}
 H_LABEL = "Settings list"
 
 
@@ -1330,6 +1434,267 @@ class H_ListSettingsIgnored(SeedChecks, unittest.TestCase):
 		data.pop("generated_at")
 		bare_data.pop("generated_at")
 		self.assertEqual(data, bare_data)
+
+
+def series_book(rk, work, title, author, series, sq, minutes):
+	"""A book of an audiobook series as /apmedia yaml writes it in world 0.4.1: se always, sq only when the
+	catalog numbers it."""
+	entry = {"k": "book", "id": f"book:{work}", "w": work, "t": title, "au": author, "se": series}
+	if sq is not None:
+		entry["sq"] = sq
+	entry.update(d=minutes * 60000, pa=[[rk * 10 + 1, rk * 100 + 1, minutes * 60000]])
+	return entry
+
+
+LONG_ROAD = "The Long Road"
+FIRST_LIGHT = series_book(8501, "ann-writer/first-light", "First Light", "Ann Writer", LONG_ROAD, 1, 60)
+SECOND_WIND = series_book(8502, "ann-writer/second-wind", "Second Wind", "Ann Writer", LONG_ROAD, 2, 90)
+THIRD_ACT = series_book(8503, "ann-writer/third-act", "Third Act", "Ann Writer", LONG_ROAD, 3, 45)
+SIDE_STORY = series_book(8504, "ann-writer/side-story", "Side Story", "Ann Writer", LONG_ROAD, None, 30)
+HOBBIT = book(2700, "j-r-r-tolkien/the-hobbit", "The Hobbit", "J. R. R. Tolkien", [3600000, 3600000, 2400000])
+FIVE_SHOW = ("Five Show", "plex://show/61b2c3d4", 8100)
+FIVE_NAME = "Five Fan"
+PLAIN_NAME = "Plain Fan"
+
+
+def five_players(folder):
+	season = [episode(8100 + n, *FIVE_SHOW, 1, n, 2700000) for n in (1, 2, 3)]
+	# The series listed out of number order, which its steps still follow.
+	five = [MATRIX, *season,
+	        mix(8200, 1, "Five Mix Part 1", [("Song A", "Artist A", 200000), ("Song B", "Artist B", 180000)]),
+	        mix(8200, 2, "Five Mix Part 2", [("Song C", "Artist C", 240000)]),
+	        album(8300, "Five Band", "Five Record", [("One", 200000), ("Two", 210000), ("Three", 220000)]),
+	        HOBBIT, THIRD_ACT, FIRST_LIGHT, SECOND_WIND, SIDE_STORY]
+	write_list(folder, "A_FiveFan.yaml", FIVE_NAME, five,
+	           {"book_series_order": True, "book_progress": True, "book_progress_stages": 4})
+	write_list(folder, "B_PlainFan.yaml", PLAIN_NAME, [MATRIX, *season, SECOND_WIND])
+	write_checksfinder(folder)
+
+
+class J_WorldFive(SeedChecks, unittest.TestCase):
+	"""(j) world 0.4.1 on one list, Book Series Order and Book Progress at 4 stages, beside a list sharing a
+	movie, a season and the series' second book with neither, and ChecksFinder; its slot_data is the JS
+	side's golden file for 0.4.1."""
+
+	@classmethod
+	def setUpClass(cls):
+		cls.seed = Seed("j_world5", 1010, five_players)
+
+	def fans(self):
+		worlds = {world.player_name: world for world in self.seed.worlds}
+		return worlds[FIVE_NAME], worlds[PLAIN_NAME]
+
+	def test_a_series_numbered_books_share_one_unit_and_a_list_without_the_option_keeps_its_own(self):
+		five, plain_fan = self.fans()
+		registry, md = five.registry, self.seed.md
+		units = {pe.entry["t"]: (pe.unit, pe.step) for pe in five.plan.entries if pe.kind == "book"}
+		series = units["First Light"][0]
+		self.assertTrue(series.startswith("book-series|"), series)
+		self.assertEqual([units[title] for title in ("First Light", "Second Wind", "Third Act")],
+		                 [(series, 1), (series, 2), (series, 3)])
+		self.assertEqual((five.plan.unit_by_key[series].steps, registry.unit_name[series]), (3, f"{LONG_ROAD}: Next Book"))
+		# A book of the series with no number keeps an unlock of its own (8.15, answer 3).
+		self.assertEqual(units["Side Story"], ("book|book:ann-writer/side-story", 1))
+		self.assertEqual(registry.unit_name[units["Side Story"][0]], "Side Story by Ann Writer")
+		second = next(pe for pe in plain_fan.plan.entries if pe.kind == "book")
+		self.assertEqual((second.unit, registry.unit_name[second.unit]),
+		                 ("book|book:ann-writer/second-wind", "Second Wind by Ann Writer"))
+		finish = registry.location_id["book|book:ann-writer/second-wind|f"]
+		self.assertIn(finish, md["locations"][five.player])
+		self.assertIn(finish, md["locations"][plain_fan.player])
+		mine, theirs = plain(md["slot_data"][five.player]), plain(md["slot_data"][plain_fan.player])
+		self.assertEqual({entry["f"] for data in (mine, theirs) for entry in data["entries"]
+		                  if entry["id"] == SECOND_WIND["id"]}, {finish})
+		self.assertEqual((mine["book_series_order"], theirs["book_series_order"]), (True, False))
+		self.assertEqual(sorted((entry["t"], entry["se"], entry["sq"]) for entry in mine["entries"]
+		                        if "se" in entry or "sq" in entry),
+		                 [("First Light", LONG_ROAD, 1), ("Second Wind", LONG_ROAD, 2), ("Third Act", LONG_ROAD, 3)])
+		self.assertEqual([entry["id"] for entry in theirs["entries"] if "se" in entry or "sq" in entry], [])
+
+	def test_each_series_book_opens_at_its_step_with_every_book_progress_held(self):
+		from BaseClasses import CollectionState
+
+		five, _plain_fan = self.fans()
+		name = f"{LONG_ROAD}: Next Book"
+		state = CollectionState(self.seed.multiworld)
+		books = [(location, pe) for location, pe in five.placed if pe.unit.startswith("book-series|")]
+		self.assertEqual(sorted({pe.entry["t"] for _location, pe in books}), ["First Light", "Second Wind", "Third Act"])
+		for location, pe in books:
+			# All 3 Book Progress held, so only the series' copies decide (08-wave5.md 8.16, builder notes).
+			state.prog_items[five.player] = collections.Counter({name: pe.step - 1, BOOK_PROGRESS: 3})
+			self.assertFalse(location.access_rule(state), location.name)
+			state.prog_items[five.player] = collections.Counter({name: pe.step, BOOK_PROGRESS: 3})
+			self.assertTrue(location.access_rule(state), location.name)
+
+	def test_book_progress_goes_through_the_multiworld_and_the_books_open_in_four_stages(self):
+		from BaseClasses import ItemClassification
+
+		five, plain_fan = self.fans()
+		md = self.seed.md
+		self.assertEqual((five.plan.progress, five.plan.stages, plain_fan.plan.progress), (3, 4, 0))
+		flags = [flag for table in md["locations"].values() for code, receiver, flag in table.values()
+		         if code == BOOK_PROGRESS_ID and receiver == five.player]
+		self.assertEqual(len(flags), 3)
+		self.assertTrue(all(flag & 1 for flag in flags), flags)
+		self.assertNotIn(BOOK_PROGRESS_ID, md["precollected_items"][five.player])
+		# Progression balancing never moves one earlier (8.16, owner question 8).
+		self.assertEqual([item.classification for item in self.seed.multiworld.itempool
+		                  if item.player == five.player and item.name == BOOK_PROGRESS],
+		                 [ItemClassification.progression_skip_balancing] * 3)
+		mine, theirs = plain(md["slot_data"][five.player]), plain(md["slot_data"][plain_fan.player])
+		self.assertEqual((mine["book_progress"], theirs["book_progress"]), ({"stages": 4, "item": BOOK_PROGRESS_ID}, None))
+		self.assertEqual({unit["name"]: unit["start"] for unit in mine["units"] if unit["kind"] == "book"},
+		                 {"The Hobbit by J. R. R. Tolkien": 1, f"{LONG_ROAD}: Next Book": 1, "Side Story by Ann Writer": 1})
+		hobbit = next(entry for entry in mine["entries"] if entry["id"] == HOBBIT["id"])
+		# 160 minutes in 4 stages: 120 sits on a seam, which keeps it in the earlier stage.
+		self.assertEqual([row[0::2] for row in hobbit["cp"]], [[30, 1], [60, 2], [90, 3], [120, 3]])
+
+	def test_slot_data_golden_file(self):
+		five, _plain_fan = self.fans()
+		data = plain(self.seed.md["slot_data"][five.player])
+		data["generated_at"] = FIXED_GENERATED_AT
+		problem = golden(GOLDEN_WORLD5, data)
+		self.assertIsNone(problem, problem)
+
+	def test_regenerates_identically_under_another_hash_seed(self):
+		check_regeneration(self, "j")
+
+	def test_the_ap_next_worker_rebuilds_and_verifies_every_slot(self):
+		check_worker(self, self.seed, {"1": GAME, "2": GAME, "3": "ChecksFinder"})
+
+
+TWO_PARTS = "Two Parts"
+PRIDE = book(2600, "jane-austen/pride-and-prejudice", "Pride and Prejudice", "Jane Austen", [3600000, 3000000])
+STAGE_FAN = "Stage Fan"
+STAGE_TWO = "Stage Two"
+
+
+def stage_players(folder):
+	fan = [movie(8601, "Short Film", 3000000), movie(8602, "Long Film", 7800000), PRIDE, HOBBIT,
+	       book(8603, "someone/long-listen", "Long Listen", "Someone", [26340000, 26340000]),
+	       series_book(8611, "bea-writer/part-one", "Part One", "Bea Writer", TWO_PARTS, 1, 60),
+	       series_book(8612, "bea-writer/part-two", "Part Two", "Bea Writer", TWO_PARTS, 2, 90)]
+	# Stage Fan's file sorts first: every unit of Stage Two starts, and the hint test asks worlds[0] for an
+	# unlock in its pool (08-wave5.md 8.16, builder notes).
+	write_list(folder, "A_StageFan.yaml", STAGE_FAN, fan,
+	           {"book_progress": True, "book_progress_stages": 5, "book_series_order": True, "starting_unlocks": 2})
+	two = [book(8701, "someone/five-hours", "Five Hours", "Someone", [18000000]),
+	       book(8702, "someone/ten-hours", "Ten Hours", "Someone", [36000000])]
+	write_list(folder, "B_StageTwo.yaml", STAGE_TWO, two, {"book_progress": True, "checkpoint_items": "anything"})
+	write_checksfinder(folder)
+
+
+class L_BookProgress(SeedChecks, unittest.TestCase):
+	"""(l) Book Progress (world 0.4.1) on a list of two movies, three audiobooks and a series of two at 5
+	stages, and on one of two audiobooks alone at 10 stages with checkpoints open to anything, beside
+	ChecksFinder."""
+
+	@classmethod
+	def setUpClass(cls):
+		cls.seed = Seed("l_progress", 1212, stage_players)
+
+	def stage_fans(self):
+		worlds = {world.player_name: world for world in self.seed.worlds}
+		return worlds[STAGE_FAN], worlds[STAGE_TWO]
+
+	def test_every_audiobook_starts_and_book_progress_takes_the_room_it_has(self):
+		fan, two = self.stage_fans()
+		md = self.seed.md
+		self.assertEqual([world.player_name for world in self.seed.worlds], [STAGE_FAN, STAGE_TWO])
+		# Stage Two's two finishes are its only places beside its checkpoints: 2 Book Progress, 3 stages.
+		self.assertEqual([(world.plan.progress, world.plan.stages, world.plan.book_starts) for world in (fan, two)],
+		                 [(4, 5, 4), (2, 3, 2)])
+		for world in (fan, two):
+			start = collections.Counter(md["precollected_items"][world.player])
+			placed = sum(1 for table in md["locations"].values() for code, receiver, _flags in table.values()
+			             if code == BOOK_PROGRESS_ID and receiver == world.player)
+			self.assertEqual((placed, start[BOOK_PROGRESS_ID]), (world.plan.progress, 0), world.player_name)
+			for unit in world.plan.units:
+				if unit.kind == "book":
+					self.assertEqual((unit.start, start[world.registry.unit_id[unit.key]]), (1, 1), unit.key)
+		# starting_unlocks 2 deals among the two movies alone, all of their copies but one.
+		self.assertEqual([unit.start for unit in fan.plan.units if unit.kind == "movie"], [1, 0])
+
+	def test_the_series_second_book_needs_its_next_book_and_its_stage(self):
+		from BaseClasses import CollectionState
+
+		fan, _two = self.stage_fans()
+		name = f"{TWO_PARTS}: Next Book"
+		pe = next(pe for pe in fan.plan.entries if pe.entry["t"] == "Part Two")
+		unit = fan.plan.unit_by_key[pe.unit]
+		self.assertEqual((fan.registry.unit_name[pe.unit], unit.steps, unit.start, pe.step), (name, 2, 1, 2))
+		finish = next(location for location, _pe in fan.placed
+		              if location.address == fan.registry.location_id[pe.main[0][0]])
+		state = CollectionState(self.seed.multiworld)
+		for copies, progress, opens in ((1, 4, False), (2, 3, False), (2, 4, True)):
+			state.prog_items[fan.player] = collections.Counter({name: copies, BOOK_PROGRESS: progress})
+			self.assertEqual(finish.access_rule(state), opens, (copies, progress))
+
+	def test_the_goal_waits_for_the_last_book_progress(self):
+		fan, _two = self.stage_fans()
+		# 80% of seven titles is five, more than the two movies give while the audiobooks wait.
+		self.assertEqual((len(fan.plan.entries), fan.plan.goal_count), (7, 5))
+		full = self.seed.multiworld.get_all_state(perform_sweep=False)
+		item = next(item for item in self.seed.multiworld.itempool
+		            if item.player == fan.player and item.name == BOOK_PROGRESS)
+		full.remove(item)
+		self.assertEqual(full.prog_items[fan.player][BOOK_PROGRESS], 3)
+		self.assertFalse(fan.goal_location.access_rule(full))
+		full.collect(item, True)
+		self.assertTrue(fan.goal_location.access_rule(full))
+
+	def test_regenerates_identically_under_another_hash_seed(self):
+		check_regeneration(self, "l")
+
+	def test_the_ap_next_worker_verifies_every_slot_and_opens_stage_2_for_a_sent_book_progress(self):
+		_fan, two = self.stage_fans()
+		# /send and !getitem hand an item out from location -1 with flags 0, and the worker keeps its class.
+		child = check_worker(self, self.seed, {"1": GAME, "2": GAME, "3": "ChecksFinder"},
+		                     {str(two.player): [[BOOK_PROGRESS_ID, -1, 0]]})
+		stages = slot_stages(plain(self.seed.md["slot_data"][two.player]))
+		before = next(set(answer["ids"]) for answer in child["answers"] if answer["slot"] == two.player)
+		after = next(set(answer["ids"]) for answer in child["received"] if answer["slot"] == two.player)
+		self.assertEqual(before, {address for address, stage in stages.items() if stage == 1})
+		self.assertEqual(after, {address for address, stage in stages.items() if stage <= 2})
+
+
+DROP_NAME = "Drop Fan"
+
+
+def dropped_players(folder):
+	# Check 1 and Check 6 are the two finishes, the list's only room for Book Progress: the seed's locations
+	# go by sorted entry key, each entry's finish before its checkpoints, and The Hobbit has four. The
+	# checkpoints stay open to anything, where the unlock left in the pool can go: ChecksFinder's own items
+	# fill every one of its locations.
+	write_list(folder, "A_DropFan.yaml", DROP_NAME, [PRIDE, HOBBIT],
+	           {"book_progress": True, "checkpoint_items": "anything"}, {"exclude_locations": ["Check 1", "Check 6"]})
+	write_checksfinder(folder)
+
+
+class L_BookProgressExcluded(SeedChecks, unittest.TestCase):
+	"""(l) Book Progress on a list whose own exclusions take all of it: the registry, built before the
+	exclusions, counts again after them, so the seed ships no Book Progress (08-wave5.md 8.16, builder notes)."""
+
+	@classmethod
+	def setUpClass(cls):
+		cls.seed = Seed("l_dropped", 1313, dropped_players)
+
+	def test_the_seed_ships_no_book_progress_and_the_books_open_whole_as_they_unlock(self):
+		world = self.seed.worlds[0]
+		registry, md = world.registry, self.seed.md
+		self.assertEqual(world.options.exclude_locations.value,
+		                 {registry.location_name[f"{HOBBIT['k']}|{HOBBIT['id']}|f"],
+		                  registry.location_name[f"{PRIDE['k']}|{PRIDE['id']}|f"]})
+		plan = world.plan
+		self.assertEqual((plan.excluded, plan.progress, plan.stages, plan.book_starts, plan.start), (2, 0, 0, 0, 1))
+		self.assertNotIn(BOOK_PROGRESS, registry.fixed)
+		package = md["datapackage"][GAME]
+		self.assertNotIn(BOOK_PROGRESS, package["item_name_to_id"])
+		self.assertNotIn(BOOK_PROGRESS, package["item_name_groups"]["Books"])
+		self.assertEqual(world.book_units, set())
+		data = plain(md["slot_data"][world.player])
+		self.assertIsNone(data["book_progress"])
+		self.assertEqual(sorted(unit["start"] for unit in data["units"]), [0, 1])
 
 
 def run(only=None, verbosity=2):

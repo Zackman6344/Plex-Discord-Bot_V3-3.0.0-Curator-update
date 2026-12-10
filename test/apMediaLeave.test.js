@@ -1021,3 +1021,55 @@ test('a goal above the list\'s titles cannot be reached, and the done check ends
 	assert.deepStrictEqual(await lines(h), [doneLine('0 titles')]);
 	assert.deepStrictEqual([statusUpdates(h), h.store.bindings.get(key).leave], [0, null]);
 });
+
+// --- world 0.4.1: audiobooks in stages (8.16) -----------------------------------------------------
+
+const W = require('./helpers/apMediaWorld5.js');
+
+/** A leave on test/helpers/apMediaWorld5.js's list with a Book Progress block of 4 stages, every book open. */
+function stagedSetup(t, { first = null, placements = {} } = {}) {
+	const sd = W.world5({ bookProgress: 4 });
+	if (first) sd.entries.unshift(...sd.entries.splice(sd.entries.findIndex((e) => contracts.entryKey(e) === first), 1));
+	return leaveSetup(t, { sd, server: { locations: { 1: W.LOCATIONS5 }, startInventory: { 1: W.start5({ bookProgress: 4 }) }, placements } });
+}
+
+test('a book whose key items for another player all sit in closed stages ranks after a movie holding one', async (t) => {
+	const placements = {
+		[W.HOBBIT.cps[2]]: { item: 77, player: 2, flags: 1 },
+		[W.HOBBIT.cps[3]]: { item: 78, player: 2, flags: 1 },
+		[HALLOWEEN.ids[1]]: { item: 79, player: 2, flags: 1 },
+	};
+	const { h, key } = await stagedSetup(t, { first: W.HOBBIT.key, placements });
+	await h.game.leave(key, { by: OWNER });
+	await waitFor(() => runtime(h, key).scout, 'the room\'s answer');
+	const sent = locationChecks(h).length;
+	await tick(h);
+	assert.deepStrictEqual(locationChecks(h).slice(sent), [HALLOWEEN.ids], 'the movie first; the book listed before it has no key item in an open stage');
+});
+
+test('a leave banks a book\'s checks in closed stages at its step and posts the idle line; its done line waits until Book Progress releases them', async (t) => {
+	const { h, key } = await stagedSetup(t);
+	const hobbit = [W.HOBBIT.finish, ...W.HOBBIT.cps];
+	await elsewhere(h, key, W.LOCATIONS5.filter((id) => !hobbit.includes(id)));
+	await settledPosts(h);
+	const s = h.game.leaveStatus(key);
+	assert.deepStrictEqual([s.open, s.openChecks, s.openStaged], [1, 5, 4]);
+	assert.ok(questionText(s).includes('Open now: 1 title (5 checks, 4 of them waiting for Book Progress), which goes out within a minute of Give it up.'), questionText(s));
+	await h.game.leave(key, { by: OWNER });
+	await settledPosts(h);
+	const sent = locationChecks(h).length;
+	await tick(h);
+	assert.deepStrictEqual(locationChecks(h).slice(sent), [[W.HOBBIT.cps[0]]], 'stage 1 alone goes out');
+	assert.deepStrictEqual([...h.store.bindings.get(key).banked].sort(), [W.HOBBIT.finish, ...W.HOBBIT.cps.slice(1)].sort());
+	await tick(h, 15);
+	assert.deepStrictEqual(await lines(h), [IDLE_LINE]);
+	await tick(h, 15);
+	assert.deepStrictEqual(await lines(h), [], 'no done line while its checks wait for Book Progress');
+	assert.ok(h.store.bindings.get(key).leave);
+	h.server.pushItems(1, [1, 2, 3].map(() => ({ item: W.BOOK_PROGRESS, location: 999, player: 2, flags: 1 })));
+	await waitFor(() => hobbit.every((id) => h.server.checkedOf(1).has(id)), 'the released checks');
+	await settle(h);
+	await settledPosts(h);
+	await tick(h);
+	assert.deepStrictEqual(await lines(h), [doneLine('1 title')]);
+});

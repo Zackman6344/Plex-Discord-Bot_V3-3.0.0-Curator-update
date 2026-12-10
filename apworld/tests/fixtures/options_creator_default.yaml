@@ -17,6 +17,7 @@ Plex Media:
   list_unwatched: true
   list_max_episodes: 24
   list_label: ''
+  list_books_per_series: 3
   starting_unlocks: 3
   goal_percent: 80
   tv_unlock: episodes
@@ -24,6 +25,9 @@ Plex Media:
   songs_per_unlock: 'off'
   locked_watches: bank
   wild_tickets: 2
+  book_series_order: false
+  book_progress: false
+  book_progress_stages: 10
   checkpoint_items: filler_only
   timesanity_strict: false
   timesanity_movies: 15

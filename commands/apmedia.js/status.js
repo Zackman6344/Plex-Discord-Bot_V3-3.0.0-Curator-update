@@ -6,7 +6,8 @@
 // game counts it. A slot the owner is giving up shows how far that got; with the waiting switch on,
 // the slot's own player's slash status (a private reply) adds up what other players wait on in its
 // open titles, which the game gives only for the asker it is handed; and a slot with Plex playlists
-// says how they stand.
+// says how they stand. A seed with Book Progress (world 0.4.1) has a line for it among the items, and
+// the checks banked for a stage are counted apart from those banked for an unlock.
 
 const common = require('./common.js');
 const { waitingText } = require('./list.js');
@@ -105,6 +106,12 @@ function playlistsLine(row) {
 /** The useful items on hand, the snacks and the Snack Bar's terms, and every trap on the slot now. */
 function itemLines(row) {
 	const lines = [];
+	const bp = row.bookProgress;
+	if (bp) {
+		// A Book Progress past the last (from /send) opens nothing; its arrival line said so.
+		const where = bp.open >= bp.stages ? 'audiobooks open to the end' : `audiobooks open to stage ${bp.open} of ${bp.stages}`;
+		lines.push(`> \u{1F4D6} Book Progress: ${Math.min(bp.have, bp.copies)} of ${bp.copies} received; ${where}.`);
+	}
 	const ff = row.fastForwards || {};
 	const rc = row.remoteControls || {};
 	if (ff.available) lines.push(`> Fast Forwards: ${ff.available} to spend with \`/apmedia ff\`.`);
@@ -160,8 +167,11 @@ function block(row, { showUser }) {
 	}
 	if (row.pending || row.banked) {
 		const parts = [];
+		const staged = Number(row.staged) || 0;
+		const unlock = row.banked - staged;
 		if (row.pending) parts.push(`${common.plural(row.pending, 'check')} waiting to send`);
-		if (row.banked) parts.push(`${common.plural(row.banked, 'check')} banked until their titles unlock`);
+		if (unlock > 0) parts.push(`${common.plural(unlock, 'check')} banked until their titles unlock`);
+		if (staged > 0) parts.push(`${unlock > 0 ? staged : common.plural(staged, 'check')} waiting for Book Progress`);
 		lines.push(`> ${parts.join(', ')}.`);
 	}
 	const tickets = row.wildTickets || {};

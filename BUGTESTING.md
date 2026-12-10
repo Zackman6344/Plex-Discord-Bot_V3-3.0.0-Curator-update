@@ -25,7 +25,9 @@ Phase 21 is the first live pass of `!ap trackerhide`, the list the bot keeps in 
 for the Divinity Original Sin 2 PopTracker pack, and the bot's first writes to a room. Phase 22 is
 the first live pass of the Plex Media world's DeathLink (a walk-out on Plex, a song lost in the
 bot's voice channel, a death from the room), TrapLink both ways, and Plex control, the bot's first
-commands to Plex players, whose steps come first in it.
+commands to Plex players, whose steps come first in it. Phase 23 is the first live pass of world
+0.4.1, audiobook series order and audiobooks in stages opened by Book Progress, on a throwaway
+seed, after its install beside a running seed of world 0.4.0.
 
 The bot now persists its own logs to `data/logs/`, so a failure you didn't happen to be watching
 is still there afterwards:
@@ -1327,23 +1329,23 @@ names keeps relaying your real game.
       it back on: `!diag` is ✓ again.
 - [ ] Other runs `/apmedia apworld`: "⛔ Only the bot owner can hand out the apworld.", in public,
       as every `apworld` reply is. You run it: `plex_media.apworld` attached, "the Plex Media world
-      0.4.0 (N KB), for Archipelago 0.6.8 or later.", the install steps, and "This PC has no
+      0.4.1 (N KB), for Archipelago 0.6.8 or later.", the install steps, and "This PC has no
       plex_media.apworld installed yet (Archipelago's custom_worlds folder)." Where an earlier
       version is installed (the 2026-11-13 rehearsal installed 0.2.0), the last line names it
-      instead, as in "⚠️ This PC has world 0.3.0 installed, and this file is 0.4.0: install it to
+      instead, as in "⚠️ This PC has world 0.4.0 installed, and this file is 0.4.1: install it to
       bring the PC up to date."
 - [ ] Install it (Archipelago Launcher → **Install APWorld**, then restart the Launcher).
-      `/apmedia apworld` again: "This PC already has world 0.4.0 installed.", and `!diag`'s
+      `/apmedia apworld` again: "This PC already has world 0.4.1 installed.", and `!diag`'s
       `ApMedia:` line has no note after `no linked accounts`.
 - [ ] An older version: close every Archipelago program, then from the bot's folder run
       `node -e "require('./helpers/apworldBuild.js').writeApworld('C:/ProgramData/Archipelago/custom_worlds/plex_media.apworld', { worldVersion: '0.3.0' })"`.
-      `/apmedia apworld`: "⚠️ This PC has world 0.3.0 installed, and this file is 0.4.0: install
+      `/apmedia apworld`: "⚠️ This PC has world 0.3.0 installed, and this file is 0.4.1: install
       it to bring the PC up to date." `!diag` stays ✓ for ApMedia, its line ending
-      `; the installed plex_media.apworld is world 0.3.0, the bot's is 0.4.0: /apmedia apworld`,
+      `; the installed plex_media.apworld is world 0.3.0, the bot's is 0.4.1: /apmedia apworld`,
       and no health DM comes of it. `/apmedia yaml name:VersionCheck`, and generate a folder
       holding only `VersionCheck.yaml`. Generation stops, and its error holds
-      `Settings reports required version of world "Plex Media" is at least 0.4.0`. Install the
-      attached apworld over it: the next `/apmedia apworld` says 0.4.0 again, `!diag`'s note is
+      `Settings reports required version of world "Plex Media" is at least 0.4.1`. Install the
+      attached apworld over it: the next `/apmedia apworld` says 0.4.1 again, `!diag`'s note is
       gone, and the same folder generates.
 
 **Accounts and consent**
@@ -1416,8 +1418,8 @@ names keeps relaying your real game.
       in Discord, and the bot picks them from the Plex library."
 - [ ] `/apmedia yaml file:CreatorFan.yaml`: a private reply, "📝 `CreatorFan`: your list, attached
       as `CreatorFan.yaml`.", 15 movies, "📄 Settings from `CreatorFan.yaml`.", and no line about a
-      random option. In the returned file, `requires` names `Plex Media: 0.4.0`, the 13 list
-      settings follow the 26 game options (`list_preset: movies`, each count `preset`), then come
+      random option. In the returned file, `requires` names `Plex Media: 0.4.1`, the 14 list
+      settings follow the 29 game options (`list_preset: movies`, each count `preset`), then come
       `progression_balancing: "normal"`, `accessibility: "items"` and the empty item and location
       options, then `list_info` and 15 entries. Generated alone in a folder of its own, it gives no
       Plex Media error. The reply's "N entries (…), N locations, about N h" is word for word the
@@ -1897,8 +1899,8 @@ location left in that slot's world and sends everything there to its owners in o
 The watch's relay posts the room's own lines for each send; the lines below are the Plex Media
 ones.
 
-Run Phase 17 first, to its end: world 0.4.0 installed on this PC (`/apmedia apworld`: "This PC
-already has world 0.4.0 installed."), and none of its links and no watch N left. You need Friend
+Run Phase 17 first, to its end: world 0.4.1 installed on this PC (`/apmedia apworld`: "This PC
+already has world 0.4.1 installed."), and none of its links and no watch N left. You need Friend
 (the second Discord account, with no Plex account linked after Phase 17's last step), a voice
 channel, `audiobooksEnabled` on with an audiobook in the catalog, and for the clip steps a Plex
 playlist of your own. Steps marked **Friend** need the second account, and **Book** an audiobook
@@ -1916,7 +1918,8 @@ the Remote Controls on hand. In the trap steps "…" stands for the start of the
       trap, since `trap_percentage` is 0 unless asked. In the file the game options end
       `snack_variety: true`, `fast_forwards: 3`, `remote_controls: 2`, `snack_bar_trades: 3`,
       `snack_bar_price: 5`, `trap_percentage: 0`, the seven `*_weight` options at 2, 2, 1, 1, 1, 1
-      and 1, and world 0.4.0's `songs_per_unlock: 3`, before the 13 list settings.
+      and 1, world 0.4.0's `songs_per_unlock: 3`, and world 0.4.1's `book_series_order: false`,
+      `book_progress: false` and `book_progress_stages: 10`, before the 14 list settings.
 - [ ] **Friend.** `/apmedia yaml name:FriendTraps preset:movies unwatched:False more:strict=true trap_percentage=50 commercial_break_weight=4 slow_motion_weight=0`.
       Its third line is "Items: 1 Fast Forward, N traps (…), N snacks.": 15 movies leave room for
       3 useful items, two Wild Tickets and one Fast Forward. The traps in brackets give Commercial
@@ -2333,8 +2336,8 @@ bot joins and leaves at once; a finished YAML edited by hand to a higher `songs_
 taken, each copy still opening one part as cut, and only the unlock's name says the higher number;
 and location names number a part's songs inside the part, so every part has a `#01`.
 
-You need world 0.4.0 installed on this PC (Phase 17's "Turning it on, and the apworld" steps:
-`/apmedia apworld` answers "This PC already has world 0.4.0 installed."), and no link or watch
+You need world 0.4.1 installed on this PC (Phase 17's "Turning it on, and the apworld" steps:
+`/apmedia apworld` answers "This PC already has world 0.4.1 installed."), and no link or watch
 left from Phases 17 and 18. You need Friend (the second Discord account), a voice channel,
 Plexamp signed in to your Plex account, a ChecksFinder YAML named `Finder`, and `<Mix>`: a Plex
 music playlist of exactly 12 songs of 30 s or more, none of them on an album these lists hold,
@@ -2354,7 +2357,7 @@ in the playlist's order. Steps marked **Friend** need the second account. Set "A
 
 - [ ] `/apmedia yaml name:SongsPlex preset:none playlist:<Mix> more:starting_unlocks=1 wild_tickets=0`.
       The line after the counts reads "`<Mix>` opens 3 songs per unlock, in 4 parts." In the file
-      the game options end `songs_per_unlock: 3`, `wild_tickets` is 0, and the entries are
+      `songs_per_unlock` is 3, `wild_tickets` is 0, and the entries are
       `<Mix> Part 1` to `<Mix> Part 4`, each holding 3 of the playlist's songs in its order. Keep
       this file.
 - [ ] `/apmedia yaml name:SongsOne preset:none playlist:<Mix> more:songs_per_unlock=1`: "`<Mix>`
@@ -2533,7 +2536,7 @@ Known, and no bug when seen: the server gives a hint on a trap item the avoid st
 exit passes avoid hints over, so a title hinted only through a trap goes in list order; and every
 Give it up starts a new leave, which says the room's chat line again.
 
-You need world 0.4.0 installed on this PC (Phase 17's apworld steps), no link or watch left from
+You need world 0.4.1 installed on this PC (Phase 17's apworld steps), no link or watch left from
 Phases 17 to 19, Friend (the second Discord account) and a ChecksFinder YAML named `Finder`. Every
 ChecksFinder item is progression, so each location of LeavePlex holding one of Finder's items is a
 key item's place for the waiting-on marks. **Do not play Finder, or let it reach its goal, before
@@ -2809,7 +2812,7 @@ before its end is resumed at the end; a received death's voice part waits for Pl
 stop or pause, up to about 24 seconds; Super Mario World drops Rewind's and Slow Motion's TrapLink
 names (Teleport Trap, Slow Trap) without a word.
 
-You need world 0.4.0 installed on this PC (Phase 17's apworld steps), `homeOwnerToken` set in
+You need world 0.4.1 installed on this PC (Phase 17's apworld steps), `homeOwnerToken` set in
 `config/plex.js`, Plex Pass on your Plex account (Plex refuses a stream stop without it), a voice
 channel, `audiobooksEnabled` on with an audiobook in the catalog, and these Plex apps signed in to
 your own account (account 1): Plex HTPC on this PC, Plex Web in a browser, Plexamp, the LG TV's app
@@ -2839,7 +2842,7 @@ node -e "require('./helpers/apMediaPlex.js').createPms().sessions().then((rows) 
       open; spend the Wild Tickets (`/apmedia redeem`) so that at least two movies of 30 minutes or
       more and one playlist part are open, leaving another part locked.
 - [ ] `/apmedia switch slot:LinkPlex`: the list ends with `deathlink`, `traplink`, `control` and
-      `stops`, all off (a 0.4.0 seed sets none of them).
+      `stops`, all off (no seed of world 0.4.1 or older sets them).
       `/apmedia switch name:control slot:LinkPlex` shows Plex control's help, with a warning only
       while `apMediaPlexControl` is false or `apMediaVoiceTraps` is off (neither should hold here).
 
@@ -3060,6 +3063,183 @@ node -e "require('./helpers/apMediaPlex.js').createPms().sessions().then((rows) 
       `/apmedia unlink slot:LinkPlex` (**Unlink and drop** if it asks), `!ap filter W deaths off`,
       `!ap unwatch W`, and close the server window. Set `apMediaPlexOwnPlayers` to the players that
       are yours alone, such as the HTPC, and stop and start the bot.
+
+---
+
+## Phase 23: Plex Media world 0.4.1 on a throwaway seed (live)
+
+World 0.4.1 (2026-12-09), the first world release of wave 5, adds two audiobook options, both off
+by default. `book_series_order` gives the numbered books of one audiobook series one unlock,
+`<Series>: Next Book`, whose copies open them in series order, and `book_progress` starts the
+audiobooks open and opens them in stages, one more with each Book Progress item from the
+multiworld. It is tested offline only: `test_pure.py` holds every list without the new options to
+the plans world 0.4.0 made, the frozen Archipelago 0.6.8 generates both (scenarios J and L of
+`npm run test:apworld`), `test/apMediaYaml.test.js` holds the builder, and
+`test/apMediaBookSeries.test.js` and `test/apMediaBookProgress.test.js` play both through the real
+game against the stand-in room. **Nothing below has met a live room yet.** Real book lists wait
+until this phase passes. Its install, lists and seed steps test the world's side; a finding in the
+later steps that touches only the bot may ride a later deploy.
+
+Like Phases 18 to 20, this phase is written for a room hosted on this PC, whose
+`ArchipelagoServer.exe` window takes `/send`; on archipelago.gg the room page's command box takes
+it instead, and an upload there is the owner's call. Keep "Announcements" at its default,
+"Completions and unlocks".
+
+Known, and no bug when seen: Books2's reply warns that a seed of its list alone fails to generate,
+since its book's finish waits for the last stage and its film's watch is the list's only other
+place for a key item, and here Finder and Books1 hold its Book Progress, unless one sits on that
+watch, which no step checks; a list row names no narration, only `<title> by <author>`; and a Book
+Progress the room finds before the Book Progress steps posts its arrival line then, and Books2
+starts those steps a stage further on.
+
+Below, `<Series>` is the series the first steps pick, `<book 2>` and `<book 3>` its second and
+third books as the bot names them (`<title> by <author>`), `<book>` the audiobook of 45 to 75
+minutes as the bot names it and d its length, `<film A>` and `<film B>` the two short films, and W
+the watch's id.
+
+**The install, beside the running 0.4.0 seeds**
+
+- [ ] With the 0.4.1 bot deployed, and before anything is generated with 0.4.1: copy
+      `C:\ProgramData\Archipelago\custom_worlds\plex_media.apworld` (world 0.4.0) aside. For each
+      watched room whose seed holds a Plex Media slot, note the bot log's line for the logic worker
+      after `starting the logic worker for seed <name>`. A seed the worker can rebuild, such as your
+      own 6-slot one, reads `logic worker ready in N s: M/M slots verified against the multidata`.
+      The 599-slot async reads `logic worker unavailable: not ready after 300 s`: the worker gave up
+      on it after its 5 minutes at every start from 2026-12-07 to 2026-12-09, under world 0.4.0. The
+      worker holds one seed at a time, so a seed whose room connected while another seed's worker
+      was starting has no line yet: `/ap next id:<its watch id> slot:<its Plex Media slot>`, the id
+      from `!ap list`, starts its worker.
+- [ ] `/apmedia apworld`: "This PC has world 0.4.0 installed, and this file is 0.4.1: install it
+      to bring the PC up to date." In the Archipelago Launcher choose **Install APWorld**, pick the
+      attached file, and restart the Launcher. `/apmedia apworld` again: "This PC already has
+      world 0.4.1 installed."
+- [ ] Stop the bot (`scripts/stop-bot.ps1`) and start it again through explorer.exe: a `!restart`
+      keeps the logic worker, which loaded world 0.4.0 at the deploy's boot, as Phase 19's
+      older-seed step says for 0.4.0. Note each seed's line again. A seed that read ready before the
+      install reads the same M/M, with no `answers sphere 1 only` line after it, and
+      `/ap next id:<its watch id> slot:<its Plex Media slot>` answers from the seed's logic, its
+      footer starting "In logic with the items each slot has received". **If a slot of such a seed
+      falls to sphere 1**, put the 0.4.0 file back, restart the bot the same way and stop here: the
+      cause is a world bug, fixed as the next number, and that undo is safe only while no 0.4.1 seed
+      exists.
+- [ ] The 599-slot async reads `not ready after 300 s` again, and
+      `/ap next id:<its watch id> slot:<an async Plex Media slot>` answers as it did before the
+      install, without the seed's logic: "I cannot use this seed's own logic (it could not be
+      loaded; the bot log says why), and I have no sphere data for it either." with an
+      `extract-spheres.py` command, or each slot's `sphere 1 only` line once the bot holds sphere
+      data for the seed. Asked more than 10 minutes after the last `not ready` line, it first says
+      the seed's logic is loading and answers 5 minutes later, when the worker gives up again. That
+      is no reason to put 0.4.0 back: the async's Plex Media list was compared before the release,
+      and world 0.4.1 gives it the same plan, unit and location names, ids, groups and slot_data
+      (less 0.4.1's two new keys), and the same placements on the frozen generator.
+- [ ] Pick the titles: an audiobook series of 3 or 4 numbered books, none of them without a number
+      and none finished by you (`!book library series:<name>` lists a series' books in series
+      order with your progress); an audiobook of 45 to 75 minutes you have not finished; and two
+      short films. You also need a ChecksFinder YAML named `Finder`.
+
+**The two lists**
+
+- [ ] `/apmedia yaml name:Books1 preset:none titles:<film A>; series: <Series> time-books:0 more:book_series_order=true starting_unlocks=2`.
+      The film and the series take one starting copy each. The reply has "`<Series>`: <n> books in
+      series order from Book <first>, one per unlock." after the counts (<n> the series' books,
+      <first> its lowest number) and "Starts with 2 open; goal: ...". In the file, each of the
+      series' entries carries `se` and `sq` and none carries `sc`, and `requires:` holds
+      `Plex Media: 0.4.1`.
+- [ ] `/apmedia yaml name:Books2 preset:none titles:<film B>; book: <book> time-books:10 goal-percent:100 more:book_progress=true book_stages=3`.
+      Its goal then needs film B as well, which no step watches, so no Book Progress step reaches
+      its goal. The reply has "Starts with 1 open, and 1 audiobook to stage 1 of 3; goal: finish 2
+      of 2 (about <h> h).", "Items: 2 Book Progress, <c> snacks." (c the checkpoints of both titles:
+      the book's every 10 minutes before 90% of it, the film's every 15), and two warnings: "Book
+      Progress takes the place of 1 of the Wild Tickets, Fast Forwards and Remote Controls the file
+      asks for." and "This list cannot hold its own 2 Book Progress before they open its audiobooks:
+      Generate places them in other games' worlds, and a seed of this list alone fails to generate."
+      No room warning and no "Almost everything starts open". The file's second line ends "starts
+      with 1 open, and 1 audiobook to stage 1 of 3; goal: finish 2 of 2".
+
+**The seed**
+
+- [ ] Put `Books1.yaml`, `Books2.yaml` and `Finder.yaml` in a folder of their own, and a copy of
+      each in `C:\ProgramData\Archipelago\Players` before the run: the bot copies a seed's YAMLs
+      from that folder (host.yaml's `player_files_path`) the first time it looks the seed up, and
+      the `!ap next` worker rebuilds the seed from that copy, which needs files older than the run,
+      as a copy keeps its write time. Without them the Book Progress steps' `!ap next` answers from
+      sphere 1 only. Generate it (`ArchipelagoGenerate.exe --player_files_path <folder>`): no Plex
+      Media error. The spoiler (`AP_*_Spoiler.txt` in the output zip) holds
+      `<Series>: Next Book (Books1)` for each book past the first, Books2's two `Book Progress`,
+      and no Box Set. Note where Books2's two Book Progress sit. Host it:
+      `ArchipelagoServer.exe --port 38281 <its AP_*.zip>`.
+- [ ] `!ap watch localhost:38281 Finder` (its id is W below), `!ap claim W Books1` and
+      `!ap claim W Books2`, then `/apmedia link slot:Books1` and `/apmedia link slot:Books2`.
+      Books2's welcome ends "Book Progress: its audiobooks open in 3 stages, open to stage 1 now;
+      each Book Progress from the multiworld opens the next stage of every one, 2 in all.", and its
+      pool line starts "In its pool: 2 Book Progress".
+
+**The series on Books1** (before any of Books1's checks has gone out)
+
+- [ ] `/apmedia list show:locked slot:Books1` shows **<Series>** as a heading of its own and its
+      second book as "Book 2: <book 2>" (the book's own number after Book), its row ending
+      "opened by <Series>: Next Book (the 2nd)".
+- [ ] `/apmedia progress title:<book 2> slot:Books1`: "It opens with the 2nd **<Series>: Next
+      Book** (1 so far).", with a Wild Ticket sentence after it while Books1 holds one.
+- [ ] `/send Books1 <Series>: Next Book` in the server window: `/apmedia list slot:Books1` has
+      book 2 ready, and `show:locked` still has book 3.
+- [ ] `/send Books1 Wild Ticket`, then `/apmedia redeem title:<book 3> slot:Books1`: "Spent a Wild
+      Ticket on **<book 3>**.", the tickets left one fewer. It opens book 3 alone: with a fourth
+      book, that one stays locked, and two more `/send Books1 <Series>: Next Book` open it, the
+      third copy reaching book 3, open already.
+
+**Book Progress on Books2** (before Books1's books, below)
+
+- [ ] Read in the spoiler where Books2's two Book Progress sit, and what sits on `Watch <film B>`.
+      One in a location checked already has reached Books2, its arrival line posted then, and each
+      such copy starts Books2 one stage further on: the lines below shift with it. One on the finish
+      of a book of Books1's series reaches Books2 only in Books1's books, below, and one on
+      `Watch <film B>` never does. An item of Books1's on `Watch <film B>` makes Books2 reach its
+      goal at the end of Books1's books. A checkpoint the room has checked already is never sent,
+      and the counts below leave it out.
+- [ ] `/apmedia status slot:Books2`: "Book Progress: 0 of 2 received; audiobooks open to stage 1 of
+      3.", and no Buffering. `/apmedia list slot:Books2` shows the book's row ending
+      "open to <d/3> (stage 1 of 3)", d/3 rounded down to the minute. `!ap next W Books2` lists the
+      book's checkpoints up to d/3 and none after, nor `Finish <its title>`.
+- [ ] `/apmedia check title:<book> slot:Books2 at:<the first 10-minute mark past d/3>` (20m for a
+      book under an hour, else 30m): "**<book>**: 1 check sent. 1 more waits for Book Progress."
+      ("2 checks sent" for a book of an hour or more), and only the checkpoints up to d/3 in the
+      room log. `/apmedia progress title:<book> slot:Books2` shows "Waiting: 1 waiting for Book
+      Progress." and "Open to <d/3> of <d> (stage 1 of 3); stage 2 opens with the 1st Book
+      Progress."
+- [ ] From the server window, `/send Books2 Book Progress`: "`Books2` got Book Progress from
+      `Archipelago`: its audiobooks are open to stage 2 of 3.", then "`Books2` **<book>** open to
+      stage 2 of 3, 1 check sent", and that checkpoint in the room log.
+- [ ] `/apmedia check title:<book> slot:Books2`: stage 2's other checkpoints go out, and stage 3's
+      wait with the finish: "`Books2` finished **<book>**, <s> checks sent and <m> waiting for
+      Book Progress: its last stage opens with the 2nd (1 so far)". The book still reads ready in
+      `/apmedia list slot:Books2`, its row ending "finished, <m> checks waiting for Book
+      Progress", and `/apmedia progress slot:Books2` leaves it out of its picks.
+- [ ] `/send Books2 Book Progress` again: "... its audiobooks are open to the end.", then
+      "`Books2` **<book>** open to the end, <m> checks sent", `Finish <its title>` in the room log,
+      and the book under `/apmedia list show:done slot:Books2`. `!ap next W Books2` lists none of
+      its locations. Books2 is one title short of its goal, so no goal goes out.
+
+**Books1's books** (after Book Progress on Books2)
+
+- [ ] `/apmedia check title:<each book of the series> slot:Books1`, in any order: each one's
+      finish in the room log, with "`Books1` finished **<that book>**, 1 check sent". A finish that
+      holds one of Books2's Book Progress (the spoiler read above) also posts "`Books2` got Book
+      Progress from `Books1`: its audiobooks were open to the end already." The last of them reaches
+      Books1's goal, and the room records it. They come after the Book Progress steps because this
+      PC's host.yaml collects on a goal (`collect_mode: "auto"`), which marks as checked each
+      checkpoint of Books2's audiobook that holds one of Books1's items, and would change those
+      steps' counts. That collect also checks `Watch <film B>` when it holds one of Books1's items,
+      which completes Books2's 2 of 2: Books2's goal goes out too, the room records it and collects
+      for Books2, and each of Books2's Book Progress still in an unchecked location posts "`Books2`
+      got Book Progress from `Finder`: its audiobooks were open to the end already." (`Books1` for
+      one on `Watch <film A>`).
+
+**Cleanup**
+
+- [ ] `/apmedia unlink slot:Books1` and `/apmedia unlink slot:Books2` (**Unlink and drop** if
+      either asks), `!ap unwatch W`, close the server window, and take the seed step's three
+      copies out of `C:\ProgramData\Archipelago\Players`. World 0.4.1 stays installed.
 
 ---
 

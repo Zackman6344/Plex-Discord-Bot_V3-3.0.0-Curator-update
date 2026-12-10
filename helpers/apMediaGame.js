@@ -94,6 +94,7 @@ const ICON = Object.freeze({
 	key: '\u{1F511}',
 	leave: '\u{1F6AA}',
 	death: '\u{1F480}',
+	book: '\u{1F4D6}',
 });
 const ELLIPSIS = '\u2026';
 // What an unlink with keep hands to the slot's next link on the same seed. speedRestore is left
@@ -200,6 +201,11 @@ function errText(err) {
 
 function plural(n, word) {
 	return `${n} ${word}${n === 1 ? '' : 's'}`;
+}
+
+/** ` (<have> so far)` of a Book Progress count, and nothing before the first. */
+function soFar(have) {
+	return have > 0 ? ` (${have} so far)` : '';
 }
 
 /** At most max characters, cut between code points. */
@@ -327,6 +333,12 @@ function openerText(o, ref, p, commands) {
  */
 function standingText(s, p, introOn, commands = true) {
 	const text = { gap: null, gapAlone: null, fix: null, opener: s.opener ? openerText(s.opener, s.ref, p, commands) : null, tag: null };
+	const st = s.stages;
+	if (st) {
+		text.stage = s.status !== 'done' && st.open < st.of
+			? `Open to ${formatDuration(st.openToMs)} of ${formatDuration(s.runtimeMs)} (stage ${st.open} of ${st.of}); stage ${st.open + 1} opens with the ${ordinal(st.open)} Book Progress${soFar(st.have)}.`
+			: null;
+	}
 	const heard = s.heard;
 	if (!heard || !heard.gap || !heard.heldBack.length) return text;
 	const first = formatDuration(heard.heldBack[0].atMs);
@@ -451,7 +463,15 @@ function playlistName(entry, index) {
 }
 
 /**
- * The heading a list title goes under: its show, its playlist, or its kind.
+ * A book of an audiobook series unit (world 0.4.1's book_series_order): slot_data gives `se` and
+ * `sq` to those books alone.
+ */
+function inSeries(entry) {
+	return entry.k === 'book' && typeof entry.se === 'string' && entry.se !== '' && typeof entry.sq === 'number' && Number.isFinite(entry.sq);
+}
+
+/**
+ * The heading a list title goes under: its show, its playlist, its audiobook series, or its kind.
  * @param {object} entry a slot_data entry
  * @param {object} [index] the slot index holding it, which tells a playlist in one part from one in
  *   several
@@ -461,7 +481,7 @@ function groupOf(entry, index = null) {
 		case 'episode': return { key: `show|${entry.sid}`, name: String(entry.sh ?? ''), kind: 'show' };
 		case 'album': return { key: 'albums', name: 'Albums', kind: 'album' };
 		case 'mix': return { key: `mix|${entry.pl}`, name: playlistName(entry, index), kind: 'mix' };
-		case 'book': return { key: 'books', name: 'Books', kind: 'book' };
+		case 'book': return inSeries(entry) ? { key: `series|${entry.u}`, name: entry.se, kind: 'series' } : { key: 'books', name: 'Books', kind: 'book' };
 		default: return { key: 'movies', name: 'Movies', kind: 'movie' };
 	}
 }
@@ -610,6 +630,8 @@ function createGame(options = {}) {
 	const channels = new Map();
 	const unmatched = new WeakMap();
 	const loggedMisses = new Set();
+	// `[seed, slot]` of each Book Progress block noteUnreadProgress has logged.
+	const unreadProgress = new Set();
 	const backfilling = new Set();
 	let runnerMade = null;
 	let runnerFailed = false;
@@ -1614,7 +1636,18 @@ function createGame(options = {}) {
 		const where = credit.entryLocations(entry);
 		const cps = where.checkpoints;
 		const { status, collected, left } = classify(b, entry, counts, read, index);
-		const point = (cp) => ({ minute: cp.minute, atMs: cp.atMs, id: cp.id });
+		const bp = knownProgress(index);
+		let stages = null;
+		// Only an open book reads in stages: a locked one (a series' later book) shows its opener, and
+		// what it banked waits for its unlock.
+		if (bp && entry.k === 'book' && credit.isUnlocked(entry, counts, b.redeemed)) {
+			const open = credit.openStage(index, counts);
+			const finishWaits = where.main.some((id) => !earned.has(id));
+			stages = { open, of: bp.stages, openToMs: openToMs(open, where.durationMs, bp.stages), have: progressHave(index, counts), finishWaits };
+		}
+		const point = (cp) => (stages
+			? { minute: cp.minute, atMs: cp.atMs, id: cp.id, stage: credit.stageOf(index, entry, cp.id) }
+			: { minute: cp.minute, atMs: cp.atMs, id: cp.id });
 		const nextCp = cps.find((cp) => !earned.has(cp.id)) || null;
 		let opener = null;
 		if (status === 'locked') {
@@ -1660,6 +1693,8 @@ function createGame(options = {}) {
 		}
 		const own = new Set([...where.main, ...cps.map((cp) => cp.id)]);
 		const mine = (ids) => (Array.isArray(ids) ? ids.filter((id) => own.has(Number(id))).length : 0);
+		const waiting = { pending: mine(b.pending), banked: mine(b.banked), held: mine(b.held) };
+		if (stages) waiting.staged = b.banked.filter((id) => own.has(Number(id)) && !credit.idOpen(index, entry, Number(id), counts, b.redeemed)).length;
 		const until = (b.expired || {})[entryKey];
 		const hinted = (hints || hintedEntries(b, index)).get(entryKey) || [];
 		const s = {
@@ -1674,10 +1709,11 @@ function createGame(options = {}) {
 			collectedLeft: collected ? left : null,
 			opener,
 			checkpoints: { total: cps.length, earned: cps.filter((cp) => earned.has(cp.id)).length, next: nextCp ? point(nextCp) : null },
+			stages,
 			tracks,
 			heard,
 			fix,
-			waiting: { pending: mine(b.pending), banked: mine(b.banked), held: mine(b.held) },
+			waiting,
 			expiredUntil: until > now() ? until : null,
 			hints: hinted.map((h) => (h && typeof h === 'object' ? h : { receiver: String(h), item: null, priority: false })),
 			distanceMs: Math.max(0, (nextCp ? nextCp.atMs : where.durationMs) - (heard ? heard.throughMs : floorMs)),
@@ -1731,6 +1767,110 @@ function createGame(options = {}) {
 		rt.lineTimes = [];
 	}
 
+	// --- Book Progress (world 0.4.1): an open audiobook's checks go out stage by stage -----------
+	//
+	// A seed whose slot_data has a book_progress block opens every audiobook in stages, the first
+	// open from the start and one more per Book Progress received; the block names each checkpoint's
+	// stage, and the finish is in the last. A block this bot cannot read opens nothing past the first
+	// stage, and its lines and replies name no stage.
+
+	/** The seed's Book Progress block when this bot reads it, else null. */
+	function knownProgress(index) {
+		const bp = index && index.bookProgress;
+		return bp && bp.known ? bp : null;
+	}
+
+	/** The Book Progress the slot has received, 0 while its inventory is not known. */
+	function progressHave(index, counts) {
+		const bp = knownProgress(index);
+		const units = counts && counts.units instanceof Map ? counts.units : null;
+		return bp && units ? Number(units.get(bp.item)) || 0 : 0;
+	}
+
+	/** `: its last stage opens with the <ordinal(P)> (<have> so far)`, or nothing for a block this bot cannot read. */
+	function lastStageOpens(b) {
+		const index = indexFor(b);
+		const bp = knownProgress(index);
+		if (!bp) return '';
+		const rt = runtimes.get(b.key) || null;
+		return `: its last stage opens with the ${ordinal(bp.stages - 1)}${soFar(progressHave(index, rt && rt.counts))}`;
+	}
+
+	/**
+	 * How far stages 1 to open of a book are open, as the last whole minute: formatDuration rounds,
+	 * and would show a stage that ends in the 30 s before a minute as that minute, whose checkpoint is
+	 * in the next stage.
+	 */
+	function openToMs(open, durationMs, stages) {
+		return Math.floor((open * durationMs) / (stages * MINUTE_MS)) * MINUTE_MS;
+	}
+
+	/**
+	 * A ready audiobook's stages for its list row while they are not all open: how far, and once its
+	 * finish waits among its banked ids, how many of them wait for Book Progress.
+	 * @returns {{open: number, of: number, openToMs: number, finished: number|null}|null}
+	 */
+	function rowStage(b, index, entry, counts) {
+		const bp = knownProgress(index);
+		if (!bp || entry.k !== 'book' || !credit.isUnlocked(entry, counts, b.redeemed)) return null;
+		const open = credit.openStage(index, counts);
+		if (open >= bp.stages) return null;
+		const where = credit.entryLocations(entry);
+		const ids = new Set([...where.main, ...where.checkpoints.map((cp) => cp.id)]);
+		const waiting = b.banked.filter((id) => ids.has(id) && !credit.idOpen(index, entry, id, counts, b.redeemed));
+		const finished = where.main.length > 0 && where.main.every((id) => waiting.includes(id)) ? waiting.length : null;
+		return { open, of: bp.stages, openToMs: openToMs(open, where.durationMs, bp.stages), finished };
+	}
+
+	/** The slot's banked ids that wait for a stage of an open book, not for an unlock. */
+	function stagedIds(b, index, counts) {
+		if (!index.bookProgress) return [];
+		return b.banked.filter((id) => {
+			const entry = index.byLocation.get(id);
+			return !!entry && credit.isUnlocked(entry, counts, b.redeemed) && !credit.idOpen(index, entry, id, counts, b.redeemed);
+		});
+	}
+
+	/** What a release says a title became: unlocked, or for an audiobook how far its stages are open. */
+	function openedWords(index, entry, counts) {
+		const bp = knownProgress(index);
+		if (!bp || entry.k !== 'book') return 'unlocked';
+		const k = credit.openStage(index, counts);
+		return k >= bp.stages ? 'open to the end' : `open to stage ${k} of ${bp.stages}`;
+	}
+
+	/**
+	 * One line per Book Progress past the binding's item cursor, as takeItems reads it: the first
+	 * inventory a binding sees, and the whole list a reconnect hands over again, tell nothing.
+	 */
+	function arrivalLines(b, index, client, items) {
+		const bp = knownProgress(index);
+		if (!bp || b.itemsSeen === null || b.itemsSeen > items.length) return [];
+		const isProgress = (item) => Number(item && item.item) === bp.item;
+		let have = items.slice(0, b.itemsSeen).filter(isProgress).length;
+		const out = [];
+		for (const item of items.slice(b.itemsSeen)) {
+			if (!isProgress(item)) continue;
+			have += 1;
+			const k = 1 + have;
+			let where = 'were open to the end already';
+			if (k < bp.stages) where = `are open to stage ${k} of ${bp.stages}`;
+			else if (k === bp.stages) where = 'are open to the end';
+			out.push(`${ICON.book} ${code(b.slot)} got Book Progress from ${code(senderOf(client, item))}: its audiobooks ${where}.`);
+		}
+		return out;
+	}
+
+	/** Logged once a seed and slot: a block this bot cannot read keeps every audiobook check past stage 1 banked. */
+	function noteUnreadProgress(b, index, seed) {
+		const bp = index.bookProgress;
+		if (!bp || bp.known) return;
+		const key = JSON.stringify([seed, b.slot]);
+		if (unreadProgress.has(key)) return;
+		unreadProgress.add(key);
+		log().info(`Plex Media: ${b.slot}'s seed has Book Progress this bot cannot read (${bp.why}), so it keeps every audiobook check past the first stage banked.`);
+	}
+
 	/**
 	 * Location ids earned by one binding: new ones go out (unlocked), wait for a trap's hold to end
 	 * (Buffering, or the title's Rights Expired), wait in the bank (locked, or the inventory is not
@@ -1740,9 +1880,10 @@ function createGame(options = {}) {
 	 * the inventory is unknown, what it adds to own is noted in ownNoted for the next items to settle.
 	 * @param {{quiet?: boolean}} [opts] quiet: no line per title, and lastCredit stays the player's own
 	 *   (a polite exit)
-	 * @returns {{sent: number, held: number, banked: number, dropped: number, replayed: number,
+	 * @returns {{sent: number, held: number, banked: number, staged: number, dropped: number, replayed: number,
 	 *   provisional: boolean, entries: string[], until: number|null}} until: when the last of the held
-	 *   ones goes out; replayed: the ids recorded in own that the room had checked
+	 *   ones goes out; replayed: the ids recorded in own that the room had checked; staged: the banked
+	 *   ids of an open book that wait for their stage (counted in banked too)
 	 */
 	function creditIds(b, index, ids, at, source, { quiet = false } = {}) {
 		const rt = runtimeOf(b.key);
@@ -1763,7 +1904,7 @@ function createGame(options = {}) {
 			if (pending.has(id) || banked.has(id) || held.has(id) || fresh.includes(id)) continue;
 			fresh.push(id);
 		}
-		const out = { sent: 0, held: 0, banked: 0, dropped: 0, replayed: replayed.length, provisional: !known, entries: [], until: null };
+		const out = { sent: 0, held: 0, banked: 0, staged: 0, dropped: 0, replayed: replayed.length, provisional: !known, entries: [], until: null };
 		if (!fresh.length) {
 			if (replayed.length) keepReplayed(b, rt, index, own, replayed);
 			return out;
@@ -1772,12 +1913,20 @@ function createGame(options = {}) {
 		const groups = byEntry(index, fresh);
 		const sendable = [];
 		const bank = [];
+		const staged = new Set();
 		let dropped = 0;
 		for (const [entry, list] of groups) {
 			out.entries.push(entryLabel(entry));
 			if (!known) bank.push(...list);
-			else if (credit.isUnlocked(entry, rt.counts, b.redeemed)) sendable.push([entry, list]);
-			else if (index.lockedPolicy === 'bank') bank.push(...list);
+			else if (credit.isUnlocked(entry, rt.counts, b.redeemed)) {
+				// An open book's check in a stage Book Progress has not opened waits for it whatever
+				// locked_watches says: the book is open, and only its stage is not (8.16).
+				const closed = list.filter((id) => !credit.idOpen(index, entry, id, rt.counts, b.redeemed));
+				const open = closed.length ? list.filter((id) => !closed.includes(id)) : list;
+				if (open.length) sendable.push([entry, open]);
+				bank.push(...closed);
+				for (const id of closed) staged.add(id);
+			} else if (index.lockedPolicy === 'bank') bank.push(...list);
 			else dropped += list.length;
 		}
 		const { fields, send, hold, untilOf, until } = holdsFor(b, sendable, t);
@@ -1785,6 +1934,7 @@ function createGame(options = {}) {
 		out.sent = send.length;
 		out.held = hold.length;
 		out.banked = bank.length;
+		out.staged = staged.size;
 		out.dropped = dropped;
 		if (!send.length && !bank.length && !hold.length) {
 			if (replayed.length) keepReplayed(b, rt, index, own, replayed);
@@ -1813,7 +1963,7 @@ function createGame(options = {}) {
 		const next = store().bindings.patch(b.key, fields);
 		listsChanged(b.key, { binding: next });
 		if (send.length && rt.client) rt.client.sendChecks(send);
-		record('apmedia-credit', { slot: b.slot, source, title, sent: send.length, held: hold.length, banked: bank.length });
+		record('apmedia-credit', { slot: b.slot, source, title, sent: send.length, held: hold.length, banked: bank.length, staged: staged.size });
 		if (!known) {
 			for (const [entry, list] of groups) rt.notes.push({ seed: rt.indexSeed, entryKey: contracts.entryKey(entry), ids: list });
 			if (rt.notes.length > MAX_NOTES) rt.notes.splice(0, rt.notes.length - MAX_NOTES);
@@ -1822,10 +1972,11 @@ function createGame(options = {}) {
 			const bankSet = new Set(bank);
 			const holdSet = new Set(hold);
 			for (const [entry, list] of groups) {
-				announce(next, creditLine(next, entry, list.filter((id) => sentSet.has(id)), list.filter((id) => bankSet.has(id)), rt.checked, pending, banked, {
+				announce(next, creditLine(next, entry, list.filter((id) => sentSet.has(id)), list.filter((id) => bankSet.has(id) && !staged.has(id)), rt.checked, pending, banked, {
 					paused: list.filter((id) => holdSet.has(id)),
 					until: untilOf.get(entry) || null,
 					pausedBefore: held,
+					staged: list.filter((id) => staged.has(id)),
 				}));
 			}
 		}
@@ -1891,24 +2042,41 @@ function createGame(options = {}) {
 		return out;
 	}
 
-	function creditLine(b, entry, sent, held, checked, pendingBefore, bankedBefore, { paused = [], until = null, pausedBefore = [] } = {}) {
+	/**
+	 * The line one credit posts for one title.
+	 * @param {{paused?: number[], until?: number|null, pausedBefore?: number[], staged?: number[]}} [opts]
+	 *   staged: the credit's banked ids of an open book that wait for their stage (held: those waiting
+	 *   for the title's unlock)
+	 */
+	function creditLine(b, entry, sent, held, checked, pendingBefore, bankedBefore, { paused = [], until = null, pausedBefore = [], staged = [] } = {}) {
 		const mode = announceMode();
 		const label = bold(entryLabel(entry));
 		const verb = VERB[entry.k] || 'finished';
+		const when = until ? ` until ${stamp(until)}` : '';
+		if (staged.length) {
+			const base = union(checked, pendingBefore, bankedBefore, pausedBefore);
+			// Finished by this credit, its finish among what waits: the book is done once its last stage opens.
+			if (!credit.entryDone(entry, base) && credit.entryDone(entry, union(base, sent, paused, staged))) {
+				let what = `${plural(staged.length, 'check')} waiting for Book Progress`;
+				if (sent.length) what = `${plural(sent.length, 'check')} sent and ${staged.length} waiting for Book Progress`;
+				else if (paused.length) what = `${plural(paused.length, 'check')} held${when} and ${staged.length} waiting for Book Progress`;
+				return `${ICON.book} ${code(b.slot)} finished ${label}, ${what}${lastStageOpens(b)}`;
+			}
+		}
+		const waits = staged.length ? `, ${staged.length} waiting for Book Progress` : '';
 		if (sent.length) {
 			const base = union(checked, pendingBefore);
 			if (!credit.entryDone(entry, base) && credit.entryDone(entry, union(base, sent))) {
-				return `${ICON.done} ${code(b.slot)} ${verb} ${label}, ${plural(sent.length, 'check')} sent`;
+				return `${ICON.done} ${code(b.slot)} ${verb} ${label}, ${plural(sent.length, 'check')} sent${waits}`;
 			}
-			return mode === 'all' ? `${ICON.progress} ${code(b.slot)} ${label}: ${plural(sent.length, 'check')} sent` : null;
+			return mode === 'all' ? `${ICON.progress} ${code(b.slot)} ${label}: ${plural(sent.length, 'check')} sent${waits}` : null;
 		}
 		if (paused.length) {
 			const base = union(checked, pendingBefore, bankedBefore, pausedBefore);
-			const when = until ? ` until ${stamp(until)}` : '';
 			if (!credit.entryDone(entry, base) && credit.entryDone(entry, union(base, paused))) {
-				return `${ICON.buffering} ${code(b.slot)} ${verb} ${label}, ${plural(paused.length, 'check')} held${when}`;
+				return `${ICON.buffering} ${code(b.slot)} ${verb} ${label}, ${plural(paused.length, 'check')} held${when}${waits}`;
 			}
-			return mode === 'all' ? `${ICON.buffering} ${code(b.slot)} ${label}: ${plural(paused.length, 'check')} held${when}` : null;
+			return mode === 'all' ? `${ICON.buffering} ${code(b.slot)} ${label}: ${plural(paused.length, 'check')} held${when}${waits}` : null;
 		}
 		if (held.length) {
 			const base = union(checked, pendingBefore, bankedBefore);
@@ -1917,6 +2085,7 @@ function createGame(options = {}) {
 			}
 			return mode === 'all' ? `${ICON.locked} ${code(b.slot)} ${label}: ${plural(held.length, 'check')} waiting for its unlock` : null;
 		}
+		if (staged.length) return mode === 'all' ? `${ICON.book} ${code(b.slot)} ${label}: ${plural(staged.length, 'check')} waiting for Book Progress` : null;
 		return null;
 	}
 
@@ -2119,6 +2288,7 @@ function createGame(options = {}) {
 		rt.index = index;
 		rt.indexSeed = seed;
 		rt.badSeed = null;
+		noteUnreadProgress(b, index, seed);
 		rt.checked = new Set([...((info && info.checked) || [])].map(Number));
 		rt.checkedSeed = seed;
 		rt.counts = null;
@@ -2186,6 +2356,7 @@ function createGame(options = {}) {
 		if (!b || !CREDITED.has(b.state) || !index) return;
 		const items = (info && Array.isArray(info.items)) ? info.items : [];
 		rt.counts = credit.unitCounts(items, index);
+		for (const line of arrivalLines(b, index, client, items)) announce(b, line);
 		const settled = settleBank(b, rt, index);
 		const next = settled.next;
 		resolveNotes(next, rt, index);
@@ -2207,8 +2378,12 @@ function createGame(options = {}) {
 		const keep = [];
 		const dropped = [];
 		for (const [entry, ids] of byEntry(index, b.banked)) {
-			if (credit.isUnlocked(entry, rt.counts, b.redeemed)) unlocked.push([entry, ids]);
-			else if (index.lockedPolicy !== 'ignore') keep.push(...ids);
+			if (credit.isUnlocked(entry, rt.counts, b.redeemed)) {
+				// An open book's ids in a stage still closed wait for it under either policy (8.16).
+				const open = ids.filter((id) => credit.idOpen(index, entry, id, rt.counts, b.redeemed));
+				if (open.length) unlocked.push([entry, open]);
+				if (open.length < ids.length) keep.push(...ids.filter((id) => !open.includes(id)));
+			} else if (index.lockedPolicy !== 'ignore') keep.push(...ids);
 			else dropped.push(...ids);
 		}
 		const ownFields = settleOwn(b, rt, index, keep, dropped);
@@ -2225,7 +2400,7 @@ function createGame(options = {}) {
 			// tells the two apart, and a title whose rights are out holds the rest too, so that hold
 			// is announced here.
 			const waited = ids.filter((id) => !provisional.has(id) && sent.has(id)).length;
-			if (waited) lines.push(`${ICON.unlocked} ${code(b.slot)} ${bold(entryLabel(entry))} unlocked, ${plural(waited, 'check')} sent`);
+			if (waited) lines.push(`${ICON.unlocked} ${code(b.slot)} ${bold(entryLabel(entry))} ${openedWords(index, entry, rt.counts)}, ${plural(waited, 'check')} sent`);
 			const paused = ids.filter((id) => !provisional.has(id) && onHold.has(id));
 			if (paused.length) {
 				lines.push(creditLine(b, entry, [], [], rt.checked, b.pending, keep, { paused, until: split.untilOf.get(entry) || null, pausedBefore: b.held }));
@@ -2282,13 +2457,16 @@ function createGame(options = {}) {
 			const entry = index.byKey.get(entryKey);
 			if (!entry) continue;
 			const sent = ids.filter((id) => pending.has(id));
-			const held = ids.filter((id) => banked.has(id));
+			const waiting = ids.filter((id) => banked.has(id));
+			const open = credit.isUnlocked(entry, rt.counts, b.redeemed);
+			const staged = open ? waiting.filter((id) => !credit.idOpen(index, entry, id, rt.counts, b.redeemed)) : [];
+			const held = waiting.filter((id) => !staged.includes(id));
 			const paused = ids.filter((id) => onHold.has(id));
 			const pendingBefore = [...pending].filter((id) => !sent.includes(id));
-			const bankedBefore = [...banked].filter((id) => !held.includes(id));
+			const bankedBefore = [...banked].filter((id) => !waiting.includes(id));
 			const pausedBefore = [...onHold].filter((id) => !paused.includes(id));
 			const until = Math.max(b.holdUntil > t ? b.holdUntil : 0, b.expired[entryKey] > t ? b.expired[entryKey] : 0) || null;
-			announce(b, creditLine(b, entry, sent, held, rt.checked, pendingBefore, bankedBefore, { paused, until, pausedBefore }));
+			announce(b, creditLine(b, entry, sent, held, rt.checked, pendingBefore, bankedBefore, { paused, until, pausedBefore, staged }));
 		}
 	}
 
@@ -2366,7 +2544,9 @@ function createGame(options = {}) {
 
 	/**
 	 * Per title handed in, its unearned locations whose item the seed's scout shows as a key item
-	 * (flags & 1) of another player who has not goaled or released.
+	 * (flags & 1) of another player who has not goaled or released. An audiobook's location counts
+	 * only while its stage is open (world 0.4.1's Book Progress): one in a later stage would only bank
+	 * if it were played now.
 	 * @param {Set<number>} earned earnedIds(b, rt), which every caller holds already
 	 * @returns {Map<object, Map<number, number>>} entry -> receiver's slot id -> key items; marked titles only
 	 */
@@ -2374,6 +2554,7 @@ function createGame(options = {}) {
 		const out = new Map();
 		const scout = rt && rt.scout && rt.scout.seed === b.seedName ? rt.scout : null;
 		if (!scout) return out;
+		const { counts } = countsFor(rt, index);
 		let done = null;
 		try {
 			const mon = monitor();
@@ -2386,7 +2567,7 @@ function createGame(options = {}) {
 			const where = credit.entryLocations(entry);
 			let by = null;
 			for (const id of [...where.main, ...where.checkpoints.map((cp) => cp.id)]) {
-				const item = earned.has(id) ? null : scout.items.get(id);
+				const item = earned.has(id) || !credit.idOpen(index, entry, id, counts, b.redeemed) ? null : scout.items.get(id);
 				if (!item || !(item.flags & 1) || item.player === scout.slotId || finished.has(item.player)) continue;
 				if (!by) by = new Map();
 				by.set(item.player, (by.get(item.player) || 0) + 1);
@@ -2679,6 +2860,13 @@ function createGame(options = {}) {
 		];
 		const pool = poolText(index);
 		if (pool) lines.push(pool);
+		const bp = knownProgress(index);
+		if (bp) {
+			// Book Progress that came before the link posted no arrival, so the line says where the stages are.
+			const k = credit.openStage(index, rt.counts);
+			const where = k >= bp.stages ? 'open to the end now' : `open to stage ${k} now`;
+			lines.push(`${ICON.book} Book Progress: its audiobooks open in ${bp.stages} stages, ${where}; each Book Progress from the multiworld opens the next stage of every one, ${bp.stages - 1} in all.`);
+		}
 		announce(next, lines.join('\n'));
 	}
 
@@ -2690,6 +2878,9 @@ function createGame(options = {}) {
 		const pool = index.pool;
 		if (!pool) return null;
 		const parts = [];
+		const bp = knownProgress(index);
+		// The item's name stays as it is in a count: 3 Book Progress.
+		if (bp) parts.push(`${bp.stages - 1} Book Progress`);
 		if (pool.wildTickets) parts.push(plural(pool.wildTickets, 'Wild Ticket'));
 		if (pool.fastForwards) parts.push(plural(pool.fastForwards, 'Fast Forward'));
 		if (pool.remoteControls) parts.push(plural(pool.remoteControls, 'Remote Control'));
@@ -5357,7 +5548,9 @@ function createGame(options = {}) {
 
 	/**
 	 * One binding's row for /apmedia status. done, ready and locked follow I24's reclassification and
-	 * add up to total; goalDone is the count maybeGoal compares (null while it counts nothing).
+	 * add up to total; goalDone is the count maybeGoal compares (null while it counts nothing); staged
+	 * counts the banked ids that wait for a stage (in banked too), and bookProgress is null without a
+	 * Book Progress block this bot reads or while the items are not known.
 	 * @param {{waitingFor?: string|null}} [opts] waitingFor: the asker's Discord id; the waiting-on
 	 *   summary (I26) goes only to the slot's own player
 	 */
@@ -5397,6 +5590,7 @@ function createGame(options = {}) {
 		const detail = b.stateDetail && typeof b.stateDetail === 'object' ? { ...b.stateDetail } : null;
 		const useful = known ? usefulOf(b, counts) : null;
 		const listening = listeningByTrap(b);
+		const bp = knownProgress(index);
 		return {
 			key: b.key,
 			watchId: b.watchId,
@@ -5430,6 +5624,10 @@ function createGame(options = {}) {
 			plexLists: listsRow(b, rt, index, sets),
 			pending: b.pending.length,
 			banked: b.banked.length,
+			staged: index ? stagedIds(b, index, counts).length : 0,
+			bookProgress: bp && known
+				? { have: progressHave(index, counts), copies: bp.stages - 1, open: credit.openStage(index, counts), stages: bp.stages }
+				: null,
 			wildTickets: { received, used: b.wildUsed, available: received === null ? null : Math.max(0, received - b.wildUsed) },
 			snacks: known ? { received: counts.snacks, spent: b.snackSpent, held: Math.max(0, counts.snacks - b.snackSpent) } : null,
 			snackBar: index && index.snackBar
@@ -5605,6 +5803,7 @@ function createGame(options = {}) {
 		index.entries.forEach((entry, position) => {
 			const raw = credit.entryStatus(entry, counts, b.redeemed, read.sets.checked);
 			if (raw !== 'ready' && !(raw === 'done' && isCollected(b, entry, read.sets))) return;
+			if (finishedEarly(b, index, entry, read.sets)) return;
 			const s = standing(b, entry, read);
 			if (s && s.status === 'ready') open.push({ s, position, tier: pickTier(s, ranges) });
 		});
@@ -5621,7 +5820,31 @@ function createGame(options = {}) {
 		return { ok: true, key: b.key, slot: b.slot, open: open.length, picks: open.slice(0, PICKS_MAX).map((o) => o.s), held };
 	}
 
+	/**
+	 * An audiobook finished before its last stage opened (world 0.4.1's Book Progress): its finish
+	 * banked and every other location of it earned, so nothing is left to earn by playing it.
+	 */
+	function finishedEarly(b, index, entry, sets) {
+		if (!knownProgress(index) || entry.k !== 'book') return false;
+		const where = credit.entryLocations(entry);
+		return where.main.length > 0 && where.main.every((id) => b.banked.includes(id)) && where.checkpoints.every((cp) => sets.earned.has(cp.id));
+	}
+
+	/**
+	 * A book whose next check, or with none left its unearned finish, waits for a stage Book Progress
+	 * has not opened. A finish another player's collect checked waits for none: the book is open, so
+	 * playing it to the end records that finish as the slot's own at once (creditIds' replayed ids).
+	 */
+	function waitsForStage(s) {
+		const st = s.stages;
+		if (!st) return false;
+		const next = s.checkpoints && s.checkpoints.next;
+		return next ? next.stage > st.open : st.open < st.of && st.finishWaits;
+	}
+
 	function pickTier(s, ranges) {
+		// Before the hint tiers: playing such a book earns nothing now, hinted or not.
+		if (waitsForStage(s)) return 6;
 		if (s.hints.some((h) => h.priority)) return 1;
 		if (s.hints.length) return 2;
 		if (s.heard && s.heard.heldBack.length) return 3;
@@ -5722,7 +5945,13 @@ function createGame(options = {}) {
 			const until = Math.max(b.holdUntil > t ? b.holdUntil : 0, expiry > t ? expiry : 0);
 			return until ? `${ICON.buffering} Earned already: a trap holds it until ${stamp(until)}.` : `${ICON.buffering} Earned already: a trap holds it.`;
 		}
-		if (b.banked.includes(id)) return `${ICON.locked} Earned already, waiting for its unlock: ${opens(s.opener)}`;
+		const st = s.stages;
+		const j = st ? credit.stageOf(indexFor(b), entry, id) : 1;
+		const closed = !!st && j > st.open;
+		if (b.banked.includes(id)) {
+			if (closed) return `${ICON.locked} Earned already, waiting for Book Progress: stage ${j} opens with the ${ordinal(j - 1)}${soFar(st.have)}.`;
+			return `${ICON.locked} Earned already, waiting for its unlock: ${opens(s.opener)}`;
+		}
 		if (s.status === 'locked') {
 			const ticket = s.opener && s.opener.tickets > 0
 				? ` A Wild Ticket opens it now: ${commandCode(`${cfg().commandPrefix || '!'}apmedia redeem ${s.ref}`)}.`
@@ -5730,6 +5959,9 @@ function createGame(options = {}) {
 			return `${ICON.locked} Locked: ${opens(s.opener)}${ticket}`;
 		}
 		const cp = credit.entryLocations(entry).checkpoints.find((c) => c.id === id);
+		if (cp && closed) {
+			return `${ICON.open} Open to ${formatDuration(st.openToMs)} (stage ${st.open} of ${st.of}): this check at ${formatDuration(cp.atMs)} is in stage ${j}, which opens with the ${ordinal(j - 1)} Book Progress${soFar(st.have)}.`;
+		}
 		if (cp) {
 			const at = formatDuration(cp.atMs);
 			const gap = s.heard && s.heard.gap && cp.atMs > s.heard.gap.fromMs ? s.heard.gap : null;
@@ -5745,6 +5977,9 @@ function createGame(options = {}) {
 			return floor > 0 ? `${ICON.open} Open: checkpoints earned through ${formatDuration(floor)}; this check is at ${at}.` : notStarted;
 		}
 		if (entry.k === 'movie' || entry.k === 'episode') return `${ICON.open} Open (${formatDuration(s.runtimeMs)}): this check comes when it is watched.`;
+		if (entry.k === 'book' && closed) {
+			return `${ICON.open} Open to ${formatDuration(st.openToMs)} of ${formatDuration(s.runtimeMs)} (stage ${st.open} of ${st.of}): this check comes when it is finished, and its last stage opens with the ${ordinal(st.of - 1)} Book Progress${soFar(st.have)}.`;
+		}
 		if (entry.k === 'book') return `${ICON.open} Open (${formatDuration(s.runtimeMs)}): this check comes when it is finished.`;
 		const tracks = Array.isArray(entry.tr) ? entry.tr : [];
 		const n = tracks.findIndex((tr) => Array.isArray(tr) && Number(tr[entry.k === 'mix' ? 6 : 5]) === id) + 1;
@@ -5823,9 +6058,15 @@ function createGame(options = {}) {
 				row.tracks = { done: main.filter((id) => checked.has(id)).length, total: main.length };
 			}
 			if (entry.k === 'mix') row.songs = songsOf(entry);
+			if (g.kind === 'series') row.number = entry.sq;
+			const stage = status === 'ready' ? rowStage(b, index, entry, counts) : null;
+			if (stage) row.stage = stage;
 			group.rows.push(row);
 			if (status === 'ready') readyRows.push({ entry, row });
 		}
+		// A series opens in step order, which a list whose `book:` piece named a later book first does
+		// not follow; the sort is stable, so a tie keeps list order.
+		for (const group of groups.values()) if (group.kind === 'series') group.rows.sort((x, y) => x.step - y.step);
 		const shown = [...groups.values()].filter((g) => g.rows.length);
 		const note = known ? '' : ' (its items are not reported yet, so this shows what was open at the start)';
 		const holds = holdsOf(b, index);
@@ -6498,7 +6739,7 @@ function createGame(options = {}) {
 	 * checkpoints up to that point (a span 0..atMs of the title); without: the title finished. by is
 	 * the Discord id of whoever asked: when it is not the slot's own player, the reply leaves out the
 	 * commands its strict tail suggests, which would act on the asker's own slot.
-	 * @returns {Promise<{ok: boolean, message: string, title?: string, sent?: number, banked?: number, dropped?: number, provisional?: boolean}>}
+	 * @returns {Promise<{ok: boolean, message: string, title?: string, sent?: number, held?: number, banked?: number, staged?: number, dropped?: number, provisional?: boolean}>}
 	 */
 	function creditManual(key, entryRef, { atMs = null, by = null } = {}) {
 		return api('manual credit', () => {
@@ -6525,18 +6766,24 @@ function createGame(options = {}) {
 			const out = creditIds(b, index, ids, event.at, 'manual');
 			if (rt.heardDirty) armHeardFlush(rt);
 			const title = bold(found.title);
+			const more = out.staged ? ` ${out.staged} more ${out.staged === 1 ? 'waits' : 'wait'} for Book Progress.` : '';
 			let message;
-			if (out.sent) message = `${ICON.done} ${title}: ${plural(out.sent, 'check')} sent.`;
-			else if (out.held) message = `${ICON.buffering} ${title}: ${plural(out.held, 'check')} held by a trap until ${stamp(out.until)}.`;
+			if (out.sent) message = `${ICON.done} ${title}: ${plural(out.sent, 'check')} sent.${more}`;
+			else if (out.held) message = `${ICON.buffering} ${title}: ${plural(out.held, 'check')} held by a trap until ${stamp(out.until)}.${more}`;
 			else if (out.banked && out.provisional) message = `${ICON.locked} ${title}: ${plural(out.banked, 'check')} held until the room reports ${code(b.slot)}'s items.`;
-			else if (out.banked) message = `${ICON.locked} ${title} is locked: ${plural(out.banked, 'check')} waiting for its unlock.`;
+			else if (out.staged) {
+				const bp = knownProgress(index);
+				const k = credit.openStage(index, rt.counts);
+				const next = bp && k < bp.stages ? `; stage ${k + 1} of ${bp.stages} opens with the ${ordinal(k)}${soFar(progressHave(index, rt.counts))}` : '';
+				message = `${ICON.book} ${title}: ${plural(out.staged, 'check')} waiting for Book Progress${next}.`;
+			} else if (out.banked) message = `${ICON.locked} ${title} is locked: ${plural(out.banked, 'check')} waiting for its unlock.`;
 			else if (out.dropped) message = `${title} is locked, and this slot ignores locked titles, so nothing counted.`;
 			else if (!ids.length) message = `${title} has no check ${event.type === 'span' ? 'up to that point' : 'left'} to earn.`;
 			else if (out.replayed) message = `${title} counts as this slot's own now: another player's collect had checked it.`;
 			else message = `Nothing new: ${title}'s checks up to there were counted already.`;
 			const own = by === null || by === undefined || discordIdOf(by) === b.userId;
 			if (index.strict) message += manualTail(b, rt, entry, event, out, own);
-			return { ok: true, message, title: found.title, sent: out.sent, held: out.held, banked: out.banked, dropped: out.dropped, provisional: out.provisional };
+			return { ok: true, message, title: found.title, sent: out.sent, held: out.held, banked: out.banked, staged: out.staged, dropped: out.dropped, provisional: out.provisional };
 		});
 	}
 
@@ -6571,7 +6818,7 @@ function createGame(options = {}) {
 	 * a main location, so finishing a title still takes watching it. A locked title banks under
 	 * locked_watches bank and is refused under ignore. A refusal spends nothing: a title with no
 	 * checkpoint left, or a seed made before world 0.3.0, which has no Fast Forwards.
-	 * @returns {Promise<{ok: boolean, message: string, title?: string, sent?: number, held?: number, banked?: number, left?: number}>}
+	 * @returns {Promise<{ok: boolean, message: string, title?: string, sent?: number, held?: number, banked?: number, staged?: number, left?: number}>}
 	 */
 	function fastForward(key, entryRef) {
 		return api('fast forward', () => {
@@ -6637,9 +6884,22 @@ function createGame(options = {}) {
 			store().bindings.patch(b.key, fields);
 			record('apmedia-fastforward', { slot: b.slot, title: found.title, sent: out.sent, held: out.held, banked: out.banked });
 			const left = ff.available - 1;
+			// The checks it banked for their stage, named by the lowest stage among them (8.16).
+			let waits = null;
+			if (out.staged) {
+				const bp = knownProgress(index);
+				const closed = ids.filter((id) => !earned.has(Number(id)) && !credit.idOpen(index, entry, id, rt.counts, b.redeemed));
+				const j = Math.min(...closed.map((id) => credit.stageOf(index, entry, id)));
+				const until = bp && Number.isFinite(j)
+					? ` banked until stage ${j} opens with the ${ordinal(j - 1)} Book Progress${soFar(progressHave(index, rt.counts))}`
+					: ' waiting for Book Progress';
+				waits = { count: out.staged, until };
+			}
+			const tail = waits ? `, ${waits.count}${waits.until}` : '';
 			let what;
-			if (out.sent) what = `${plural(out.sent, 'check')} sent.`;
-			else if (out.held) what = `${plural(out.held, 'check')} held by a trap until ${stamp(out.until)}.`;
+			if (out.sent) what = `${plural(out.sent, 'check')} sent${tail}.`;
+			else if (out.held) what = `${plural(out.held, 'check')} held by a trap until ${stamp(out.until)}${tail}.`;
+			else if (waits) what = `${plural(waits.count, 'check')}${waits.until}.`;
 			else if (out.banked) what = `${plural(out.banked, 'check')} banked until it unlocks.`;
 			else what = 'That reaches no checkpoint yet.';
 			return {
@@ -6649,6 +6909,7 @@ function createGame(options = {}) {
 				sent: out.sent,
 				held: out.held,
 				banked: out.banked,
+				staged: out.staged,
 				left,
 			};
 		});
@@ -6879,7 +7140,14 @@ function createGame(options = {}) {
 			const reopened = isCollected(b, entry, sets) && (collectedLeft(entry, sets) > 0 || switchOn(b, 'played', index));
 			if (credit.entryDone(entry, sets.checked) && !reopened) return { ok: false, message: `${bold(found.title)} is done already.` };
 			const keys = credit.redeemKeys(index, entry, rt.counts, b.redeemed);
-			if (!keys.length) return { ok: false, message: `${bold(found.title)} is open already.` };
+			if (!keys.length) {
+				const bp = knownProgress(index);
+				const k = credit.openStage(index, rt.counts);
+				if (bp && entry.k === 'book' && k < bp.stages) {
+					return { ok: false, message: `${bold(found.title)} is open already, to stage ${k} of ${bp.stages}: Book Progress opens its next stage, and a Wild Ticket opens no stage.` };
+				}
+				return { ok: false, message: `${bold(found.title)} is open already.` };
+			}
 			const available = rt.counts.wild - b.wildUsed;
 			if (available <= 0) {
 				return { ok: false, message: `${code(b.slot)} has no Wild Ticket to spend (${rt.counts.wild} received, ${b.wildUsed} used).` };
@@ -7069,7 +7337,8 @@ function createGame(options = {}) {
 	 * would refuse while it is not leaving; a leaving binding answers in any state, so Stop leaving
 	 * stays within reach. userId, boundAt and seedName are the stored binding's, for the buttons.
 	 * pausedReleases: the end of the Buffering in force (pausedUntil) lets a held check go, and so
-	 * moves the next title 15 minutes past it.
+	 * moves the next title 15 minutes past it. openStaged: how many of openChecks sit in a stage Book
+	 * Progress has not opened, which the exit banks.
 	 */
 	function leaveStatus(key) {
 		const b = bindingByKey(key);
@@ -7086,12 +7355,14 @@ function createGame(options = {}) {
 		const t = now();
 		let open = null;
 		let openChecks = null;
+		let openStaged = null;
 		let allChecked = null;
 		let rightsUntil = null;
 		if (known) {
 			const titles = leaveTitles(b, rt, index, t);
 			open = titles.length;
 			openChecks = titles.reduce((n, x) => n + x.ids.length, 0);
+			openStaged = titles.reduce((n, x) => n + x.ids.filter((id) => !credit.idOpen(index, x.entry, id, rt.counts, b.redeemed)).length, 0);
 			allChecked = everyLocationSent(b, rt, index);
 			if (titles.length && titles.every((x) => x.until)) rightsUntil = Math.min(...titles.map((x) => x.until));
 		}
@@ -7107,6 +7378,7 @@ function createGame(options = {}) {
 			known,
 			open,
 			openChecks,
+			openStaged,
 			allChecked,
 			since: was ? was.at : null,
 			titles: was ? was.titles : 0,

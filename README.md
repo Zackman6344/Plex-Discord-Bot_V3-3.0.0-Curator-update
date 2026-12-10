@@ -698,7 +698,7 @@ rebuild the catalog. `!book edit` on its own lists the forms.
 | `!book edit Hyperion` | Each detail and where it came from (your edit, your author-wide edit, file tags, Plex, folder name, Calibre, online), its section and what decided it, its Calibre match, and any doubts. |
 | `!book edit <book> title <text>` | Sets the title. `author`, `narrator` and `publisher` work the same way. |
 | `!book edit dan-simmons/hyperion narrator none` | Explicitly no narrator, where the folder name says "Various". `publisher none` works too. |
-| `!book edit The Fall of Hyperion series Hyperion Cantos 2` | This title's series and number. The number can be `2`, `0.5` or `#2`; a range such as `1-5` is kept as no number, and leaving the number out keeps the detected one. `series none` means no series. Quote a name that ends in a number: `series "Area 51"`. |
+| `!book edit The Fall of Hyperion series Hyperion Cantos 2` | This title's series and number. The number can be `2`, `0.5` or `#2`; a range such as `1-5` is kept as no number, and leaving the number out keeps the detected one. `series none` means no series. Quote a name that ends in a number: `series "Area 51"`. `/apmedia yaml` writes a book's series and number as `!book edit <book>` shows them, so a fix reaches every Plex Media list built after it. |
 | `!book edit Hyperion author-series Hyperion Cantos 1` | One series for all of the author's books, numbered one book per command (below). |
 | `!book edit Hyperion genre Science Fiction` | The library section for every recording of this title. Any name works; one that matches an existing section apart from case joins it. |
 | `!book edit Hyperion author-genre Science Fiction` | The section for all of the author's books that have no `genre` of their own. |
@@ -1366,8 +1366,12 @@ open (`starting_unlocks`: 3 unlock copies by default, more on a long list), and 
 sends the rest: one unlock per movie, album or book, one per 3 episodes of a show
 (`episodes_per_unlock`, or a season at a time with `tv_unlock: season`), and one per part of a
 playlist. A Wild Ticket (2 by default, fewer on a short list) opens a locked title of the player's
-choosing (one step of a show, one part of a playlist). The goal is to finish 80% of the list
-(`goal_percent`), and the bot sends it once that many titles are done.
+choosing (one step of a show, one part of a playlist, one book of a series). World 0.4.1 adds two
+audiobook settings, both off by default: with `book_series_order` the numbered books of a series
+share one unlock and open in series order, and with `book_progress` the audiobooks start open and
+open in stages, one more with each Book Progress item (**Audiobook series order** and
+**Audiobooks in stages**, below). The goal is to finish 80% of the list (`goal_percent`), and the
+bot sends it once that many titles are done.
 
 **Songs per unlock.** World 0.4.0 cuts a music playlist into parts of `songs_per_unlock` songs (1
 to 15), in the playlist's order, and gives the whole playlist one unlock, `Road Trip: Next 3 Songs`
@@ -1388,6 +1392,58 @@ parts longer than the setting, and generation stops for the whole seed, naming t
 Media list of Zack: entry 1 (Road Trip Part 1) holds 3 tracks, more than songs_per_unlock 1 (the
 YAML attached to /apmedia yaml again, which cuts the playlist at 1, or songs_per_unlock 0 would
 help)"); `off` gives each part an unlock of its own, and a higher number only renames the unlock.
+
+**Audiobook series order.** World 0.4.1's `book_series_order` (`more:book_series_order=true`)
+gives the numbered audiobooks of one series on a list one unlock, `The Expanse: Next Book`, with a
+copy for each of them: the first copy opens the lowest number, the second the next, and a 2.5 sits
+between 2 and 3. A book of the series with no number, such as a short story, keeps an unlock of its
+own, and so does a book the catalog gives no series, or a series and no number. Starting unlocks
+deal a series its copies as they deal a show's, one a pass. A Wild Ticket opens the one book it
+names and leaves the copies counting from the first book, so a ticket on the next locked book saves
+only the wait for the next copy. The series and the numbers are the catalog's, as
+`!book edit <book>` shows them, and `/apmedia yaml` writes them on every list it builds for world
+0.4.1 or later, whatever the option says, so a hand edit can turn the option on in such a list. A
+list built for an earlier version holds none, so the option turned on there by hand plans no series,
+and neither Generate nor the bot says so: it needs the file attached to `/apmedia yaml` again, with
+`more:book_series_order=true` typed or the option edited in it, which also picks its titles afresh.
+A series is its author and its name together, read without case or punctuation, so a series whose
+books carry two spellings of the author is two series, each with its own unlock:
+`!book edit <book> author <text>` fixes it for the next list. In `/apmedia list` each series has a
+heading of its own, and a locked book names the copy that opens it: "opened by The Expanse: Next
+Book (the 2nd)".
+
+**Audiobooks in stages.** World 0.4.1's `book_progress` (`more:book_progress=true`) starts the
+list's audiobooks open, each with a starting copy of its own outside `starting_unlocks` (with
+`book_series_order` on, each series' first book), and opens them in stages: `book_progress_stages`
+of them (`more:book_stages=`, 2 to 20, 10 by default), each an equal share of the book's running
+time. Stage 1 is open from the start, and each Book Progress opens the next stage of every
+audiobook on the list, wherever in the multiworld it is found. The pool holds one fewer Book
+Progress than the stages, or fewer on a short list, whose audiobooks then open in fewer stages
+(**Items and traps**, below); a list whose own `exclude_locations` leave room for none opens its
+audiobooks whole as they unlock, as with the setting off. A book that opens later, by its series'
+next copy or a Wild Ticket, opens to the stage the others have reached, and a Wild Ticket opens no
+stage. A checkpoint sits in the stage its time falls in, one on a seam in the earlier stage, and a
+book's finish in the last. A checkpoint played in a stage not open yet is banked, under either
+`locked_watches` setting, and goes out once Book Progress opens its stage; a book finished early is
+done, and counts toward the goal, once its last stage opens. Each Book Progress posts "`ZackPlex`
+got Book Progress from `Watcher`: its audiobooks are open to stage 2 of 10." ("... are open to the
+end." with the last), then the checks it lets out: "`ZackPlex` **Emma by Jane Austen** open to
+stage 2 of 10, 2 checks sent". A book finished early reads "`ZackPlex` finished **Emma by Jane
+Austen**, 6 checks waiting for Book Progress: its last stage opens with the 9th (1 so far)".
+
+The slot's welcome says how many stages its audiobooks open in and how far they are open, and
+`/apmedia status` adds "Book Progress: 1 of 9 received; audiobooks open to stage 2 of 10." and
+counts the checks waiting for Book Progress apart from those banked until an unlock. In
+`/apmedia list` a ready audiobook's row ends "open to 2h (stage 2 of 10)", or "finished, 6 checks
+waiting for Book Progress" once it was finished early, and `/apmedia progress` of the book adds
+"Open to 2h of 10h (stage 2 of 10); stage 3 opens with the 2nd Book Progress (1 so far)." Its
+picks put a book whose next check, or with none left its unearned finish, waits for a stage after
+every title that earns now, and leave out one finished early. A book whose finish another player's
+collect checked, with no checkpoint left to earn, waits for no stage: under the `played` switch it
+ranks among the titles that earn now, its pick reading its length to finish ("1h50m to finish");
+while a checkpoint is left, the next one decides. A Fast Forward whose checkpoint is in a stage not
+open yet banks it and is spent, `/apmedia check` counts the checks that wait apart ("3 more wait for
+Book Progress."), and a hint ping on such a check names the Book Progress that opens its stage.
 
 **Timesanity.** Every title also has checkpoints at fixed times into it: every 15 minutes of a
 movie, every 10 of an episode and every 30 of an audiobook by default, and none in albums and
@@ -1434,7 +1490,8 @@ five places:
 
 A title played before its unlock arrives keeps its checks banked (`locked_watches: bank`, the
 default), and they go out with a 🔓 line when the unlock comes. With `ignore`, it counts for
-nothing.
+nothing. An audiobook's checks in a stage Book Progress has not opened are banked under either
+setting (**Audiobooks in stages**, above).
 
 **Locked playlist songs in voice.** Before the bot plays a song in its voice channel, it looks for
 the song in the playlist parts still locked on the lists of the people listening (in the channel,
@@ -1490,14 +1547,18 @@ says what a list's pool will hold, and the slot's welcome what it holds.
   audiobook's included. Under `timesanity_strict` it counts the 10 minutes from where everything
   before is heard as heard instead, and sends what that reaches; one that reaches no checkpoint
   yet is spent all the same. It never sends a watch, a track or a finish, and on a locked title its
-  checkpoint is banked (refused under `locked_watches: ignore`).
+  checkpoint is banked (refused under `locked_watches: ignore`). On an audiobook in stages, a
+  checkpoint in a stage not open yet is banked until Book Progress opens it, and the Fast Forward
+  is spent.
 - **Remote Control** (1 by default, `remote_controls`) works by itself: one that arrives while a
   trap is at work on the slot ends it, and otherwise it is kept and blocks the next trap. With more
   than one at work, it takes Buffering first, then the Rights Expired that ends last, then the trap
   acting on what the bot plays, then the oldest one waiting to hit.
-- Wild Tickets, Fast Forwards and Remote Controls, in that order, fit only where the unlocks leave
-  room among the list's own watches, tracks and finishes, so a short list gets fewer: 15 movies
-  with 3 starting unlocks have room for 3, two Wild Tickets and a Fast Forward.
+- Book Progress (with `book_progress` on), Wild Tickets, Fast Forwards and Remote Controls, in that
+  order, fit only where the unlocks leave room among the list's own watches, tracks and finishes,
+  so a short list gets fewer: 15 movies with 3 starting unlocks have room for 3, two Wild Tickets
+  and a Fast Forward, and three audiobooks alone at 10 stages have room for 3 Book Progress and
+  nothing more, so they open in 4 stages.
 - **Traps** are `trap_percentage` of the filler, rounded down (0 by default, so a list has none
   unless its YAML asks), shared among the seven by their weights (`buffering_weight` and so on).
 
@@ -1589,13 +1650,15 @@ account goes, the history rows already read for it go too.
    restart the Launcher. **Keep it installed for as long as any Plex Media seed's room is in
    use**: `!ap next` rebuilds the seed with it, and without it answers every slot in that room
    from sphere 1. Every YAML the bot writes requires the world version it ships with
-   (`requires:` names Plex Media 0.4.0), and Archipelago refuses those files while an older
+   (`requires:` names Plex Media 0.4.1), and Archipelago refuses those files while an older
    version is installed, so install the file again whenever `/apmedia apworld` says the PC has
-   another version, before the new YAMLs are generated. A YAML written for 0.2.0 or 0.3.0 still
-   generates under 0.4.0, its playlist in parts of up to 15 songs, each an unlock of its own, and
-   `!ap next` rebuilds a seed made with 0.3.0 the same way. One written for 0.2.0 gets the item
-   options at their defaults: 2 Fast Forwards and 1 Remote Control where the list has room,
-   snacks for the rest of the filler, and no traps.
+   another version, before the new YAMLs are generated. A YAML written for 0.2.0, 0.3.0 or 0.4.0
+   still generates under 0.4.1, a 0.4.0 one exactly as 0.4.0 planned it and the older ones with
+   their playlist in parts of up to 15 songs, each an unlock of its own, and `!ap next` rebuilds a
+   seed made with any of them the same way. One written for 0.2.0 gets the item options at their
+   defaults: 2 Fast Forwards and 1 Remote Control where the list has room, snacks for the rest of
+   the filler, and no traps. Once a seed made with 0.4.1 holds a Book Progress, keep the bot at
+   0.4.1 or later: an older bot counts Book Progress as an unlock and sends every stage at once.
 3. Link your friends' Plex accounts with `/apmedia account user:@them plex:<their Plex name>`, and
    let them accept. Their lists can then leave out what they have already watched.
 4. Each player builds a list with `/apmedia yaml`, from its options or from a YAML they made in the
@@ -1648,9 +1711,9 @@ player can make their YAML there and have the bot fill in the titles:
    slot name under Player Name (1 to 16 characters, no `{`, `}` or `%`).
 4. Set the options. The group **Your list (the bot picks the titles)** tells the bot what to pick:
    a preset, a count per kind, titles, playlists or a collection, a genre and years for the
-   random picks, whether to leave out what the player has watched, episodes per show, and the
-   list's name. The other groups hold the game options, which the bot copies into the finished
-   file as they are.
+   random picks, whether to leave out what the player has watched, episodes per show, the list's
+   name, and how many books one random pick takes from an audiobook series. The other groups hold
+   the game options, which the bot copies into the finished file as they are.
 5. Choose **Export Options** and save the file.
 6. Attach it to `/apmedia yaml` (`file:`), or to a `!apmedia yaml` message. The bot picks the
    titles from the library and replies with the finished YAML.
@@ -1722,9 +1785,9 @@ own player's slash replies (**Waiting-on marks**, below).
 - The Options Creator's Item & Location Options (`local_items`, `exclude_locations` and the rest)
   offer only the world's fixed names: `Unlock 1` to `Unlock 20000`, `Check 1` to `Check 60000`,
   the items Popcorn, Nachos, Large Soda, Candy Bar, Hot Dog, Soft Pretzel, Ice Cream Sandwich,
-  Wild Ticket, Fast Forward, Remote Control, Buffering, Rights Expired, Commercial Break, Shuffle
-  Mode, Rewind, Intermission and Slow Motion, the item groups Snacks, Useful, Traps and
-  Everything, and Everywhere. A title gets its item and its locations only when the seed is
+  Wild Ticket, Fast Forward, Remote Control, Book Progress, Buffering, Rights Expired, Commercial
+  Break, Shuffle Mode, Rewind, Intermission and Slow Motion, the item groups Snacks, Useful, Traps
+  and Everything, and Everywhere. A title gets its item and its locations only when the seed is
   generated. Everything and Everywhere mean the player's own list; Snacks, Useful (Wild Ticket,
   Fast Forward and Remote Control) and Traps mean those items.
 - The first-seed rehearsal (Phase 17A of [BUGTESTING.md](BUGTESTING.md)) ran world 0.2.0 on
@@ -1775,7 +1838,12 @@ own player's slash replies (**Waiting-on marks**, below).
   a disconnect sends no death, and the bot's `voice-close` log line shows it. What another game does
   with a death or a trap from the bot is up to that game's client. Two of the owner's slots in one
   room (a death or a trap acting once for the person, a song's death dropped by the other slot) have
-  no live step before the throwaway-seed test of world 0.5.0.
+  no live step before the throwaway-seed test of world 0.4.2.
+- Tested offline only, as of 2026-12-09: world 0.4.1's audiobook series order and audiobooks in
+  stages, on the world's side with the frozen Archipelago 0.6.8 and on the bot's side against a
+  stand-in room. Phase 23 of [BUGTESTING.md](BUGTESTING.md) is their checklist: the install of
+  0.4.1 beside a running seed of 0.4.0, then a throwaway seed of two lists, one holding a series
+  and one an audiobook in three stages.
 - `!viewqueue` still lists locked songs: each is skipped when it reaches the head of the queue. A
   song is matched as voice credit matches it, by rating key, then part id, then artist and title,
   so another recording with a locked song's artist and title is skipped as that song.
@@ -1930,6 +1998,7 @@ progression item): "• The Matrix (1999) · 2h16m · 🔑 2 key items for `Link
 items first, three players named and the rest counted, and never which item. Their `/apmedia status`
 adds them up in one line: "> 🔑 Other players wait on 3 of your open titles: 5 key items for `Link`
 and `Zelda`." Players who have goaled or released are left out, and so are locked and done titles.
+An audiobook's location in a stage Book Progress has not opened counts only once that stage opens.
 Until the room answers, the list says "🔑 What other players wait on in your titles shows once the
 room answers: ask again in a moment.", and while the slot is not connected "🔑 What other players
 wait on shows once `ZackPlex` is connected." **The marks are a peek at what the slot's locations
@@ -1968,8 +2037,11 @@ nothing goes while the slot is not connected, stale or orphaned. A stop and star
 reply ending "Its polite exit stops with it.", and so does a retry onto the room's new seed, whose 🟢
 line ends "Its polite exit ended with the old seed."; a relink never resumes one. **It never sends a
 locked title's checks, spends no Wild Ticket and offers no `!release`**, and the checks it sends
-stay sent. While it leaves, the goal counts every finished title, collected ones too, so a goal the
-finished titles reach goes out at once, at its start too, and `played` turned on during it adds
+stay sent. An audiobook's checks in a stage Book Progress has not opened are banked instead, the
+question counts them ("8 titles (64 checks, 5 of them waiting for Book Progress)"), and the leave
+ends once Book Progress has opened their stages and they are sent. While it leaves, the goal counts
+every finished title, collected ones too, so a goal the finished titles reach goes out at once, at
+its start too, and `played` turned on during it adds
 "While its polite exit runs, the goal still counts every finished title." to its answer. A stale,
 orphaned or duplicate slot cannot start one, nor can one that has not connected yet.
 
@@ -2020,7 +2092,7 @@ the channel, whatever the announce settings say.
 **DeathLink.** The `deathlink` switch (`/apmedia switch deathlink on`, also `death` or `dl`) makes a
 slot one of the room's DeathLink games: it sends a death when its player walks out of a title or
 loses a song in the bot's voice channel, and the room's deaths reach what its player plays. Every
-seed made so far (world 0.4.0 and older) has it off for every slot until the slot's player turns it
+seed made so far (world 0.4.1 and older) has it off for every slot until the slot's player turns it
 on, and turning it on or off tells the room at once.
 
 - **A walk-out.** A movie or episode of the slot's list, open and not finished, whose Plex session
@@ -2213,7 +2285,7 @@ gone (naming 5 slots at most), or 3 failed Plex history reads in a row, and othe
 `2 slots, 2 connected, Plex history read 1m ago`. While `archipelagoInstallDir` names an install
 whose `plex_media.apworld` is missing or is not the bot's own build, the line ends with a note and
 the fix, such as
-`; the installed plex_media.apworld is world 0.3.0, the bot's is 0.4.0: /apmedia apworld`, and its
+`; the installed plex_media.apworld is world 0.4.0, the bot's is 0.4.1: /apmedia apworld`, and its
 status stays as it was, so the note sends no DM. The command log (`npm run logs -- --raw`) gains
 `apmedia-credit`, `apmedia-refused`, `apmedia-reconnected`, `apmedia-stale`, `apmedia-orphaned`,
 `apmedia-goal`, `apmedia-gap`, `apmedia-locked-play`, `apmedia-intro`, `apmedia-switch`,
@@ -2249,9 +2321,13 @@ pure tests, and `--only A0,F` runs scenarios by the class name's part before its
 `A0` the built file, `A1` the Options Creator's rules, `A` both solo lists, `F` the item-link seed
 with the `!ap next` worker's checks, `G` that run against MultiServer, `H` the list settings
 and three Options Creator exports, two of which the bot fills in and Archipelago generates
-together, and `I` a playlist at 3 songs per unlock beside the same playlist in whole parts.
-`--update-golden` rewrites the golden files: builder 1's ids and names, one seed's slot_data for
-the bot's tests, and the three Options Creator exports. Use it only for a deliberate change. A
+together, `I` a playlist at 3 songs per unlock beside the same playlist in whole parts, and from
+world 0.4.1 `J`, a list with an audiobook series in series order and Book Progress beside one that
+lists a book of the series with both off, and `L`, audiobooks in stages on two lists, one of
+audiobooks alone, and a list whose excluded finishes take all of its Book Progress.
+`--update-golden` rewrites the golden files: builder 1's ids and names, two seeds' slot_data for
+the bot's tests (scenario B's and, from world 0.4.1, scenario J's), and the three Options Creator
+exports. Use it only for a deliberate change. A
 change to slot_data fails `test_pure.py`'s check of the bot's songs fixture on that run, since the
 pure tests run before the goldens are written; the next run passes. A change of ids or names also
 needs `BUILDER_VERSION` raised in `helpers/apMediaContracts.js` and
@@ -2269,30 +2345,31 @@ unlike `/config`'s first-run bootstrap.
 
 | Command | Who | What it does |
 | ------- | --- | ------------ |
-| `/apmedia yaml [name] [file] [options]` | Anyone; with `for:`, the owner | Builds a list from the library and attaches it as a YAML for the next seed, with its counts, how each music playlist opens, how many titles start open, what the goal needs, and the Fast Forwards, Remote Controls, traps and snacks its pool holds. With `file:`, it fills in a YAML made in the Archipelago Options Creator, or one it wrote before, and keeps the file's settings. It needs a name or a file. A player's own reply has a **Send to the owner** button while `ownerId` is set (**Send to the owner**, above). See **Building a list** and **Filling in a YAML** below. |
+| `/apmedia yaml [name] [file] [options]` | Anyone; with `for:`, the owner | Builds a list from the library and attaches it as a YAML for the next seed, with its counts, how each music playlist and audiobook series opens, how many titles start open, what the goal needs, and the Book Progress, Fast Forwards, Remote Controls, traps and snacks its pool holds. With `file:`, it fills in a YAML made in the Archipelago Options Creator, or one it wrote before, and keeps the file's settings. It needs a name or a file. A player's own reply has a **Send to the owner** button while `ownerId` is set (**Send to the owner**, above). See **Building a list** and **Filling in a YAML** below. |
 | `/apmedia apworld` | Owner | Attaches `plex_media.apworld`, built in memory, with the install steps, and compares the whole file with `<archipelagoInstallDir>\custom_worlds\plex_media.apworld`, which it only reads. The reply says when the installed copy is another version, holds files that differ from this build (naming up to three), or is not a valid zip, which stops every Archipelago program on the PC from starting. The reply is public. |
-| `/apmedia progress [title] [slot]` | The bound player, or the owner | Where a title stands and what holds it back. With no title, every title a gap holds back, then up to five titles to watch next. |
+| `/apmedia progress [title] [slot]` | The bound player, or the owner | Where a title stands and what holds it back. With no title, every title a gap holds back, then up to five titles to watch next. An audiobook in stages says how far it is open and which Book Progress opens its next stage, and a book whose next check waits for a stage comes after every title that earns now (**Audiobooks in stages**, above). |
 | `/apmedia account [user] [plex] [shared]` | Owner; anyone, for `plex:none` on themselves | No user: the server's Plex accounts. A user alone: who they are linked to. A user and a Plex name (in full) or id: links them, and they get Accept and Decline buttons. An account already linked to someone else needs `shared:True`. `plex:none` unlinks them, and on its own takes back your own link. |
 | `/apmedia link <slot> [user] [watch]` | Anyone, for a slot they hold the `!ap claim` on or nobody holds; the owner, for anyone | Ties a Plex Media slot of a watched room to a Discord user. A link for yourself takes the slot's `!ap claim` when nobody holds it and the room, read already, has the slot, and the reply's 📌 line names the pings the claim starts with and the commands that change them; a link the game then refuses gives the claim back. A player is refused a slot someone else has claimed, naming them and the `!ap unclaim` that frees it, and asked to claim the slot first while its room has not been read. The owner's link for someone else claims nothing. Without `watch:` the room is the one where they claimed the slot, unless another watched room has a slot of that name too, the only room watched, or for a player with no claim the one room that has the slot once every room has been read. A player with no claim is told when no watched room has a Plex Media slot of that name, and gets the `!ap claim` of the one room not read yet when no room read so far has it, or who holds that claim there; anything else is asked back with the watches' ids. The reply says when progress an unlink kept comes back (**Unlinking a slot with progress**, above). |
 | `/apmedia unlink <slot>` | The bound player, or the owner | Drops the link. A slot holding progress is asked about first, with **Unlink, keep 30 days** and **Unlink and drop** for the asker (on `!`, `!apmedia unlink <slot> keep` or `drop`); dropped, its unsent checks go with it, and the reply says how many. It also ends a polite exit and deletes the slot's Plex playlists, and the reply says so. See **Unlinking a slot with progress**, above. |
 | `/apmedia retry [slot]` | The bound player, or the owner | Reconnects a refused, stale or orphaned slot. A stale one takes on the seed the room is on when it connects: another seed starts it over, and its own seed picks up where it left off. An orphaned one reconnects only on watch `#0`, once its Archipelago settings in `/config` are complete again, since no other watch number comes back. |
-| `/apmedia status [slot] [user]` | Anyone, for their own slots; the owner, for anyone's, and for every slot when nothing is named | Per slot: titles done, the goal, ready and locked counts, checks waiting or banked, Wild Tickets, Fast Forwards and Remote Controls on hand, the snacks and the Snack Bar's trades left, a Buffering or Rights Expired hold with the checks it holds, a trap at work, traps waiting to hit, the connection, the Plex account, how far the last Plex session got, and the last credit. The counts line says how many done titles another player's collect checked ("3 of 19 done, 1 of them by another player's collect") and reads the goal as the game counts it: "goal: finish 15 (4 so far)" while a collected title with checkpoints left counts toward it, "goal: finish 15 without collected titles" under the `played` switch (**Collected titles**, above). A 🚪 line says how far a polite exit got (**Giving up a slot**, above), and for the slot's own player, in a slash reply, a 🔑 line adds up what other players wait on in its open titles (**Waiting-on marks**, above). A 🚧 line counts the titles whose checkpoints a gap holds back (`/apmedia progress` lists them), a `Plex playlists:` line after the Plex account says how the slot's Plex playlists stand (**Plex playlists**, above), and a `Switches on:` line names the slot's switches that are on, `(from the YAML)` for one the seed turned on. |
-| `/apmedia list [show] [slot]` | The bound player, or the owner | `ready` (the default), `locked` or `done` titles, grouped by show, album, playlist and kind, each with its runtime. A playlist part's row names its first three songs and counts the rest: "• Road Trip Part 2 (Song D, Song E and Song F) · 9m". A locked title names the item that opens it, and which copy when it is not the first ("opened by Road Trip: Next 3 Songs (the 2nd)"), 💡 marks one somebody hinted, and ⛔ one whose rights Rights Expired took, until when. A title another player's collect checked ends " · collected, 8 checkpoints left", or " · collected" with none left, in the **💡 Hinted** block too, and the first line counts them (**Collected titles**, above). With the slot's `waiting` switch on, its own player's slash list marks each open title holding other players' key items, " · 🔑 2 key items for `Link` and `Zelda`", which no `!apmedia list` reply and nobody else's list shows (**Waiting-on marks**, above). While Buffering runs, every page has a ⏳ line under the counts with the checks it holds. The ready and locked views open with a **💡 Hinted** block of every title somebody hinted (**Hints**, above). A long list gets ◀ ▶ buttons that only the asker can use, for 30 minutes after their last use. |
-| `/apmedia check <title> [at] [slot]` | The bound player, or the owner | Counts a title by hand: finished, or with `at:` (`45m`, `1h30m`, `1:30:00`) its checkpoints up to that time. |
-| `/apmedia redeem <title> [slot]` | The bound player | Spends a Wild Ticket on a locked title. On a show it opens the episodes of that title's step, and on a playlist that one part, while its unlock's copies go on counting from part 1. |
-| `/apmedia ff <title> [slot]` | The bound player | Spends a Fast Forward on a title: its first checkpoint not earned yet, at any distance, or under `timesanity_strict` the next 10 minutes counted as heard. Never a watch, a track or a finish. |
+| `/apmedia status [slot] [user]` | Anyone, for their own slots; the owner, for anyone's, and for every slot when nothing is named | Per slot: titles done, the goal, ready and locked counts, checks waiting or banked (those waiting for Book Progress counted apart), Wild Tickets, Fast Forwards and Remote Controls on hand, the Book Progress received and how far the audiobooks are open, the snacks and the Snack Bar's trades left, a Buffering or Rights Expired hold with the checks it holds, a trap at work, traps waiting to hit, the connection, the Plex account, how far the last Plex session got, and the last credit. The counts line says how many done titles another player's collect checked ("3 of 19 done, 1 of them by another player's collect") and reads the goal as the game counts it: "goal: finish 15 (4 so far)" while a collected title with checkpoints left counts toward it, "goal: finish 15 without collected titles" under the `played` switch (**Collected titles**, above). A 🚪 line says how far a polite exit got (**Giving up a slot**, above), and for the slot's own player, in a slash reply, a 🔑 line adds up what other players wait on in its open titles (**Waiting-on marks**, above). A 🚧 line counts the titles whose checkpoints a gap holds back (`/apmedia progress` lists them), a `Plex playlists:` line after the Plex account says how the slot's Plex playlists stand (**Plex playlists**, above), and a `Switches on:` line names the slot's switches that are on, `(from the YAML)` for one the seed turned on. |
+| `/apmedia list [show] [slot]` | The bound player, or the owner | `ready` (the default), `locked` or `done` titles, grouped by show, album, playlist and kind, each with its runtime. A playlist part's row names its first three songs and counts the rest: "• Road Trip Part 2 (Song D, Song E and Song F) · 9m". With `book_series_order` on, each audiobook series has a heading of its own, and each of its rows starts with the book's number in the series: "• Book 2: <title> by <author> · <runtime>" ("Book 2.5:" for a fraction). A ready audiobook in stages ends "open to 2h (stage 2 of 10)" until its last stage opens, or "finished, 6 checks waiting for Book Progress" once it was finished early. A locked title names the item that opens it, and which copy when it is not the first ("opened by Road Trip: Next 3 Songs (the 2nd)"), 💡 marks one somebody hinted, and ⛔ one whose rights Rights Expired took, until when. A title another player's collect checked ends " · collected, 8 checkpoints left", or " · collected" with none left, in the **💡 Hinted** block too, and the first line counts them (**Collected titles**, above). With the slot's `waiting` switch on, its own player's slash list marks each open title holding other players' key items, " · 🔑 2 key items for `Link` and `Zelda`", which no `!apmedia list` reply and nobody else's list shows (**Waiting-on marks**, above). While Buffering runs, every page has a ⏳ line under the counts with the checks it holds. The ready and locked views open with a **💡 Hinted** block of every title somebody hinted (**Hints**, above). A long list gets ◀ ▶ buttons that only the asker can use, for 30 minutes after their last use. |
+| `/apmedia check <title> [at] [slot]` | The bound player, or the owner | Counts a title by hand: finished, or with `at:` (`45m`, `1h30m`, `1:30:00`) its checkpoints up to that time. An audiobook's checks in a stage not open yet wait for Book Progress, and the reply counts them apart. |
+| `/apmedia redeem <title> [slot]` | The bound player | Spends a Wild Ticket on a locked title. On a show it opens the episodes of that title's step, and on a playlist that one part, while its unlock's copies go on counting from part 1. On a book of an audiobook series in series order it opens that book alone, while the series' copies go on counting from its first book. A ticket opens no stage of an audiobook: a locked one opens to the stage the others have reached, and an open one short of its last stage answers "**Emma by Jane Austen** is open already, to stage 2 of 10: Book Progress opens its next stage, and a Wild Ticket opens no stage." |
+| `/apmedia ff <title> [slot]` | The bound player | Spends a Fast Forward on a title: its first checkpoint not earned yet, at any distance, or under `timesanity_strict` the next 10 minutes counted as heard. Never a watch, a track or a finish. On an audiobook in stages, a checkpoint in a stage not open yet is banked until Book Progress opens it, and the Fast Forward is spent. |
 | `/apmedia snackbar [buy] [slot]` | The bound player | The slot's snacks, the Snack Bar's price and the trades left; with `buy:`, one trade for a Fast Forward or a Remote Control. A Remote Control bought while a trap is at work goes straight to it. |
 | `/apmedia announce <on\|off> [slot]` | The bound player | Turns the slot's lines in the channel on or off. Refusals and other problems are posted either way. |
 | `/apmedia switch [name] [on] [slot]` | The bound player | The slot's opt-ins. With no name it lists each switch and what it does, with a name alone it shows that one, and with `on:` (prefix: `on`, `off`, `yes`, `no`, `true`, `false`, `1` or `0`) it sets it. The switches are `intro` (also `skip intro`), **Skip Intro as heard** (**Timesanity**, above); `played` (also `played only`), the goal counts only titles the slot earned itself (**Collected titles**, above); `waiting` (also `waiting for`), waiting-on marks in the player's private list and status (**Waiting-on marks**, above); `playlists` (also `plex playlists`), the two Plex playlists, for the bot owner's own slot only (**Plex playlists**, above); `deathlink` (also `death` or `dl`), deaths sent and received (**DeathLink**, above); `traplink` (also `tl`), traps sent and received (**TrapLink**, above); and `control` (also `plex control`) and `stops` (also `plex stops`), traps and deaths on the slot's own Plex player, each needing `homeOwnerToken` (**Plex control**, above). The view of `deathlink` or `traplink` adds a warning while `apMediaTraps` or `apMediaVoiceTraps` is off, `deathlink`'s also while `apMediaVoiceCredit` is off, and the view of `control` one while `apMediaPlexControl` is false or `apMediaVoiceTraps` is off; `stops` adds none. `name:` is suggested as you type, with each switch's state. |
-| `/apmedia leave <slot>` | Owner | Gives up a slot in its seed, the owner's own or a friend's. It asks first, with **Give it up** and **Cancel**; given up, the bot sends the slot's open titles' checks itself, one title every 15 minutes in the question's order (hinted titles first, then the ones other players are waiting on, then the rest), as items open more. The room gets one chat line, and the slot's channel a line when it starts, when every open title is sent and when it ends. Asked again, it says how far it got, with **Stop leaving**. Buffering pauses it, a title whose rights are out waits, and nothing goes while the slot is not connected; an unlink or a retry onto a new seed ends it. It offers no `!release` and spends no Wild Ticket. See **Giving up a slot**, above. |
+| `/apmedia leave <slot>` | Owner | Gives up a slot in its seed, the owner's own or a friend's. It asks first, with **Give it up** and **Cancel**; given up, the bot sends the slot's open titles' checks itself, one title every 15 minutes in the question's order (hinted titles first, then the ones other players are waiting on, then the rest), as items open more. The room gets one chat line, and the slot's channel a line when it starts, when every open title is sent and when it ends. Asked again, it says how far it got, with **Stop leaving**. Buffering pauses it, a title whose rights are out waits, and nothing goes while the slot is not connected; an unlink or a retry onto a new seed ends it. It offers no `!release` and spends no Wild Ticket. An audiobook's checks in a stage not open yet wait for Book Progress, and the question counts them. See **Giving up a slot**, above. |
 | `/apmedia help` | Anyone | The sub-help that `!apmedia ?` shows, privately. |
 
 Where the slot is optional, leaving it out picks your only linked slot; `status` then shows all of
 yours.
 
-**What `status` adds for items and traps**, each line only where it applies: "Fast Forwards: 2 to
-spend with `/apmedia ff`.", "Remote Controls: 1 on hand, each one blocking the next trap or ending
-the one on you.", "Snacks: 12. The Snack Bar takes 10 snacks a trade, 3 trades left
+**What `status` adds for items and traps**, each line only where it applies: in a seed with Book
+Progress, first, "Book Progress: 1 of 9 received; audiobooks open to stage 2 of 10.", then "Fast
+Forwards: 2 to spend with `/apmedia ff`.", "Remote Controls: 1 on hand, each one blocking the next
+trap or ending the one on you.", "Snacks: 12. The Snack Bar takes 10 snacks a trade, 3 trades left
 (`/apmedia snackbar`)." (never for a seed made with `snack_bar_trades: 0`),
 "⏳ Buffering: 7 checks held until 21:40." (before the slot's next check, "⏳ Buffering starts with
 the slot's next check and holds its checks for 15 minutes."), "⛔ Rights expired until 21:40:
@@ -2372,7 +2449,8 @@ is a whole list title is that title: `Murder at 1600` is the film.
 `music` (10 albums), `books` (3 audiobooks), `mixed` (6 movies, 1 show, 4 albums and 1 book) and
 `none`, which takes only what is counted or named. `movies`, `shows`, `albums` and `books` set
 totals, hand-picks included. `titles:` takes hand-picks split by `;`, each with an optional
-`movie:`, `show:` (with a season range such as `S1-2`), `album:` or `book:` in front.
+`movie:`, `show:` (with a season range such as `S1-2`), `album:` or `book:` in front, or `series:`
+for a whole audiobook series (**Series and stages in a list**, below).
 `playlist:` adds up to 10 Plex playlists split by `;` (**Several playlists**, below) and
 `collection:` a Plex collection, each in its own order, a music playlist in parts of 3 songs
 (**Songs per unlock**, above), and `genre:` and `years:` (`1990` or `1990-1999`) narrow the random
@@ -2392,7 +2470,8 @@ watched is known yet. The timers are `time-movies`, `time-episodes`, `time-album
 `max-episodes` (the most episodes from one show: random shows, a collection's shows and shows
 named without seasons; 24 by default) are options of their own, and the rarer settings go in
 `more:` as key=value, the way the prefix form writes them: `songs_per_unlock` (0 to 15, or
-`off`), `label`, `starting_unlocks`, `wild_tickets`, `strict`, `locked_watches`,
+`off`), `book_series_order`, `books_per_series` (1 to 50), `book_progress`, `book_stages` (2 to
+20), `label`, `starting_unlocks`, `wild_tickets`, `strict`, `locked_watches`,
 `checkpoint_items`, `snack_variety`, `fast_forwards`, `remote_controls`, `snack_bar_trades`,
 `snack_bar_price`, `trap_percentage` and the seven trap weights (`buffering_weight`,
 `rights_expired_weight`, `commercial_break_weight`, `shuffle_mode_weight`, `rewind_weight`,
@@ -2458,6 +2537,49 @@ same playlists. List: Playlist in a file from the Options Creator takes the same
 list there is refused: "List: Playlist (`list_playlist`) is random: write it as one text, several
 names split by `;`, the bot needs it to pick titles."
 
+**Series and stages in a list.** `series: The Expanse` in `titles:` puts every audiobook of that
+series on the list: one narration of each number, in number order (the one the player has in
+progress when exactly one is, else the first by catalog id), then its books with no number, by
+title. With `unwatched` on it starts at the first number the player has not finished and leaves out
+the finished ones after it, and a series they have finished is left out with a warning: "The
+Expanse: every book of it is finished, so it was left out. To keep it, turn unwatched off." A number
+the list holds already, in any narration, is not added again. The name is matched against each
+series of the catalog, alone and after its author, and the nearest one is taken as for any title. A
+title without `series:` never names a series, and one whose own name starts with `Series:` needs
+`book:` or its other kind in front. With `more:book_series_order=true`, a random audiobook pick from
+a series is a run of its books in number order, up to `more:books_per_series=` of them (1 to 50, 3
+by default), from the player's first unfinished book and without the finished ones after it while
+`unwatched` is on, and from the lowest number while it is off; `books` counts each series as one and
+every other audiobook as one, so `books:2` can bring two runs of three, and a series the list holds
+already is passed over. The reply then says how each series opens, after the playlists' lines and
+five lines at most for both: "`The Expanse`: 4 books in series order from Book 1, one per unlock.",
+with "; 1 more with no number opens on its own" before its full stop for a series that has such a
+book on the list, and "And 2 more series." past the five. A `book_series_order=true` typed for a
+list with no series adds "Book Series Order (`book_series_order`) opens an audiobook series one book
+at a time, and this list has none."
+
+`more:book_progress=true` starts the list's audiobooks open in stages, `more:book_stages=` of them
+(2 to 20, 10 by default; **Audiobooks in stages**, above). The reply's start line then reads "Starts
+with 2 open, and 3 audiobooks to stage 1 of 10; goal: ...", or "Starts with 3 audiobooks open to
+stage 1 of 10; goal: ..." when nothing else starts open, as does the file's second line, and its
+items line names the Book Progress first ("Items: 9 Book Progress, 2 Fast Forwards, 1 Remote
+Control, 31 snacks."). A list with too few places for the stages asked says so: "The list has room
+for 3 Book Progress, so its audiobooks open in 4 stages, fewer than the 10 asked for.", and so does
+one whose Book Progress take the place of useful items: "Book Progress takes the place of 2 of the
+Wild Tickets, Fast Forwards and Remote Controls the file asks for." A list whose own places cannot
+hold its Book Progress before they open its audiobooks gets "This list cannot hold its own 2 Book
+Progress before they open its audiobooks: Generate places them in other games' worlds, and a seed of
+this list alone fails to generate." An audiobook's finish waits for the last stage, and under
+`checkpoint_items: filler_only`, the default, no checkpoint holds one. Each unlock copy in the pool
+also needs a place that is free before its title opens, so under `anything` a series that opens on a
+novella too short for a stage-1 checkpoint can leave the copy for its next book nowhere to go. The
+warning can still miss a rare tight list, where an earlier Book Progress takes a place an unlock
+copy needs, and a seed of that list alone then stops at Generate. Its "fails to generate" holds
+under `accessibility: items`, the default, or `full`: under `minimal`, Generate leaves out what it
+cannot place once the goal can be met without it, so a seed of a list it warns about can generate
+alone. A `book_progress=true` typed for a list with no audiobook adds "Book Progress
+(`book_progress`) opens audiobooks in stages, and this list has none."
+
 **Filling in a YAML: `/apmedia yaml file:`.** The file is a YAML from the Archipelago Options
 Creator, or one the bot wrote. On `!` it is the message's first attachment named `.yaml` or
 `.yml`, else its first `.txt` or other text attachment, such as the `message.txt` Discord makes of
@@ -2490,9 +2612,9 @@ is not read, and the reply asks for the file.
   setting is read as written, as Archipelago reads it, so a playlist named Random is that
   playlist, and one written as a number is that number as Python writes it (`0.00001` is
   `1e-05`). An empty `list_preset` is `none`, as Archipelago reads it, and an empty text is no
-  text; an empty count, `list_max_episodes` or `list_unwatched` is refused. A file whose settings
-  count nothing and name nothing gets "Your list settings pick nothing: choose a preset, set a
-  count, or name titles, a playlist or a collection."
+  text; an empty count, `list_max_episodes`, `list_books_per_series` or `list_unwatched` is
+  refused. A file whose settings count nothing and name nothing gets "Your list settings pick
+  nothing: choose a preset, set a count, or name titles, a playlist or a collection."
 - **Weights are read as Archipelago rolls them.** A weighted setting with one choice above 0, as
   every one in the Launcher's Generate Template Options file, is that choice. Every choice a
   weighted or listed game option can roll has to be a value Archipelago reads, and a mapping whose
@@ -2501,7 +2623,11 @@ is not read, and the reply asks for the file.
   rolls it at generation; the reply names it with its default, which the summary uses, and so
   does a comment at the top of the finished file. A timer left random, or set by a trigger in the
   file, is refused when its lowest value would take the list past 60,000 locations, and the reply
-  names the lowest that fits. A value Archipelago would refuse is refused, by name: an empty one,
+  names the lowest that fits. A `book_progress` or `book_progress_stages` kept random, or set by a
+  trigger, is planned at its worst for the Book Progress warnings, on and at the most stages a
+  roll or a trigger can give, and each of those warnings then ends "That is at 10 stages with Book
+  Progress on, which a roll or a trigger in your file can give." A value Archipelago would refuse
+  is refused, by name: an empty one,
   a number with a decimal point (`50.0`), a toggle's `Random` (it takes only a lowercase
   `random`, and its words as written, without spaces around them), and a `random-range-…` that
   reaches past the option's own range. A Trap Percentage left random, or set by a trigger, is
@@ -2551,7 +2677,7 @@ is not read, and the reply asks for the file.
   name too.
 - **The reply** says the settings came from the file, how many of the file's titles a fresh pick
   replaced, and which options stay random, by the Creator's name and the file's key: six by name,
-  and the rest counted ("; and 19 more"). Past
+  and the rest counted ("; and 22 more"). Past
   Discord's 2,000 characters it counts the warnings and misses it leaves out; the next step and
   the tracker line stay. Text from the file or the library is escaped or in a code span, and a
   mention, a channel, a command, a timestamp or a custom emoji in it reads as typed.

@@ -14,7 +14,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { planSlot, resolveOptions, checkpointMinutes } = require('../helpers/apMediaPlan.js');
+const { planSlot, resolveOptions, checkpointMinutes, stageOf, _internal } = require('../helpers/apMediaPlan.js');
 const contracts = require('../helpers/apMediaContracts.js');
 
 const MIN = 60000;
@@ -299,6 +299,123 @@ test('the pool: useful items take the room the unlocks leave, trap_percentage of
 	assert.strictEqual(planSlot(films, { trap_percentage: 3, ...zero }).T, 0, 'no trap due: the weights do not matter');
 });
 
+// A book of a series as /apmedia yaml writes one: se and sq after au; sq null for one with no number.
+function seriesBook(w, sq, t = `Ember ${sq}`, au = 'Mara Holt', se = 'The Ember Saga') {
+	const entry = { k: 'book', id: `book:${w}`, w, t, au, se };
+	if (sq !== null) entry.sq = sq;
+	return { ...entry, d: 60 * MIN, pa: [[300, 700, 60 * MIN]] };
+}
+
+const EMBER = 'book-series|mara holt\nthe ember saga';
+
+test('book series order: the numbered books of a series share one unit and open in number order, one without a number keeps its own', () => {
+	const listed = [seriesBook('s/3', 3), seriesBook('s/1', 1), seriesBook('s/2.5', 2.5), seriesBook('s/2', 2), seriesBook('s/x', null), book('o1', [60 * MIN])];
+	const plan = planSlot(listed, { book_series_order: true });
+	assert.deepStrictEqual(plan.units.map((u) => [u.key, u.steps, u.prefix]), [[EMBER, 4, [0, 1, 2, 3, 4]], ['book|book:s/x', 1, [0, 1]], ['book|book:o1', 1, [0, 1]]]);
+	assert.deepStrictEqual(plan.entries.map((e) => e.step), [4, 1, 3, 2, 1, 1]);
+	for (let i = 0; i < listed.length; i++) assert.strictEqual(plan.entries[i].unit, contracts.unitKey(listed[i], { bookSeriesOrder: true }));
+	const off = planSlot(listed);
+	assert.deepStrictEqual(off.units.map((u) => u.key), listed.map((e) => `book|${e.id}`));
+	assert.deepStrictEqual([off.C, off.S, off.W, off.F, off.N_main], [plan.C, plan.S, plan.W, plan.F, plan.N_main], 'the option moves no count');
+	assert.deepStrictEqual(planSlot([seriesBook('a/1', 1), seriesBook('a/2', 2), seriesBook('a/3', 3), seriesBook('a/4', 4)], { book_series_order: true, starting_unlocks: 3 }).units[0].start, 3, 'one copy per pass');
+});
+
+test('book series order: a tie on a number goes to the earlier title by code point, as Python compares strings, then to the earlier entry', () => {
+	const astral = '\u{1F3AC} Cut';
+	const replacement = '\uFFFD Cut';
+	const listed = [seriesBook('t/b', 2, 'B'), seriesBook('t/1', 1), seriesBook('t/a', 2, 'A'), seriesBook('t/same2', 3, 'Same'), seriesBook('t/same1', 3, 'Same'),
+		seriesBook('t/astral', 4, astral), seriesBook('t/fffd', 4, replacement), seriesBook('t/e', 5, '\u00C9clair'), seriesBook('t/z', 5, 'Zebra')];
+	const plan = planSlot(listed, { book_series_order: true });
+	assert.deepStrictEqual(Object.fromEntries(listed.map((e, i) => [e.w, plan.entries[i].step])),
+		{ 't/1': 1, 't/a': 2, 't/b': 3, 't/same2': 4, 't/same1': 5, 't/fffd': 6, 't/astral': 7, 't/z': 8, 't/e': 9 },
+		'U+FFFD before the astral title, Z before the accented E, as plan.py sorts them');
+});
+
+test('book progress: stageOf is plan.py\'s stage_of, a seam in the earlier stage, exact past 2^53 / 20 as well', () => {
+	assert.deepStrictEqual([30, 60, 90, 120].map((m) => stageOf(m * MIN, 160 * MIN, 10)), [2, 4, 6, 8]);
+	assert.deepStrictEqual([10, 20, 80].map((m) => stageOf(m * MIN, 100 * MIN, 10)), [1, 2, 8]);
+	// Python's (450000000000000 * 20 + 10 ** 15 - 1) // 10 ** 15 is 9, and 10 for 5e14; in doubles the first sum rounds up to 10 ** 16.
+	assert.deepStrictEqual([stageOf(450000000000000, 1e15, 20), stageOf(500000000000000, 1e15, 20)], [9, 10]);
+});
+
+test('book progress: every audiobook starts with a copy of its own, Book Progress takes the room before the useful items, and the books open at the start are counted apart', () => {
+	const listed = [movie('m1', 100 * MIN), movie('m2', 100 * MIN), book('pride', [110 * MIN]), book('hobbit', [160 * MIN]), book('atlas', [878 * MIN])];
+	const plan = planSlot(listed, { book_progress: true });
+	assert.deepStrictEqual([plan.BP, plan.stages, plan.S, plan.S_books, plan.W, plan.FF, plan.RC, plan.displaced], [4, 5, 4, 3, 0, 0, 0, 3]);
+	assert.deepStrictEqual(plan.units.map((u) => u.start), [1, 0, 1, 1, 1]);
+	assert.deepStrictEqual([plan.startOpen, plan.startOpenMs, plan.startBooks], [1, 100 * MIN, 3], 'the books open to stage 1 apart from the titles open whole');
+	assert.deepStrictEqual(plan.entries[2].stages, [2, 3, 5]);
+	assert.ok(!('stages' in plan.entries[0]), 'a movie row has none');
+	const off = planSlot(listed);
+	assert.deepStrictEqual([off.BP, off.stages, off.S, off.S_books, off.startBooks, off.displaced, off.startOpen], [0, 0, 3, 0, 0, 0, 3]);
+	assert.ok(!('stages' in off.entries[2]));
+	assert.strictEqual(planSlot([movie('m1'), movie('m2')], { book_progress: true }).displaced, 0, 'no audiobook, nothing displaced');
+});
+
+test('book progress: a list left no room for one gives the books\' starts back, as plan.py deals it (only a hand-made list reaches it here)', () => {
+	// Mixes with no track of 30 s, which entries.py refuses and the builder never writes, leave the book no room.
+	const skit = (part) => ({ k: 'mix', id: `pl:9:${part}`, pl: 9, part, t: 'Skit', d: 20000, tr: [[90 + part, 1, 'Skit', 20000, 80 + part, 'Band']] });
+	const plan = planSlot([book('b', [60 * MIN]), skit(1), skit(2)], { book_progress: true });
+	assert.deepStrictEqual([plan.BP, plan.stages, plan.S_books, plan.S, plan.units.map((u) => u.start), plan.startBooks, plan.startOpen], [0, 0, 0, 2, [1, 1, 0], 0, 2]);
+});
+
+// Twin only: plan.py has no progressShort, which the builder's own-places warning reads (08-wave5.md 8.16).
+test('book progress: progressShort when the list\'s own places cannot hold its Book Progress before they open its audiobooks', () => {
+	const books = [book('pride', [110 * MIN]), book('hobbit', [160 * MIN]), book('atlas', [878 * MIN])];
+	const alone = planSlot(books, { book_progress: true });
+	assert.deepStrictEqual([alone.BP, alone.progressShort], [3, true], 'filler_only: the finishes need every Book Progress, and nothing else can hold one');
+	const anything = planSlot(books, { book_progress: true, checkpoint_items: 'anything' });
+	assert.deepStrictEqual([anything.BP, anything.progressShort], [3, false], 'checkpoints hold one each, by their stage less one');
+	const watch = planSlot([movie('m1'), ...books], { book_progress: true, checkpoint_items: 'anything', timesanity_books: 0 });
+	assert.deepStrictEqual([watch.BP, watch.progressShort], [4, false], 'a started movie\'s watch and five checkpoints for 4');
+	const nine = [album('a9', Array(9).fill(60000)), ...books];
+	const series = planSlot([...nine, seriesBook('s/1', 1), seriesBook('s/2', 2)], { book_progress: true, book_series_order: true });
+	assert.deepStrictEqual([series.BP, series.progressShort], [9, false], 'a series\' later book holds none, and its copy costs the list nothing past it');
+	const timed = (w, sq, minutes) => ({ ...seriesBook(w, sq), d: minutes * MIN, pa: [[300, 700, minutes * MIN]] });
+	const steps = planSlot([timed('t/1', 1, 20), timed('t/2', 2, 130), timed('t/3', 3, 20)], { book_progress: true, book_series_order: true, checkpoint_items: 'anything' });
+	assert.deepStrictEqual([steps.BP, steps.progressShort], [1, true],
+		'the first book holds no stage-1 place, so the second book\'s copy has nowhere to sit before its two stage-1 checkpoints open');
+	assert.strictEqual(planSlot(books).progressShort, false, 'with book_progress off');
+	const films = planSlot([...Array.from({ length: 15 }, (_, i) => movie(`m${i}`)), book('b', [60 * MIN])], { book_progress: true });
+	assert.deepStrictEqual([films.S, films.BP, films.progressShort], [4, 4, true], 'three started watches; a movie in the pool opens one watch for the one copy it costs');
+	const tracks = planSlot([album('a1', Array(12).fill(60000)), ...books], { book_progress: true });
+	assert.deepStrictEqual([tracks.BP, tracks.progressShort], [9, false], '12 tracks for 9');
+	const episodes = planSlot([...show('s9', 9), ...books], { book_progress: true, episodes_per_unlock: 3 });
+	assert.deepStrictEqual([episodes.units[0].start, episodes.BP, episodes.progressShort], [2, 9, true], 'six started watches, and the last step\'s three less the copy that opens them: 8 for 9');
+	assert.strictEqual(planSlot([...show('s9', 9), ...books], { book_progress: true, episodes_per_unlock: 3, book_progress_stages: 9 }).progressShort, false, '8 for 8');
+});
+
+// The final review's C2 and C3 lists, each a seed that stops at Generate's fill alone: no place is open for the
+// copy or the Book Progress that has to come first. The last three keep a walk's best count, walk a unit again
+// once a unit listed after it opens the places it needs, and start a unit's next walk from its best step.
+test('book progress: a copy in the pool needs a place free before its step opens, so a series whose started books hold no stage-1 place is short', () => {
+	const anything = { book_progress: true, book_series_order: true, checkpoint_items: 'anything' };
+	const timed = (w, sq, minutes, t, se) => ({ ...seriesBook(w, sq, t, 'Ann Writer', se), d: minutes * MIN, pa: [[300, 700, minutes * MIN]] });
+	const coast = planSlot([timed('g/0.5', 0.5, 50, 'Prequel Novella', 'The Glass Coast'), timed('g/1', 1, 600, 'First Tide', 'The Glass Coast'),
+		timed('g/2', 2, 600, 'Second Tide', 'The Glass Coast')], anything);
+	assert.deepStrictEqual([coast.BP, coast.stages, coast.progressShort], [1, 2, true], 'the novella\'s one checkpoint is in stage 2, so First Tide\'s copy has nowhere to sit');
+	const road = planSlot([...['a', 'b', 'c', 'd'].map((w) => book(w, [170 * MIN])), timed('r/1', 1, 120, 'Long Road One', 'Long Road'),
+		timed('r/2', 2, 480, 'Long Road Two', 'Long Road'), timed('r/3', 3, 480, 'Long Road Three', 'Long Road')], anything);
+	assert.deepStrictEqual([road.BP, road.stages, road.progressShort], [5, 6, true], 'each started book\'s first checkpoint is in stage 2, so no place holds the copy that opens Long Road Two');
+	const dip = planSlot([movie('up', 96 * MIN), timed('d/1', 1, 20, 'Dip One', 'Dip Series'), timed('d/2', 2, 20, 'Dip Two', 'Dip Series'),
+		timed('d/3', 3, 300, 'Dip Three', 'Dip Series')], { ...anything, timesanity_movies: 0 });
+	assert.deepStrictEqual([dip.BP, dip.stages, dip.progressShort], [2, 3, true], 'the started watch holds the second book\'s copy, which opens nothing, so the third book\'s copy has nowhere to go');
+	const peak = planSlot([movie('m1'), timed('p/1', 1, 20), timed('p/2', 2, 100), timed('p/3', 3, 20)], { ...anything, timesanity_movies: 0 });
+	assert.deepStrictEqual([peak.BP, peak.progressShort], [2, false],
+		'the watch holds the second book\'s copy, whose checkpoints in stages 1 and 2 give 2 for 2; the third book\'s copy, which opens nothing, would leave 1');
+	const order = { ...anything, starting_unlocks: 1, timesanity_movies: 0, timesanity_episodes: 0, episodes_per_unlock: 2 };
+	const saga = [timed('o/1', 1, 20), timed('o/2', 2, 20), timed('o/3', 3, 600)];
+	for (const listed of [[movie('m1'), ...saga, ...show('g', 2)], [movie('m1'), ...show('g', 2), ...saga]]) {
+		const plan = planSlot(listed, order);
+		assert.deepStrictEqual([plan.BP, plan.units.find((u) => u.key === 'show-ep2|g').start, plan.progressShort], [3, 0, false],
+			'the series\' second book opens nothing, so its copies need two free places; the show\'s copy makes the second, listed before or after the series');
+	}
+	const dry = planSlot([movie('m1'), timed('w/1', 1, 20), timed('w/2', 2, 100), timed('w/3', 3, 20), timed('w/4', 4, 20), timed('w/5', 5, 20), timed('w/6', 6, 600),
+		...show('g', 2), book('x', [20 * MIN])], { ...order, book_progress_stages: 5 });
+	assert.deepStrictEqual([dry.BP, dry.progressShort], [4, true],
+		'the series\' first walk runs dry at its fourth book and the next starts from its best, the second: the watch, the show and the second book leave 3 free places for the copies of the third to sixth books, 3 for 4');
+});
+
 test('an empty list plans to nothing without throwing, and hands out no copies', () => {
 	const plan = planSlot([]);
 	assert.strictEqual(plan.C, 0);
@@ -317,10 +434,177 @@ test('every case plan.py wrote to plan_cases.json plans the same here', { skip: 
 		const plan = planSlot(c.entries, c.options);
 		const got = {
 			C: plan.C, S: plan.S, W: plan.W, N_main: plan.N_main, N_checkpoints: plan.N_checkpoints, goal_count: plan.goal_count,
-			FF: plan.FF, RC: plan.RC, F: plan.F, T: plan.T, traps: plan.traps, snacks: plan.snacks, units: plan.units, entries: plan.entries,
+			FF: plan.FF, RC: plan.RC, F: plan.F, T: plan.T, BP: plan.BP, stages: plan.stages, S_books: plan.S_books,
+			...('displaced' in c.expect ? { displaced: plan.displaced } : {}),
+			traps: plan.traps, snacks: plan.snacks, units: plan.units, entries: plan.entries,
 		};
 		assert.deepStrictEqual(got, c.expect, c.name);
 		assert.deepStrictEqual(Object.keys(plan.traps), Object.keys(contracts.TRAPS), `${c.name}: traps in table order`);
 		assert.deepStrictEqual(Object.keys(plan.snacks), Object.keys(contracts.SNACKS), `${c.name}: snacks in table order`);
 	}
+});
+
+// The count as first built for 8.16, before the final review's C2: a unit in the pool added the most its next
+// steps give less the copies they cost, asking no free place of a copy. Free places for j = 1 to BP.
+function freePlacesBefore(rows, units, BP, anything) {
+	const needs = rows.map((r) => {
+		const isBook = Array.isArray(r.stages);
+		const out = new Array(r.main).fill(isBook ? BP : 0);
+		if (anything) out.push(...(isBook ? r.stages.map((k) => k - 1) : r.checkpoints.map(() => 0)));
+		return out;
+	});
+	const byKey = new Map(units.map((u) => [u.key, u]));
+	const counts = [];
+	for (let j = 1; j <= BP; j++) {
+		let free = 0;
+		const later = new Map();
+		rows.forEach((r, i) => {
+			const u = byKey.get(r.unit);
+			const places = needs[i].filter((need) => need < j).length;
+			if (r.step <= u.start) {
+				free += places;
+				return;
+			}
+			if (!later.has(u)) later.set(u, new Array(u.steps + 1).fill(0));
+			later.get(u)[r.step] += places;
+		});
+		for (const [u, byStep] of later) {
+			let opened = 0;
+			let best = 0;
+			for (let t = u.start + 1; t <= u.steps; t++) {
+				opened += byStep[t];
+				best = Math.max(best, opened - (t - u.start));
+			}
+			free += best;
+		}
+		counts.push(free);
+	}
+	return counts;
+}
+
+// A fixed LCG, so every run draws the same lists.
+function lcg(seed) {
+	let state = seed >>> 0;
+	return () => {
+		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+		return state / 4294967296;
+	};
+}
+
+// Book Progress on, films, a show, an album, audiobooks and one or two series in a shuffled order, many of the
+// books too short for a checkpoint before stage 2.
+function randomList(rand, n) {
+	const int = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+	const pick = (values) => values[Math.floor(rand() * values.length)];
+	const minutes = () => pick([20, 20, 25, 45, 130, 170, 300, 600]);
+	const entries = [];
+	for (let i = int(0, 2); i > 0; i--) entries.push(movie(`r${n}m${i}`, int(20, 150) * MIN));
+	if (rand() < 0.5) for (let e = int(1, 7); e > 0; e--) entries.push(episode(`r${n}`, 1, e, int(10, 50) * MIN));
+	if (rand() < 0.2) entries.push(album(`r${n}a`, Array(int(1, 6)).fill(200000)));
+	for (let i = int(0, 3); i > 0; i--) entries.push(book(`r${n}b${i}`, [minutes() * MIN]));
+	for (let s = int(1, 2); s > 0; s--) {
+		for (let q = int(1, 4); q > 0; q--) {
+			const m = minutes();
+			entries.push({ ...seriesBook(`r${n}s${s}/${q}`, q, `Saga ${s} Book ${q}`, `Writer ${s}`, `Saga ${s}`), d: m * MIN, pa: [[300, 700, m * MIN]] });
+		}
+	}
+	for (let i = entries.length - 1; i > 0; i--) {
+		const k = Math.floor(rand() * (i + 1));
+		[entries[i], entries[k]] = [entries[k], entries[i]];
+	}
+	return [entries, {
+		book_progress: true,
+		book_series_order: rand() < 0.85,
+		checkpoint_items: rand() < 0.75 ? 'anything' : 'filler_only',
+		book_progress_stages: int(2, 12),
+		starting_unlocks: int(1, 4),
+		episodes_per_unlock: int(1, 3),
+		timesanity_movies: pick([0, 15, 30]),
+		timesanity_episodes: pick([0, 10]),
+		timesanity_books: pick([0, 10, 30, 60]),
+	}];
+}
+
+function propertyLists() {
+	const lists = fs.existsSync(CASES) ? JSON.parse(fs.readFileSync(CASES, 'utf8')).map((c) => [c.name, c.entries, c.options]) : [];
+	const rand = lcg(20261210);
+	for (let n = 0; n < 300; n++) lists.push([`random list ${n}`, ...randomList(rand, n)]);
+	return lists;
+}
+
+test('book progress: asking a free place of each copy only lowers the count for each j, so a list short before stays short', () => {
+	let counted = 0;
+	let lowered = 0;
+	for (const [name, entries, options] of propertyLists()) {
+		const plan = planSlot(entries, options);
+		if (plan.BP === 0) continue;
+		counted += 1;
+		const anything = plan.options.checkpoint_items === 'anything';
+		const before = freePlacesBefore(plan.entries, plan.units, plan.BP, anything);
+		const now = _internal.freePlaces(plan.entries, plan.units, plan.BP, anything);
+		assert.strictEqual(now.length, plan.BP, name);
+		for (let j = 1; j <= plan.BP; j++) assert.ok(now[j - 1] <= before[j - 1], `${name}: ${now[j - 1]} free places for j ${j}, ${before[j - 1]} before`);
+		assert.strictEqual(plan.progressShort, now.some((free, i) => free < i + 1), `${name}: progressShort reads the count`);
+		if (before.some((free, i) => free < i + 1)) assert.ok(plan.progressShort, `${name}: short before, so short now`);
+		if (now.some((free, i) => free < before[i])) lowered += 1;
+	}
+	assert.ok(counted > 250 && lowered > 0, `${counted} lists with Book Progress, ${lowered} of them counted lower`);
+});
+
+// What freePlaces counts, by brute force: from the places the started rows open, every order of the pool units'
+// steps in which each step's copy takes a place already free, and the most free places of need below j that any
+// of them leaves. null when the units' positions are too many to try.
+function mostFreePlaces(rows, units, BP, anything) {
+	const byKey = new Map(units.map((u) => [u.key, u]));
+	const counts = [];
+	for (let j = 1; j <= BP; j++) {
+		let started = 0;
+		const gains = new Map();
+		for (const r of rows) {
+			const u = byKey.get(r.unit);
+			const isBook = Array.isArray(r.stages);
+			const needs = new Array(r.main).fill(isBook ? BP : 0);
+			if (anything) needs.push(...(isBook ? r.stages.map((k) => k - 1) : r.checkpoints.map(() => 0)));
+			const places = needs.filter((need) => need < j).length;
+			if (r.step <= u.start) {
+				started += places;
+				continue;
+			}
+			// Each step starts at -1, the place its own copy takes.
+			if (!gains.has(u)) gains.set(u, new Array(u.steps - u.start).fill(-1));
+			gains.get(u)[r.step - u.start - 1] += places;
+		}
+		const chains = [...gains.values()];
+		if (chains.reduce((size, chain) => size * (chain.length + 1), 1) > 100000) return null;
+		const seen = new Set();
+		let most = started;
+		const stack = [[chains.map(() => 0), started]];
+		while (stack.length > 0) {
+			const [at, free] = stack.pop();
+			const key = at.join();
+			if (seen.has(key)) continue;
+			seen.add(key);
+			most = Math.max(most, free);
+			if (free < 1) continue;
+			chains.forEach((chain, i) => {
+				if (at[i] < chain.length) stack.push([at.map((n, k) => (k === i ? n + 1 : n)), free + chain[at[i]]]);
+			});
+		}
+		counts.push(most);
+	}
+	return counts;
+}
+
+test('book progress: the free places for each j are the most that any order of the pool\'s copies leaves, each copy taking a place already free', () => {
+	let compared = 0;
+	for (const [name, entries, options] of propertyLists()) {
+		const plan = planSlot(entries, options);
+		if (plan.BP === 0) continue;
+		const anything = plan.options.checkpoint_items === 'anything';
+		const most = mostFreePlaces(plan.entries, plan.units, plan.BP, anything);
+		if (most === null) continue;
+		compared += 1;
+		assert.deepStrictEqual(_internal.freePlaces(plan.entries, plan.units, plan.BP, anything), most, name);
+	}
+	assert.ok(compared > 250, `${compared} lists compared`);
 });

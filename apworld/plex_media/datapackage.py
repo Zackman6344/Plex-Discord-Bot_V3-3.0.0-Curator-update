@@ -8,11 +8,11 @@
 # own object), its keys are in alphabetical order, its groups are sorted lists of str, and the
 # checksum is taken from exactly the dict that ships.
 
-from .constants import fixed_items
-
 
 def build_package(registry):
-	items = fixed_items()
+	# Book Progress only while some list of the seed holds one, so a seed without one ships 0.4.0's
+	# package; a copy, since the unit names go in beside them.
+	items = dict(registry.fixed)
 	for key in registry.unit_keys:
 		items[registry.unit_name[key]] = registry.unit_id[key]
 	locations = {registry.location_name[key]: registry.location_id[key] for key in registry.location_keys}

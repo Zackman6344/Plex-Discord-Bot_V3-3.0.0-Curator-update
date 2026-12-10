@@ -5,6 +5,10 @@
 // wait for and a strict gap that holds it. Long lists are paged behind buttons only the asker can
 // turn.
 //
+// An audiobook series (world 0.4.1's book_series_order) has a heading of its own, its rows in series
+// order, each starting with the book's number. A ready audiobook of a seed with Book Progress says how
+// far its stages are open, or, finished before its last stage opened, how many checks wait.
+//
 // A title another player's collect checked says so, with the checkpoints it still has to earn. With
 // the waiting switch on, the slot's own player's slash list (a private reply) marks each open title
 // that holds other players' key items: how many and for whom, never which item. The game decides
@@ -65,6 +69,13 @@ function opener(row) {
 	return ` \u00B7 opened by ${common.esc(row.unit)}${row.step > 1 ? ` (the ${common.ordinal(row.step)})` : ''}`;
 }
 
+/** A ready audiobook's stages while they are not all open: finished and waiting, or how far it is open. */
+function stageText(stage) {
+	if (Number.isFinite(stage.finished)) return ` \u00B7 finished, ${common.plural(stage.finished, 'check')} waiting for Book Progress`;
+	const to = require('../../helpers/apMediaGame.js').formatDuration(stage.openToMs);
+	return ` \u00B7 open to ${to} (stage ${stage.open} of ${stage.of})`;
+}
+
 function collected(row) {
 	const left = Number(row.left) || 0;
 	return left > 0 ? ` \u00B7 collected, ${common.plural(left, 'checkpoint')} left` : ' \u00B7 collected';
@@ -80,8 +91,10 @@ function rowLine(row, group, which) {
 	let label = row.title;
 	// The heading names the show already.
 	if (row.kind === 'episode' && group.kind === 'show' && label.startsWith(`${group.name} `)) label = label.slice(group.name.length + 1);
-	let line = `\u2022 ${common.esc(label)}${songsText(row.songs)} \u00B7 ${row.runtime}`;
+	const number = group.kind === 'series' && Number.isFinite(row.number) ? `Book ${row.number}: ` : '';
+	let line = `\u2022 ${number}${common.esc(label)}${songsText(row.songs)} \u00B7 ${row.runtime}`;
 	if (row.tracks && row.tracks.done > 0) line += ` \u00B7 ${row.tracks.done} of ${row.tracks.total} tracks`;
+	if (row.stage) line += stageText(row.stage);
 	if (row.collected) line += collected(row);
 	if (which === 'locked' && row.unit) line += opener(row);
 	if (row.hinted) {

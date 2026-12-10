@@ -16,10 +16,10 @@
 2. Open the Archipelago Launcher, choose **Install APWorld** and pick `plex_media.apworld`.
 3. Restart the Launcher and any other Archipelago program that was open.
 
-Every YAML the bot writes requires the world version it ships with (`requires:` names Plex Media
-0.4.0), and Archipelago refuses the file while an older version is installed. Install the file
-again whenever `/apmedia apworld` says the PC has another version. A YAML written for 0.3.0 or
-earlier generates under 0.4.0 as it did before.
+Every YAML the bot writes requires the world version the bot ships with, and Archipelago refuses the
+file while an older version is installed. Install the file again whenever `/apmedia apworld` says
+the PC has another version. A YAML written for an earlier version generates under a later one as it
+did before.
 
 **Keep the world installed for as long as a Plex Media seed's room is in use.** The bot's `!ap next`
 rebuilds the seed with it, and answers every slot of the room from sphere 1 when it cannot.
@@ -80,7 +80,7 @@ old titles. A list the bot built for someone else is theirs under its slot name:
 Triggers go under `Plex Media:`. A trigger that checks one of these settings sees it as your file
 writes it: the bot writes that setting back in your spelling, unless you type the option with a
 different value. A trigger cannot set a list setting or Songs per Unlock, and the bot refuses one
-that does. A timer a trigger sets is checked as a random one is: a list that would pass 10,000
+that does. A timer a trigger sets is checked as a random one is: a list that would pass 60,000
 locations at that value is refused. If your file asks for a plando module in `requires`, such as
 `plando: items`, the finished file asks for it too.
 
@@ -102,20 +102,28 @@ is that choice, as Archipelago rolls it, so an unedited template reads as an unt
 
 1. Run `/apmedia yaml` with a slot name and a preset (`movies`, `tv`, `music`, `books` or `mixed`),
    or pick titles, a collection or playlists, several playlists split by `;` and up to 10
-   (`playlist:Road Trip; Lofi`); `preset:none` takes only what you count or name. Each music
-   playlist opens 3 songs per unlock, in its order: `more:songs_per_unlock=1` opens one song
-   at a time, and `more:songs_per_unlock=0` puts it in parts of up to 15 songs, each its own
-   unlock (`songs_per_unlock=1` on `!apmedia yaml`).
-2. The bot replies with a YAML file and the same summary, which says how each music playlist opens.
-   Send the file to whoever generates the seed.
+   (`playlist:Road Trip; Lofi`); `preset:none` takes only what you count or name. `titles:` takes a
+   whole audiobook series too, as in `titles:series: The Expanse`. Each music playlist opens 3 songs
+   per unlock, in its order: `more:songs_per_unlock=1` opens one song at a time, and
+   `more:songs_per_unlock=0` puts it in parts of up to 15 songs, each its own unlock
+   (`songs_per_unlock=1` on `!apmedia yaml`). `more:book_series_order=true` makes each audiobook
+   series on the list one unlock, its books opening in series order. `more:book_progress=true`
+   starts every audiobook open, in stages, each Book Progress from the multiworld opening the next
+   stage; with `book_series_order` on, a series' later books still wait for its unlocks.
+   `more:book_stages=` sets how many stages, from 2 to 20 (10 when not given).
+2. The bot replies with a YAML file and the same summary, which says how each music playlist opens
+   and, with `book_series_order` on, how each audiobook series opens. Send the file to whoever
+   generates the seed.
 
 The YAML's `entries` and `list_info` are written by the bot. Edit the game options if you like; a
 change to a list setting takes effect only when the file is attached to `/apmedia yaml` again.
 Change `songs_per_unlock` only that way, which cuts the playlist again: edited by hand, a lower
 number stops the whole seed from generating, `off` gives each part an unlock of its own, opened in
-any order, and a higher number only renames the unlock. A shorter timer adds checks, and a slot
-past 60,000 locations stops the whole seed from generating, so attach the file again after you
-shorten one. The game page lists every option.
+any order, and a higher number only renames the unlock. `book_series_order` may be changed by hand
+in a list built for world 0.4.1 or later; in an older list it changes nothing until the file is
+attached again, which picks its titles afresh. A shorter timer adds checks, and a slot past 60,000
+locations stops the whole seed from generating, so attach the file again after you shorten one. The
+game page lists every option.
 
 ## Play
 
@@ -126,9 +134,11 @@ shorten one. The game page lists every option.
    checks, Wild Tickets, snacks, Fast Forwards and Remote Controls, and any trap at work.
 3. Watch in Plex, or play music and audiobooks through the bot. Checks are sent as you go. Only
    playback after the seed was generated counts. Through the bot, in its voice channel, a song of a
-   playlist part still locked for someone listening is skipped before it plays, unless someone
-   there has it open, so it banks nothing; played in Plexamp or another Plex app it counts as any
-   locked title does: banked under `locked_watches: bank`, the default. An album never locks a song.
+   playlist part still locked for someone listening is skipped before it plays, unless someone there
+   has it open, so it banks nothing; played in Plexamp or another Plex app it counts as any locked
+   title does: banked under `locked_watches: bank`, the default. An album never locks a song. With
+   `book_progress` on, the checkpoints of an audiobook played past its open stage stay banked until
+   Book Progress opens their stage.
 4. `/apmedia redeem` spends a Wild Ticket on a locked title, and `/apmedia ff` a Fast Forward on a
    title. `/apmedia snackbar` trades snacks for a Fast Forward or a Remote Control.
 5. `!ap hintpings <slot> dm` sends you hints for your titles in a direct message.

@@ -28,6 +28,7 @@ const { createPms } = require('../helpers/apMediaPlex.js');
 const { createBuilder, readPlayerYaml } = require('../helpers/apMediaYaml.js');
 const { buildLibrary, fakeLongForm, fakeCatalog, fakeBookmarks } = require('./fixtures/apmediaPlex/library.js');
 const { createFakePlex } = require('./fixtures/apmediaPlex/fakePms.js');
+const { creatorYaml } = require('./fixtures/apmedia/creatorYaml.js');
 const { fill, fixtureEntries, ACCOUNT, DISCORD, CREATED_AT } = require('../apworld/tests/fill_creator.js');
 
 const FIXTURES = path.join(__dirname, '..', 'apworld', 'tests', 'fixtures');
@@ -47,6 +48,7 @@ const UNTOUCHED_COMMON = Object.freeze([['progression_balancing', 'normal'], ['a
 // Songs per Unlock as the Creator exports it untouched: 'off', which the bot reads as 0.
 const GAME_DEFAULTS = Object.freeze({
 	startingUnlocks: 3, goalPercent: 80, tvUnlock: 'episodes', episodesPerUnlock: 3, songsPerUnlock: 0, lockedWatches: 'bank', wildTickets: 2,
+	bookSeriesOrder: false, bookProgress: false, bookStages: 10,
 	checkpointItems: 'filler_only', strict: false, timeMovies: 15, timeEpisodes: 10, timeAlbums: 0, timeBooks: 30,
 	snackVariety: true, fastForwards: 2, remoteControls: 1, snackBarTrades: 3, snackBarPrice: 10, trapPercentage: 0, bufferingWeight: 2,
 	rightsExpiredWeight: 2, commercialBreakWeight: 1, shuffleModeWeight: 1, rewindWeight: 1, intermissionWeight: 1, slowMotionWeight: 1,
@@ -98,7 +100,7 @@ test('an untouched Creator form reads as 15 unwatched movies, every other settin
 	const passthrough = [...UNTOUCHED_COMMON];
 	assert.deepStrictEqual(readPlayerYaml(fixture('default')), {
 		name: 'Default Fan',
-		params: { name: 'Default Fan', preset: 'movies', movies: 15, shows: 0, albums: 0, books: 0, unwatched: true, maxEpisodes: 24, ...GAME_DEFAULTS, passthrough },
+		params: { name: 'Default Fan', preset: 'movies', movies: 15, shows: 0, albums: 0, books: 0, unwatched: true, maxEpisodes: 24, booksPerSeries: 3, ...GAME_DEFAULTS, passthrough },
 		passthrough,
 		random: [],
 		entriesCount: 0,
@@ -112,7 +114,7 @@ test('the custom Creator file: the mixed preset with 4 movies, two titles, unwat
 	assert.deepStrictEqual(readPlayerYaml(fixture('custom')), {
 		name: 'Custom Fan',
 		params: {
-			name: 'Custom Fan', preset: 'mixed', movies: 4, shows: 1, albums: 4, books: 1, titles: 'Alien; Aliens', unwatched: false, maxEpisodes: 24,
+			name: 'Custom Fan', preset: 'mixed', movies: 4, shows: 1, albums: 4, books: 1, titles: 'Alien; Aliens', unwatched: false, maxEpisodes: 24, booksPerSeries: 3,
 			label: LABEL, ...gameOptions, passthrough,
 		},
 		passthrough,
@@ -129,7 +131,7 @@ test('list texts the Creator wrapped over several lines, folded, escaped or with
 		name: 'Long Fan',
 		params: {
 			name: 'Long Fan', preset: 'none', movies: 0, shows: 0, albums: 0, books: 0, titles: LONG_TITLES, playlist: 'Road Trip: 90\'s #1',
-			genre: 'Sci-Fi & Fantasy', years: '1990-1999', unwatched: true, maxEpisodes: 24, label: LONG_LABEL, ...GAME_DEFAULTS, passthrough,
+			genre: 'Sci-Fi & Fantasy', years: '1990-1999', unwatched: true, maxEpisodes: 24, booksPerSeries: 3, label: LONG_LABEL, ...GAME_DEFAULTS, passthrough,
 		},
 		passthrough,
 		random: [],
@@ -198,4 +200,23 @@ test('a filled file attached again reads back to the settings it was filled from
 		assert.deepStrictEqual(new Map(again.passthrough), new Map(first.passthrough), name);
 		assert.deepStrictEqual([again.name, again.label, again.random], [first.name, first.label, first.random], name);
 	}
+});
+
+test('world 0.4.1: a Creator file\'s Book Series Order and List: Books per Series are read; List: Books per Series left random is refused', () => {
+	const read = (over) => readPlayerYaml(creatorYaml(over)).params;
+	const two = (p) => [p.bookSeriesOrder, p.booksPerSeries];
+	assert.deepStrictEqual(two(read({ book_series_order: 'false', list_books_per_series: '3' })), [false, 3]);
+	assert.deepStrictEqual(two(read({ book_series_order: 'true', list_books_per_series: '7' })), [true, 7]);
+	assert.deepStrictEqual(two(read({ book_series_order: undefined, list_books_per_series: undefined })), [undefined, 3],
+		'a file from before world 0.4.1: the list setting at its default, the game option left to its own');
+	assert.throws(() => readPlayerYaml(creatorYaml({ list_books_per_series: 'random' })),
+		/^Error: List: Books per Series \(`list_books_per_series`\) is random: set a number, the bot needs it to pick titles\.$/);
+});
+
+test('world 0.4.1: a Creator file\'s Book Progress and Book Progress Stages are read', () => {
+	const read = (over) => readPlayerYaml(creatorYaml(over)).params;
+	const two = (p) => [p.bookProgress, p.bookStages];
+	assert.deepStrictEqual(two(read({ book_progress: 'false', book_progress_stages: '10' })), [false, 10]);
+	assert.deepStrictEqual(two(read({ book_progress: 'true', book_progress_stages: '4' })), [true, 4]);
+	assert.deepStrictEqual(two(read({ book_progress: undefined, book_progress_stages: undefined })), [undefined, undefined], 'a file from before world 0.4.1');
 });

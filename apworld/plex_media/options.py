@@ -81,8 +81,10 @@ class ListInfo(OptionDict):
 
 
 class StartingUnlocks(Range):
-	"""Unlocks you start with. A long list starts with at least one per 50 unlocks, and at least one
-	unlock is always left for the multiworld to send."""
+	"""Unlocks you start with. A long list starts with at least one per 50 unlocks, and the multiworld always
+	has at least one left to send, unless the list holds only one, or, with Book Progress on, at most one
+	unlock besides its audiobooks. With Book Progress on, your audiobooks start open as well (with
+	Book Series Order on, each series' first book), and these open your other titles."""
 	display_name = "Starting Unlocks"
 	range_start, range_end, default = _span("starting_unlocks")
 
@@ -288,6 +290,34 @@ class SlowMotionWeight(Range):
 	range_start, range_end, default = _span("slow_motion_weight")
 
 
+class BookSeriesOrder(Toggle):
+	"""Audiobooks of one series on your list share one unlock and open in series order, one book per copy, the
+	lowest number first. A book of the series with no number keeps an unlock of its own. The series and the
+	numbers come from the bot's audiobook catalog when it fills in your titles (/apmedia yaml)."""
+	display_name = "Book Series Order"
+	default = 0
+
+
+class BookProgress(Toggle):
+	"""Your audiobooks start open, in stages (with Book Series Order on, each series' first book): the first
+	stage is open from the start, and each Book Progress item from the multiworld opens the next stage of
+	every audiobook. A checkpoint you play in a stage that is not open yet waits and is sent once its stage
+	opens, whatever Locked Watches says, and a book's finish waits for its last stage. A series' later books
+	still open with the series' Next Book item."""
+	display_name = "Book Progress"
+	default = 0
+
+
+class BookProgressStages(Range):
+	"""With Book Progress on, how many stages every audiobook opens in, each an equal share of its running
+	time: at 10, the first tenth of each audiobook is open from the start (with Book Series Order on, each
+	series' first book), and your pool holds 9 Book Progress. A short list holds fewer, and its audiobooks
+	then open in fewer stages: Book Progress goes only where the unlocks leave room, and takes it before
+	Wild Tickets, Fast Forwards and Remote Controls, so on a short list it takes their place."""
+	display_name = "Book Progress Stages"
+	range_start, range_end, default = _span("book_progress_stages")
+
+
 class ListPreset(Choice):
 	__doc__ = _preset_doc()
 	display_name = "List: Preset"
@@ -329,8 +359,10 @@ class ListAlbums(NamedRange):
 
 class ListBooks(NamedRange):
 	"""The bot reads this when it fills in your titles (/apmedia yaml): how many audiobooks the list holds
-	in all. Audiobooks you name count toward it, and the bot picks the rest at random. Left at Preset, the
-	number comes from List: Preset."""
+	in all. Audiobooks you name count toward it, and the bot picks the rest at random. With
+	Book Series Order on, the numbered books of one series count as one and every other audiobook as one:
+	a random pick from a series brings up to List: Books per Series of its books, and a series you name
+	brings all of them. Left at Preset, the number comes from List: Preset."""
 	display_name = "List: Audiobooks"
 	range_start, range_end, default = _list_span("list_books")
 	special_range_names = dict(LIST_OPTIONS["list_books"]["special"])
@@ -340,7 +372,7 @@ class ListTitles(FreeText):
 	"""The bot reads this when it fills in your titles (/apmedia yaml): titles to put on the list, split
 	by semicolons, as in Alien; Aliens. Start one with movie:, show:, album: or book: to say what it is,
 	add a year to pick one film, as in Halloween (2018), and give a show's seasons as show: Lost S1-2.
-	At most 50 titles."""
+	series: The Expanse puts every audiobook of that series on the list in series order. At most 50 titles."""
 	display_name = "List: Titles"
 	default = LIST_OPTIONS["list_titles"]["default"]
 
@@ -378,10 +410,10 @@ class ListYears(FreeText):
 class ListUnwatched(DefaultOnToggle):
 	"""The bot reads this when it fills in your titles (/apmedia yaml): leave out the movies and episodes
 	you have watched and the audiobooks you finished from the random picks, a collection, a video
-	playlist and the shows you name without seasons, and start each show at your first unwatched
-	episode. Movies, audiobooks and seasons you name in List: Titles stay on the list whole. Leaving out
-	what you watched needs your Plex account, linked by the server owner with /apmedia account; finished
-	audiobooks come from the bot's bookmarks."""
+	playlist, the shows you name without seasons and the series you name, and start each show at your
+	first unwatched episode and each series at your first unfinished book. Movies, audiobooks and seasons
+	you name in List: Titles stay on the list whole. Leaving out what you watched needs your Plex account,
+	linked by the server owner with /apmedia account; finished audiobooks come from the bot's bookmarks."""
 	display_name = "List: Unwatched Only"
 
 
@@ -399,6 +431,14 @@ class ListLabel(FreeText):
 	shows in its messages. Left empty, the list is called "<your name>'s list"."""
 	display_name = "List: Name"
 	default = LIST_OPTIONS["list_label"]["default"]
+
+
+class ListBooksPerSeries(Range):
+	"""The bot reads this when it fills in your titles (/apmedia yaml): with Book Series Order on, the most
+	books one random audiobook pick takes from a series, in series order. With List: Unwatched Only on, it
+	starts at your first unfinished book and skips the ones you finished."""
+	display_name = "List: Books per Series"
+	range_start, range_end, default = _list_span("list_books_per_series")
 
 
 @dataclass
@@ -445,6 +485,12 @@ class PlexMediaOptions(PerGameCommonOptions):
 	accessibility: ItemsAccessibility
 	entries: Entries
 	list_info: ListInfo
+	# Generate rolls random options in this order, and the !ap next worker generates an old seed again, so
+	# every released field keeps its place and each release appends its own in ship order.
+	book_series_order: BookSeriesOrder
+	list_books_per_series: ListBooksPerSeries
+	book_progress: BookProgress
+	book_progress_stages: BookProgressStages
 
 
 # The Options Creator lists a group's options in the dataclass's order and the templates in the
@@ -453,10 +499,11 @@ class PlexMediaOptions(PerGameCommonOptions):
 option_groups = [
 	OptionGroup("Your list (the bot picks the titles)", [
 		ListPreset, ListMovies, ListShows, ListAlbums, ListBooks, ListTitles, ListPlaylist, ListCollection, ListGenre,
-		ListYears, ListUnwatched, ListMaxEpisodes, ListLabel,
+		ListYears, ListUnwatched, ListMaxEpisodes, ListLabel, ListBooksPerSeries,
 	]),
 	OptionGroup("Unlocks and goal", [
 		StartingUnlocks, GoalPercent, TvUnlock, EpisodesPerUnlock, SongsPerUnlock, LockedWatches, WildTickets,
+		BookSeriesOrder, BookProgress, BookProgressStages,
 	]),
 	OptionGroup("Timesanity", [
 		CheckpointItems, TimesanityStrict, TimesanityMovies, TimesanityEpisodes, TimesanityAlbums, TimesanityBooks,
