@@ -3076,14 +3076,19 @@ multiworld. It is tested offline only: `test_pure.py` holds every list without t
 the plans world 0.4.0 made, the frozen Archipelago 0.6.8 generates both (scenarios J and L of
 `npm run test:apworld`), `test/apMediaYaml.test.js` holds the builder, and
 `test/apMediaBookSeries.test.js` and `test/apMediaBookProgress.test.js` play both through the real
-game against the stand-in room. **Nothing below has met a live room yet.** Real book lists wait
-until this phase passes. Its install, lists and seed steps test the world's side; a finding in the
-later steps that touches only the bot may ride a later deploy.
+game against the stand-in room. Scenarios J and L also run the `!ap next` worker on one seed each,
+and it verifies every slot. On L's seed, with no Book Progress, a list of two audiobooks in 3
+stages has only their stage 1 checkpoints in logic, and after one, their stage 2 checkpoints as
+well. **Nothing below has met a live room yet.** Real book lists wait until this phase passes. Its
+install, lists and seed steps test the world's side; a finding in the later steps that touches only
+the bot may ride a later deploy.
 
 Like Phases 18 to 20, this phase is written for a room hosted on this PC, whose
 `ArchipelagoServer.exe` window takes `/send`; on archipelago.gg the room page's command box takes
-it instead, and an upload there is the owner's call. Keep "Announcements" at its default,
-"Completions and unlocks".
+it instead, and an upload there is the owner's call. On a room hosted on this PC, `!ap next`
+answers that it needs a watch made from a room URL, so the seed step's copies into
+`C:\ProgramData\Archipelago\Players` and the Book Progress steps' `!ap next` checks are for a room
+on archipelago.gg. Keep "Announcements" at its default, "Completions and unlocks".
 
 Known, and no bug when seen: Books2's reply warns that a seed of its list alone fails to generate,
 since its book's finish waits for the last stage and its film's watch is the list's only other
@@ -3158,21 +3163,23 @@ the watch's id.
 
 **The seed**
 
-- [ ] Put `Books1.yaml`, `Books2.yaml` and `Finder.yaml` in a folder of their own, and a copy of
-      each in `C:\ProgramData\Archipelago\Players` before the run: the bot copies a seed's YAMLs
-      from that folder (host.yaml's `player_files_path`) the first time it looks the seed up, and
-      the `!ap next` worker rebuilds the seed from that copy, which needs files older than the run,
-      as a copy keeps its write time. Without them the Book Progress steps' `!ap next` answers from
-      sphere 1 only. Generate it (`ArchipelagoGenerate.exe --player_files_path <folder>`): no Plex
-      Media error. The spoiler (`AP_*_Spoiler.txt` in the output zip) holds
-      `<Series>: Next Book (Books1)` for each book past the first, Books2's two `Book Progress`,
-      and no Box Set. Note where Books2's two Book Progress sit. Host it:
-      `ArchipelagoServer.exe --port 38281 <its AP_*.zip>`.
-- [ ] `!ap watch localhost:38281 Finder` (its id is W below), `!ap claim W Books1` and
-      `!ap claim W Books2`, then `/apmedia link slot:Books1` and `/apmedia link slot:Books2`.
-      Books2's welcome ends "Book Progress: its audiobooks open in 3 stages, open to stage 1 now;
-      each Book Progress from the multiworld opens the next stage of every one, 2 in all.", and its
-      pool line starts "In its pool: 2 Book Progress".
+- [ ] Put `Books1.yaml`, `Books2.yaml` and `Finder.yaml` in a folder of their own. For a room on
+      archipelago.gg, also put a copy of each in `C:\ProgramData\Archipelago\Players` before the
+      run: the bot copies a seed's YAMLs from that folder (host.yaml's `player_files_path`) the
+      first time it looks the seed up, and the `!ap next` worker rebuilds the seed from that copy,
+      which needs files older than the run, as a copy keeps its write time; without them, the
+      Book Progress steps' `!ap next` answers from sphere 1 only. Generate it
+      (`ArchipelagoGenerate.exe --player_files_path <folder>`): no Plex Media error. The spoiler
+      (`AP_*_Spoiler.txt` in the output zip) holds `<Series>: Next Book (Books1)` for each book
+      past the first, Books2's two `Book Progress`, and no Box Set. Note where Books2's two Book
+      Progress sit. Host it: `ArchipelagoServer.exe --port 38281 <its AP_*.zip>`, or, for a room
+      on archipelago.gg, upload that zip there and open a room.
+- [ ] `!ap watch localhost:38281 Finder`, or `!ap watch <the room's URL> Finder` for a room on
+      archipelago.gg; its id is W below. `!ap claim W Books1` and `!ap claim W Books2`, then
+      `/apmedia link slot:Books1` and `/apmedia link slot:Books2`. Books2's welcome ends "Book
+      Progress: its audiobooks open in 3 stages, open to stage 1 now; each Book Progress from the
+      multiworld opens the next stage of every one, 2 in all.", and its pool line starts "In its
+      pool: 2 Book Progress".
 
 **The series on Books1** (before any of Books1's checks has gone out)
 
@@ -3199,8 +3206,12 @@ the watch's id.
       and the counts below leave it out.
 - [ ] `/apmedia status slot:Books2`: "Book Progress: 0 of 2 received; audiobooks open to stage 1 of
       3.", and no Buffering. `/apmedia list slot:Books2` shows the book's row ending
-      "open to <d/3> (stage 1 of 3)", d/3 rounded down to the minute. `!ap next W Books2` lists the
-      book's checkpoints up to d/3 and none after, nor `Finish <its title>`.
+      "open to <d/3> (stage 1 of 3)", d/3 rounded down to the minute. `!ap next W Books2` answers
+      "🧭 This reads the room's tracker, so it only works for a watch made from a room URL." For a
+      room on archipelago.gg, it answers from the seed's logic: Books2's line has "sphere 1: <N> in
+      logic", and the footer starts "In logic with the items each slot has received". It lists the
+      book's checkpoints up to d/3 and none after, nor `Finish <its title>`. If the reply says to
+      ask again, ask a few minutes later.
 - [ ] `/apmedia check title:<book> slot:Books2 at:<the first 10-minute mark past d/3>` (20m for a
       book under an hour, else 30m): "**<book>**: 1 check sent. 1 more waits for Book Progress."
       ("2 checks sent" for a book of an hour or more), and only the checkpoints up to d/3 in the
@@ -3209,7 +3220,10 @@ the watch's id.
       Progress."
 - [ ] From the server window, `/send Books2 Book Progress`: "`Books2` got Book Progress from
       `Archipelago`: its audiobooks are open to stage 2 of 3.", then "`Books2` **<book>** open to
-      stage 2 of 3, 1 check sent", and that checkpoint in the room log.
+      stage 2 of 3, 1 check sent", and that checkpoint in the room log. For a room on
+      archipelago.gg, two minutes or more after the arrival line (the room's tracker can lag the
+      room by two minutes), `!ap next W Books2` lists the book's stage 2 checkpoints past the one
+      just sent, and none past 2d/3, nor `Finish <its title>`.
 - [ ] `/apmedia check title:<book> slot:Books2`: stage 2's other checkpoints go out, and stage 3's
       wait with the finish: "`Books2` finished **<book>**, <s> checks sent and <m> waiting for
       Book Progress: its last stage opens with the 2nd (1 so far)". The book still reads ready in
@@ -3217,8 +3231,9 @@ the watch's id.
       Progress", and `/apmedia progress slot:Books2` leaves it out of its picks.
 - [ ] `/send Books2 Book Progress` again: "... its audiobooks are open to the end.", then
       "`Books2` **<book>** open to the end, <m> checks sent", `Finish <its title>` in the room log,
-      and the book under `/apmedia list show:done slot:Books2`. `!ap next W Books2` lists none of
-      its locations. Books2 is one title short of its goal, so no goal goes out.
+      and the book under `/apmedia list show:done slot:Books2`. For a room on archipelago.gg, two
+      minutes or more after the last of those checks, `!ap next W Books2` lists none of its
+      locations. Books2 is one title short of its goal, so no goal goes out.
 
 **Books1's books** (after Book Progress on Books2)
 
@@ -3238,8 +3253,9 @@ the watch's id.
 **Cleanup**
 
 - [ ] `/apmedia unlink slot:Books1` and `/apmedia unlink slot:Books2` (**Unlink and drop** if
-      either asks), `!ap unwatch W`, close the server window, and take the seed step's three
-      copies out of `C:\ProgramData\Archipelago\Players`. World 0.4.1 stays installed.
+      either asks), `!ap unwatch W`, and close the server window. For a room on archipelago.gg,
+      take the seed step's three copies out of `C:\ProgramData\Archipelago\Players`. World 0.4.1
+      stays installed.
 
 ---
 
